@@ -1,0 +1,557 @@
+Title: FAST-LIVO-RS:Rolling-Shutter Aware LiDAR-Inertial-Visual Odometry
+
+URL Source: https://arxiv.org/pdf/2611.40722v3
+
+Published Time: Fri, 04 Dec 2026 03:06:58 GMT
+
+Number of Pages: 9
+
+Markdown Content:
+> IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER, 2026 1
+
+# Rolling-Shutter Aware LiDAR-Inertial-Visual Odometry 
+
+Haoda Zhu 1,†, Xiangyu Hong 2,†, Chunran Zheng 1, Haotian Li 2,∗, and Fu Zhang 1,∗
+
+Abstract —This paper presents FAST-LIVO-RS, a rolling-shutter (RS) aware direct LiDAR-inertial-visual odometry system that addresses the row-dependent geometric inconsistency aris-ing when RS images are processed under global-shutter (GS) assumptions. In direct LIVO pipelines, this inconsistency de-grades photometric optimization, point-cloud colorization, and robustness under fast motion. To capture intra-frame motion over the RS readout time, FAST-LIVO-RS introduces adaptive state augmentation within a sequential error-state iterated Kalman filter (ESIKF), dynamically inserting clone states during IMU propagation based on estimated angular and linear accelera-tion to provide a motion-adaptive piecewise-linear trajectory approximation. Building on this representation, a row-consistent direct visual update is formulated through fixed-point row-time projection and Jacobian distribution to clone-segment endpoints, ensuring that each photometric residual is linearized at the correct row-specific camera pose. RS-consistent visual map man-agement keeps patch maintenance and reference-frame updates consistent with row-specific RS geometry rather than single end pose assumptions. We evaluate FAST-LIVO-RS on a self-collected RS dataset and four GrandTour tasks, together with a comparison using synchronized RS and GS cameras and 3D reconstruction. The results show that row-time modeling improves robustness on RS sequences and provides localization and reconstruction quality comparable to FAST-LIVO2 using the synchronized GS camera. 
+
+Index Terms —SLAM, LiDAR-Inertial-Visual Odometry, Rolling Shutter Camera, Multi-Sensor Fusion 
+
+I. I NTRODUCTION 
+
+# LIDAR-inertial-visual odometry (LIVO) has become an important solution for robotic navigation and mapping in GPS-denied environments. By tightly combining LiDAR geometry, inertial dynamics, and visual texture, LIVO sys-tems provide strong robustness and accuracy under complex motions and scenes. Representative systems such as FAST-LIVO [1], R 3LIVE [2], and FAST-LIVO2 [3] have demon-strated that direct frame-to-map fusion within iterated Kalman filtering frameworks enables efficient onboard deployment. In particular, by reusing LiDAR map points as visual anchors and performing direct photometric alignment without feature ex-traction, these systems achieve state-of-the-art accuracy across diverse scene types.                                   
+
+> Manuscript received: May 26, 2026; Revised: July 26, 2026; Accepted: October 4, 2026. This paper was recommended for publication by Editor Javier Civera upon evaluation of the Associate Editor and Reviewers comments. This work was supported by Spatial Robotics Limited.
+> 1Haoda Zhu, Chunran Zheng, and Fu Zhang are with the Department of Mechanical Engineering, The University of Hong Kong, Hong Kong SAR, China. haodazhumars@connect.hku.hk, zhengcr@connect.hku.hk, fuzhang@hku.hk
+> 2Xiangyu Hong and Haotian Li are with Spatial Robotics Limited, Hong Kong SAR, China. eric.hong@sparo.hk, cyrus.li@sparo.hk
+> †Haoda Zhu and Xiangyu Hong contributed equally to this work.
+> ∗Corresponding authors: Haotian Li and Fu Zhang.
+> cyrus.li@sparo.hk, fuzhang@hku.hk
+> Digital Object Identifier (DOI): see top of this page.
+
+Despite this progress, most existing LIVO systems are built around global-shutter (GS) camera models. In practice, rolling-shutter (RS) cameras are highly attractive for robotics: at sim-ilar hardware cost, RS CMOS sensors offer higher resolution, higher frame rates, better signal-to-noise ratio, wider dynamic range, and lower power consumption than GS alternatives. RS cameras also dominate commodity smartphones and industrial platforms, broadening practical deployment scenarios. The challenge is that RS sensors expose rows sequentially, so each row corresponds to a different camera pose. Under fast motion, this row-dependent imaging introduces nonlinear time-space coupling that invalidates the single-pose projection assump-tion, propagating errors to visual residuals, patch warping, point-cloud colorization, and image undistortion. In the VO/VIO literature, several RS aware methods have been proposed, built on direct photometric optimization or on continuous-time motion representations. However, they are developed without LiDAR geometric constraints, so directly transplanting them to a LIVO system is not straightforward: tightly coupled filter updates, LiDAR-supported visual maps, and real-time onboard execution all require mechanisms that existing RS designs do not provide. To address this gap, we develop FAST-LIVO-RS, a rolling-shutter aware direct LIVO system that keeps the sequential LiDAR-then-visual fusion paradigm while introducing RS-consistent modeling across state estimation and visual map management. The main contributions are:  
+
+> •
+
+Adaptive state augmentation for RS motion . We adap-tively augment the ESIKF state with pose clones during IMU propagation to capture intra-frame motion nonlin-earity, while preserving consistent covariance coupling between base and augmented states.  
+
+> •
+
+Row-consistent direct visual update . We formulate RS aware residual construction with fixed-point row-time projection, distributing Jacobians to clone-segment endpoints for stable direct photometric updates under row-dependent camera poses.  
+
+> •
+
+RS-consistent visual map management . We keep visual map retrieval, patch maintenance, and reference-frame updates consistent with row-specific RS geometry rather than single end pose assumptions.  
+
+> •
+
+Downstream reconstruction . We evaluate the effec-tiveness of FAST-LIVO-RS through three downstream uses: point-cloud colorization, RS image undistortion, and reconstruction with a fixed 3DGUT [4] backend. II. R ELATED WORK 
+
+A. LiDAR-Inertial-Visual Odometry 
+
+The fusion of LiDAR, camera, and IMU measure-ments overcomes degeneration modes of standalone sen-sors: geometry-degenerate corridors challenge LiDAR-only systems [5]–[7], while low-texture regions degrade visual arXiv:2611.40722v3 [cs.RO] 3 Dec 2026 2 IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER, 2026 System Overview 
+
+Rolling shutter (RS) Camera 
+
+> 10~50Hz
+> Backward Propagation Photometric Error Construction
+
+Map Structure 
+
+LiDAR 
+
+> 10~100Hz
+
+IMU     
+
+> 100-250 Hz
+> State Augment Decision
+> Adaptive State Augmentation
+> Propagate State Inserted State Main State
+> Pose Trajectory Before Update
+> voxel map
+> Plane Patch normal Visual map point LiDAR point
+> Visible Voxel Query & Outlier Rejection Forward Propagation Fixed-Point Projection Jacobian Distribution to Augmented States Visual Update Build Residual and LiDAR Update
+> Downstream Applications
+> Insert New State Covariance Augmentation
+> Pose Trajectory after Update update
+> Pointcloud Colorization RS Image Undistortion 3D Reconstruction
+> Fig. 1. System overview of FAST-LIVO-RS.
+
+pipelines [8]. LVI-SAM [9] achieves tight coupling through factor-graph fusion with mutually supporting LIO and VIO subsystems. Within this broader family, LIC-Fusion and Super Odometry use discrete-time estimation backends [10, 11], whereas CLIC and Coco-LIC represent motion continuously [12, 13]. R 3LIVE [2] introduces direct photometric updates within an on-manifold iterated Kalman filter, enabling RGB-colored mapping without feature extraction. FAST-LIVO [1] introduces measurement-level tight coupling by reusing Li-DAR map points as visual anchors, and FAST-LIVO2 [3] advances this line through a unified voxel map, sequential ESIKF updates, and dynamic reference patch management. The direct LIVO systems summarized above assume asingle GS pose for all rows. FAST-LIVO-RS instead extends direct LIVO with row-consistent photometric updates and visual-map management. 
+
+B. Rolling-Shutter Visual Odometry 
+
+Early work established the non-central projection model of RS cameras [14], and RS constraints were incorporated into visual bundle adjustment [15]. Li et al. couple iner-tial sensing with an RS camera model in an EKF [16]. DSO-RS [17] extends direct sparse odometry with constant-velocity RS modeling, showing that neglecting RS effects can cause large drift. Schubert et al. [18] couple constant-twist motion with IMU measurements for metric-scale RS-VIO, while Ctrl-VIO [19] uses uniform cubic B-splines to represent continuous-time RS motion beyond the constant-velocity regime. However, its fixed knot spacing does not adapt to actual motion dynamics and can introduce redundant temporal resolution during slow motion. Direct RS estimation has also been studied in semi-dense SLAM [20] and modern RS bundle adjustment [21]. Compared with compact constant-velocity and constant-twist models and fixed-spacing spline trajectories, FAST-LIVO-RS uses esti-mated angular and linear acceleration to adaptively insert a bounded number of covariance-coupled intra-frame clones during IMU propagation in a sequential ESIKF, concentrating temporal support in portions of the readout interval with stronger motion variation and directly applying the resulting row-time poses to LiDAR-supported photometric residuals. III. S YSTEM OVERVIEW 
+
+Fig. 1 illustrates the architecture of FAST-LIVO-RS. The system keeps the sequential ESIKF pipeline [3], while adding adaptive state augmentation for RS motion, a row-consistent direct visual update, and RS-consistent visual map manage-ment. LiDAR points are first undistorted to the scan end and fused through geometric residuals; the RS camera branch then constructs row-consistent photometric residuals and updates both the base state and active augmented states. Each visual map point stores the row-specific reference geometry derived from the trajectory at its creation time, so later patch matching, point-cloud colorization, image undistortion, and 3DGUT-based reconstruction use the same RS-consistent geometry. IV. M ETHOD 
+
+A. State Representation and IMU Propagation 
+
+We adopt the manifold-based ⊞/⊟ notation from [3]. The IMU frame I serves as the body frame and the first body frame defines the global frame G. The base state resides on the compound manifold M ≜ SO(3) × R16 :
+
+x ≜ GR⊤ 
+
+> I
+
+, Gp⊤ 
+
+> I
+
+, Gv⊤ 
+
+> I
+
+, b⊤ 
+
+> g
+
+, b⊤ 
+
+> a
+
+, Gg⊤, τ ⊤ ∈ M , (1) where GRI ∈ SO(3) , GpI ∈ R3, and GvI ∈ R3 denote the world-frame IMU attitude, position, and velocity, bg , ba ∈ R3
+
+are the gyroscope and accelerometer biases, Gg is the gravity vector, and τ is the inverse camera exposure parameter [3]. To capture intra-frame RS motion, the state is augmented with up to Kmax pose clones: 
+
+xaug ≜ x⊤, GR⊤
+
+> I, 0
+
+, Gp⊤
+
+> I, 0
+
+, . . . , GR⊤
+
+> I,K −1
+
+, Gp⊤
+
+> I,K −1
+
+⊤,
+
+(2) where (GRI,k , GpI,k ) is the k-th clone of the world-frame IMU pose, yielding error-state dimension n = dim( M)+6 K.The base state and its error are related through 
+
+x = ˆ x ⊞ δx, (3) ZHU et al. : ROLLING-SHUTTER AWARE LIDAR-INERTIAL-VISUAL ODOMETRY 3Row 0 Row 1 Row 2 Row 3 Row 4 Row 5 Row N-2 Row N-1  
+
+> row expose time
+> row readout time
+> Fig. 2. Multi-sensor timing model for IMU propagation, LiDAR point undistortion, and RS row exposure.
+
+which acts as R = ˆR Exp( δθ) on the SO(3) component and as standard vector addition on all Rn components. IMU propagation operates only on x; clone poses are frozen once inserted. The extrinsic (C RI , C pI ) is pre-calibrated and fixed. Upon receiving an IMU measurement u = [ ω⊤
+
+> m
+
+, a⊤
+
+> m
+
+]⊤
+
+with associated noise covariance Q, the forward propagation follows the standard discrete kinematics 
+
+ˆxi+1 = ˆ xi ⊞  ∆t · f (ˆ xi, ui, 0), (4) where ∆t is the sampling interval. The specific forms of the dynamics f (·) and the Jacobians Fδx, Fw follow [3]. The error-state covariance propagates as 
+
+ˆPi+1 = Fδx ˆPi F⊤ 
+
+> δx
+
++ Fw Q F ⊤
+
+> w
+
+. (5) 
+
+B. LiDAR Update 
+
+Raw LiDAR points are undistorted to scan-end time using IMU-propagated poses [3]. For each correspondence i, the point-to-plane residual is 
+
+ri = n⊤
+
+> i
+
+ GRI pbi + GpI
+
+ + di, (6) where ni ∈ R3 is the unit plane normal, di the signed offset, and pbi the undistorted body-frame point. The standard ESIKF LiDAR update [3], whose residual depends only on the end pose, provides the prior for the subsequent visual update. 
+
+C. Rolling-Shutter Timing and Adaptive State Augmentation 
+
+Unlike GS cameras that capture all rows simultaneously, an RS sensor exposes each row v ∈ [0 , H − 1] at a distinct time over a readout time of duration Tr . Two calibrated timing parameters define this interval: Tr , the full-frame readout dura-tion, and Texp init , the constant timing offset from the camera driver timestamp Timg to the first-row exposure timestamp. The end-row and start-row times are 
+
+Te = Timg + Texp init + Tr , Ts = Te − Tr , (7) and the normalized row time 
+
+s(v) = vH − 1 ∈ [0 , 1] (8) maps row 0 to Ts and row H −1 to Te (Fig. 2). Equivalently, row v is exposed at T (v) = Ts + s(v)Tr . This row-time parameterization defines the readout interval over which pose clones are inserted and later interpolated, allowing RS visual residuals to be evaluated at row-specific camera poses rather than at a single frame pose. 
+
+1) Interpolation Error Bound: Within the sequential ESIKF, IMU-derived motion variation determines where the bounded intra-frame clone support is allocated. Adaptive state augmentation concentrates temporal resolution where motion deviates most from linear interpolation. Since the interpolation error over a sub-interval of length ∆t scales as 18 ∥¨q∥ ∆t2,we bound the clone spacing using IMU-estimated angular acceleration and gravity-compensated acceleration: 
+
+˙ωi = ωi − ωi−1
+
+∆ti
+
+, ωi = ωm,i − ˆbg , (9) 
+
+ˆai = G ˆRI (am,i − ˆba) + G ˆg, (10) 
+
+∆tωlim = max ∆tmin ,
+
+s
+
+8 θtol 
+
+∥ ˙ωi∥ + ϵ
+
+!
+
+. (11) 
+
+∆talim = max ∆tmin ,
+
+s
+
+8 dtol 
+
+∥ˆai∥ + ϵ
+
+!
+
+. (12) 
+
+∆tlim = min  ∆tωlim , ∆talim 
+
+, (13) where ϵ avoids division by zero and ∆tmin prevents numer-ically redundant adjacent clones. A new clone is inserted whenever the elapsed time since the last insertion reaches 
+
+∆tlim , provided that the clone budget K < K max is not exhausted. 
+
+2) Clone Insertion and Covariance Augmentation: The first clone is always placed at Ts. When the IMU integration step straddles Ts, the integrator propagates the state to Ts, records clone 0, and then continues to the end of the original step. When clone k is inserted, its pose (GRI,k , GpI,k ) copies the current propagated values. The terminal knot sK = 1 
+
+is assigned to the end pose (GRI , GpI ) after propagation to Te, so the knot vector s = {s0, . . . , s K } always spans the full readout time. Retaining at most Kmax clones bounds the augmented state dimension while the terminal base pose completes the trajectory support over the readout interval. Under the first-order error-state approximation, the clone is an exact copy of the current end pose. The selection Jacobian that maps the current error state to the new clone error is 
+
+J =
+
+ I3 03×3 03×(n−6) 
+
+03×3 I3 03×(n−6) 
+
+
+
+, (14) where the two 3 × 3 identity blocks select the attitude and po-sition components of the end pose. The augmented covariance 
+
+P+ ∈ R(n+6) ×(n+6) is 
+
+P+ =
+
+In
+
+J
+
+
+
+P
+
+In
+
+J
+
+⊤
+
+=
+
+ P PJ ⊤
+
+JP JPJ ⊤
+
+
+
+. (15) Because J consists only of identity sub-blocks, the entire augmentation reduces to block extraction and requires no matrix multiplication. The resulting covariance-coupled clones remain part of the sequential ESIKF during propagation and the joint base/clone photometric update. 4 IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER, 2026 
+
+3) Covariance Propagation with Clones: After insertion, clone nominals are frozen. Partitioning the augmented covari-ance into base-state ( PII ), clone ( PCC ), and cross ( PIC )blocks, a single propagation step yields 
+
+Pi+1 =
+
+"Fδx PII F⊤ 
+
+> δx
+
++ Fw Q F ⊤ 
+
+> w
+
+Fδx PIC 
+
+P⊤ 
+
+> IC
+
+F⊤ 
+
+> δx
+
+PCC 
+
+#
+
+. (16) The cross-covariance PIC is left-multiplied by Fδx to reflect the growing divergence between frozen clones and the evolv-ing end pose, while the clone self-covariance PCC remains unchanged because clone nominals do not participate in the kinematic integration. Through this coupling, the LiDAR up-date also implicitly constrains the clone poses via the Kalman gain, reinforcing geometric consistency across both sensor modalities, even though the LiDAR residual itself depends only on the end pose. After the visual update converges, all clone variables are marginalized by discarding the correspond-ing rows and columns, resetting the augmented state back to the base-state manifold M = SO(3) × R16 before the next frame’s propagation begins. 
+
+D. Rolling-Shutter Projection and Pose Interpolation 
+
+Projecting a world point Gpi onto an RS image requires the camera pose at the row where the projection lands, but the landing row depends on the projection result, creating a cir-cular dependency known as the rolling-shutter constraint [14, 17]. The row-consistent pixel u∗ = ( u∗
+
+> x
+
+, u ∗ 
+
+> y
+
+)⊤ satisfies 
+
+u∗ = π C TG(u∗ 
+
+> y
+
+) Gpi
+
+. (17) In general, (17) has no closed-form solution [14]. Follow-ing [17], we solve it by fixed-point iteration: starting from the end row v(0) = H − 1, each iteration evaluates the camera pose at v(j), projects Gpi, and updates to the vertical coordinate of the result. Let v∗ ≜ u∗ 
+
+> y
+
+denote the converged image row. The active segment m∗ ∈ {0, . . . , K − 1}
+
+satisfies sm∗ ≤ s(v∗) ≤ sm∗+1 and has local coordinate 
+
+λ∗ = (s(v∗) − sm∗ )/(sm∗+1 − sm∗ ). An interior knot is assigned to the preceding segment; hence the terminal row uses m∗ = K − 1 and λ∗ = 1 . Knot j < K denotes clone j,whereas knot K is the terminal base pose. The procedure also returns the camera-frame coordinates C pi = C R∗
+
+> G G
+
+pi +C p∗
+
+> G
+
+.The row-specific IMU pose is obtained via piecewise-linear interpolation over the trajectory knot vector. For normalized row time s(v) ∈ [sm, s m+1 ) with local parameter λ = ( s(v)−
+
+sm)/(sm+1 − sm), the interpolated attitude and position are 
+
+> G
+
+RI (v) = GRI,m Exp  λ Log( GR⊤
+
+> I,m G
+
+RI,m +1 ), (18) 
+
+> G
+
+pI (v) = (1 − λ) GpI,m + λ GpI,m +1 , (19) The camera pose at row v follows from the pre-calibrated extrinsic:  
+
+> C
+
+RG(v) = C RI GRI (v)⊤, (20)  
+
+> C
+
+pG(v) = −C RG(v) GpI (v) + C pI . (21) 
+
+E. Row-Consistent Direct Visual Update 
+
+The visual update uses the LiDAR-refined prior. Each visual map point Gpi carries a planar patch with surface normal from the LiDAR voxel map. For each patch pixel q with offset ∆u
+
+from the patch center ui, the photometric residual is 
+
+rq = τk Ik
+
+ ui + ∆ u − τr Ir
+
+ u′ 
+
+> i
+
++ Ari ∆u, (22) where τk, τ r are the exposure parameters of the current and reference frames [3], Ik and Ir are the corresponding image intensity functions, Ari is the plane-induced affine warp [3], 
+
+u′ 
+
+> i
+
+is the reference-frame patch center, and the current-frame center ui is obtained through the fixed-point row-time projec-tion (17). Here, ∆u is a fixed sampling offset in the local patch template: a state update moves the projected patch center ui,while the relative sampling offsets remain unchanged. 
+
+1) Jacobian Decomposition and Distribution: The residual Jacobian with respect to the IMU pose at row v∗ is composed through the chain rule. Let 
+
+Jimg = τk
+
+∂Ik/∂u x, ∂ Ik/∂u y
+
+ 
+
+> ui
+
+, Jπ = ∂π (C pi)
+
+∂ C pi
+
+(23) denote the exposure-scaled 1 × 2 image gradient and the 2 × 3
+
+projection Jacobian. The perturbation with respect to rotation and translation errors of the IMU pose at row v∗ yields the row-pose Jacobians 
+
+Jrow R = Jimg Jπ
+
+C pi
+
+ 
+
+> ×
+
+, (24) 
+
+Jrow t = −Jimg Jπ C R∗
+
+> G
+
+. (25) Because the row pose is the piecewise-linear interpolation of the bracketing knots m∗ and m∗+1 with weights (1 −λ∗, λ ∗),the chain rule distributes the row-pose Jacobian to the two neighboring knots in the filter state: 
+
+∂r q
+
+∂δ θm∗
+
+= (1 − λ∗) Jrow R , ∂r q
+
+∂δ pm∗
+
+= (1 − λ∗) Jrow t ,
+
+(26) 
+
+∂r q
+
+∂δ θm∗+1 
+
+= λ∗ Jrow R , ∂r q
+
+∂δ pm∗+1 
+
+= λ∗ Jrow t , (27) The factors (1 − λ∗, λ ∗) are exact for linear position in-terpolation. For SLERP, they define a first-order endpoint approximation under small relative rotations between adjacent knots. This small-rotation condition specifies the operating regime of the endpoint approximation independently of the motion-dependent criterion used for temporal-support place-ment. Each photometric residual contributes at most two non-zero six-column pose blocks, so the pose-related part of the measurement Jacobian has local block sparsity. With 
+
+Kmax , the augmented error-state dimension is bounded by 
+
+dim( M) + 6 Kmax .
+
+2) Iterated ESIKF Update: At each outer ESIKF iteration, the current augmented state is first used to solve the fixed-point projection and determine the active interpolation segment for every valid patch. Within this conditional linearization, v∗, m∗,and λ∗ are held fixed while the photometric residuals and two-endpoint Jacobian blocks are evaluated and stacked. Unlike propagation, where clone nominals are frozen, the resulting augmented normal equations jointly update the base state and all active clone errors [22]. The next outer iteration repeats the fixed-point projection and segment assignment at the updated state, thereby incorporating row changes and knot-boundary ZHU et al. : ROLLING-SHUTTER AWARE LIDAR-INERTIAL-VISUAL ODOMETRY 5
+
+crossings through relinearization. After convergence, the re-fined base and clone poses define an updated piecewise-linear trajectory over [Ts, T e] that is consistent with the photometric evidence and the LiDAR–inertial prior. 
+
+F. RS-Consistent Visual Map Management 
+
+As illustrated by the right-hand map-interaction branch of Fig. 1, each visual map point must preserve the row-specific reference geometry at creation. Under a GS assumption, the reference patch is warped using the single end pose of the creation frame. For RS cameras, however, a map point first detected at row vf eat was imaged at camera pose C TG(vf eat ),which can differ from the end pose. This mismatch makes the stored reference patch inconsistent with the current row-specific projection, introducing biased photometric residuals and degrading map quality. Accordingly, each map point stores (a) the full creation-frame knot trajectory {(GRI,k , GpI,k ), s k}Kk=0 , and (b) the row-specific camera pose C TG(vf eat ) evaluated via (20)–(21). The affine warp in (22) uses this stored row-specific pose for the reference geometry, while visible-voxel query, outlier rejection, and new-point insertion use the same fixed-point row-time projection (17) as the visual update. 
+
+G. Rolling-Shutter-Consistent Downstream Applications 
+
+Beyond state estimation, we evaluate FAST-LIVO-RS through three downstream applications: point-cloud coloriza-tion, RS image undistortion, and 3D reconstruction. 
+
+1) Point-Cloud Colorization: RGB assignment reuses the same RS projection as the visual update. For each LiDAR point selected for coloring, the fixed-point row refinement first determines the image row at which the point was observed. The interpolated pose from (18)–(21) then projects the point into the RS image, and the converged pixel is sampled bilinearly if it lies inside the valid image domain. This avoids assigning colors from a camera pose that is inconsistent with the point’s actual imaging row, which is especially important for high-contrast edges and distant textured structures. 
+
+2) Image Undistortion: Each RS frame is converted into a GS-equivalent image through a row homography 
+
+Hv = K C RI GRI (s(v)) ⊤ GRI C R⊤ 
+
+> I
+
+K−1, (28) where K is the intrinsic matrix, GRI is the end pose rotation, and GRI (s(v)) is interpolated from (18). The target image is defined at the end pose time Te. For each target pixel, the source row is refined with the same fixed-point mechanism as (17): the current row estimate defines Hv , the homography proposes a source pixel, and the source row is updated from that pixel. We model the dominant rotational inter-row motion and leave pixels outside the valid RS image domain invalid, because no measured source pixel exists for them. 
+
+3) 3D Reconstruction: 3DGUT [4] extends 3DGS with support for rolling shutter. In this work, we keep the 3DGUT reconstruction backend fixed and use the row-time poses estimated by FAST-LIVO-RS as the camera-motion input, thereby enabling rolling-shutter-consistent 3D reconstruction. Rolling Shutter Camera Avia LiDAR On-board PC Battery On-board PC JT128 LiDAR Rolling Shutter Camera Global Shutter Camera  
+
+> Fig. 3. The two handheld sensor platforms used to collect the FAST-LIVO-RS dataset.
+
+V. D ATASET 
+
+We collect a LiDAR-inertial-RS dataset on two handheld platforms, denoted avia+rs and jt+rs , covering both end-to-end (E2E) sequences and motion-capture sequences, with deliberately aggressive motion to stress the adaptive state augmentation in Section IV-C. 
+
+A. Readout Time Calibration 
+
+The full-frame rolling-shutter readout duration Tr is cali-brated offline for the exact resolution, frame rate, and cropping mode used in our experiments, following the strobing-LED procedure provided by the open-source Gyroflow tool [23]. The resulting Tr is fixed for all sequences. 
+
+B. Sensor Platform and Synchronization 
+
+The two handheld rigs are shown in Fig. 3. The avia+rs 
+
+platform pairs a Livox Avia LiDAR with its built-in IMU and a 6 MP industrial RS camera (MV-CB060-10GC) rigidly mounted on a handheld frame. Both platforms use the nominal calibrated readout time Tr = 49 .6 ms . The jt+rs platform uses a Hesai JT128 LiDAR with the same camera, plus a cost-matched 1.6 MP GS camera (MV-CB016-10GC) as an auxiliary reference; this platform features a wider LiDAR field of view and validates compatibility with a pure solid-state LiDAR. All sensors are hard-synchronized through a PTP-based hardware timing chain so that LiDAR, IMU, and camera measurements share a common clock. LiDAR-IMU temporal and extrinsic initialization uses LI-Init [24]; LiDAR-camera extrinsic calibration uses FAST-Calib [25]. 
+
+C. Sequence Design and Scenarios 
+
+The dataset contains nine handheld sequences spanning indoor and outdoor scenes and two complementary eval-uation modes. The jt+rs platform provides six sequences, including two motion-capture recordings (JT-M1 and JT-M2), while the avia+rs platform contributes three sequences col-lected with a distinct LiDAR scan pattern. The two motion-capture sequences provide high-precision pose ground truth for RMSE evaluation after timestamp alignment, while the remaining seven sequences are evaluated by E2E drift. The NOKOV motion-capture system used for JT-M1 and JT-M2 has a manufacturer-specified positional accuracy of ±0.5 mm .Across three independent return-to-origin trials, the mean start-to-end displacement measured by this setup was 4.2 mm . The 6 IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER, 2026 FAST-LIVO-RS FAST-LIVO2                
+
+> Fig. 4. Point-cloud colorization comparison between FAST-LIVO-RS and FAST-LIVO2. TABLE I RS MODEL AND SOLVER SETTINGS .Parameter Setting Maximum clone budget Kmax 4Angular tolerance θtol 0.002 rad Translational tolerance dtol 0.2 cm Minimum interval ∆tmin 0.005 s Maximum fixed-point iterations Nf p 5Maximum ESIKF iterations NESIKF 10 per pyramid level
+
+dataset, together with calibrated extrinsics, will be publicly released upon acceptance. VI. E XPERIMENTS 
+
+A. Experimental Setup 
+
+All experiments run on Ubuntu 20.04 with an Intel i7-10875H CPU, with the same number of cores bound to each process and locked to the maximum frequency. We compare FAST-LIVO-RS against FAST-LIVO2 [3] (GS assuming direct LIVO), R 3LIVE [2] (direct LIVO with a denser visual back-end), and Ctrl-VIO [19] (RS aware B-spline VIO). Table I lists the configuration used in every reported experiment. We define two component-level ablations. The single-segment variant removes adaptive state augmentation and retains only the two poses at the beginning and end of the readout interval. The map-interaction variant removes RS-consistent visual map management. We additionally evaluate four sequences from the Grand-Tour dataset [26] using the forward-facing TierIV C1 HDR rolling-shutter camera, Hesai XT-32 LiDAR, and STIM320 IMU. Ctrl-VIO uses the same camera and IMU without LiDAR input. 
+
+B. Quantitative Accuracy Evaluation 
+
+Table II summarizes the trajectory accuracy on the self-collected and GrandTour datasets. On the self-collected data, FAST-LIVO-RS matches or outperforms all external baselines across the evaluated sequences. Because every sequence was collected with a handheld rig, gait-induced jolts can create (A) (B) (C)  
+
+> Fig. 5. Ablation visualization of adaptive state augmentation. From left to right: FAST-LIVO2, FAST-LIVO-RS without adaptive state augmentation, and full FAST-LIVO-RS.
+
+brief rapid rotations. JT-O1 and AVIA-O1 also contain ex-tended LiDAR-degenerate intervals. Under these conditions, weak LiDAR geometry increases the estimator’s reliance on visual constraints, while the rapid rotations amplify row-dependent photometric mismatch under FAST-LIVO2’s GS as-sumption. The combined effect causes FAST-LIVO2 to suffer severe drift on both sequences. Adaptive state augmentation is particularly effective on AVIA-O2, which was collected under deliberately vigorous shaking of the handheld rig. The resulting rapid intra-frame motion makes additional temporal support especially important. The map-interaction ablation remains close to the full method on most sequences, but exhibits its clearest degradation on AVIA-O2, demonstrating the importance of row-specific map geometry when RS effects dominate the visual constraint. Ctrl-VIO, which has no LiDAR geometric constraint, accumulates pronounced drift over the long GrandTour sequences and therefore exhibits large trajec-tory errors. Fig. 4 provides qualitative evidence of improved row-consistent visual-map alignment. Even when FAST-LIVO2 does not show a large E2E drift, its GS assuming treatment of RS images can still yield inconsistent visual-map geometry, producing smeared wall text, blurred mural boundaries, and ghosting near high-contrast display edges. FAST-LIVO-RS estimates a row-consistent continuous trajectory, so the colored map preserves sharper text strokes, cleaner object boundaries, and more coherent texture on vertical structures. The same behavior is also visible in the accompanying video. Fig. 5 visualizes the effect of adaptive state augmentation ZHU et al. : ROLLING-SHUTTER AWARE LIDAR-INERTIAL-VISUAL ODOMETRY 7                                                                                                                                            
+
+> TABLE II QUANTITATIVE TRAJECTORY ACCURACY .1
+> Sequence Scene/source Duration [s] Eval Ours Ours w/o adapt. aug. Ours w/o RS map FAST-LIVO2 R3LIVE Ctrl-VIO JT-O1 Outdoor 109 E2E 0.02 0.15 0.02 704.59 42.27 7.80 JT-O2 Outdoor 94 E2E 0.04 0.16 0.04 0.12 1.42 443.51 JT-O3 Outdoor 70 E2E 0.03 0.03 0.03 0.05 2.11 25.16 JT-I1 Indoor 99 E2E 0.02 0.05 0.02 0.04 0.12 2.34 JT-M1 Indoor 55 RMSE 0.042 0.041 0.044 0.043 0.049 0.157 JT-M2 Indoor 56 RMSE 0.043 0.054 0.043 0.169 0.247 0.255 AVIA-I1 Indoor 35 E2E 0.04 0.03 0.04 0.04 0.06 0.15 AVIA-O1 Outdoor 164 E2E 0.05 0.08 0.05 57.86 19.61 9.36 AVIA-O2 Outdoor 54 E2E 0.05 2.31 1.26 5.68 4.26 16.13 GRI-1 GrandTour 455 RMSE 0.076 0.079 0.080 0.087 0.095 48.742 SPX-3 GrandTour 213 RMSE 0.019 0.018 0.019 0.018 0.021 2.164 SBB-1 GrandTour 502 RMSE 0.068 0.071 0.069 0.091 0.096 25.478 HEAP-1 GrandTour 290 RMSE 0.026 0.026 0.027 0.021 0.026 1.023
+> 1All error values are reported in meters. TABLE III AVERAGE PER -FRAME PROCESSING TIME (MS ). Platform Ours FAST-LIVO2 Ctrl-VIO R3LIVE JT 26.23 24.07 162.87 83.13 AVIA 24.73 22.43 160.18 76.62
+
+beyond the scalar trajectory metrics. Even when the E2E or RMSE values are close, the single-segment model still leaves color bleeding around mural contours and high-contrast text, because one linear segment cannot fully represent the intra-frame rotational variation over the readout interval. Adaptive state augmentation produces a sharper and more coherent colored point cloud, showing that the extra temporal reso-lution improves the consistency of the estimated continuous trajectory. 
+
+C. Runtime Analysis 
+
+Table III reports the per-frame processing time averaged separately over the six JT sequences and the three AVIA sequences. FAST-LIVO-RS remains close to FAST-LIVO2 on both platforms, with a modest overhead caused mainly by maintaining the augmented clone states and performing fixed-point row projection during the visual update. These operations are bounded by the clone budget and remain within the same sequential ESIKF pipeline. Ctrl-VIO is substantially slower because its keyframe-based sliding-window B-spline optimiza-tion requires repeated control-point marginalization [19]. 
+
+D. RS and GS Performance Comparison 
+
+We conduct an independent controlled comparison using synchronized RS and GS cameras on the six JT recordings. Be-fore evaluation, images from the RS camera are downsampled to the resolution of the GS camera. The three configurations are FAST-LIVO-RS using images from the RS camera, FAST-LIVO2 using the same RS images, and FAST-LIVO2 using images from the synchronized GS camera. For reconstruction, all three configurations use 3DGUT. FAST-LIVO-RS+RS pro-vides the estimated row-time trajectory; for FAST-LIVO2+RS and FAST-LIVO2+GS, we assign each estimated single-frame pose to all image rows of the corresponding frame. For every valid reconstruction, we report peak signal-to-noise ratio (PSNR) and structural similarity index measure (SSIM).  
+
+> Fig. 6. Reconstruction comparison under the synchronized RS/GS setup: (A) FAST-LIVO-RS+RS with 3DGUT, (B) FAST-LIVO2+RS with 3DGUT, (C) FAST-LIVO2+GS with 3DGUT, and (D) the corresponding reference image. The synchronized RS and GS test views are temporally corresponding but not strictly pose-aligned because the cameras have different optical centers.
+
+Under the common 3DGUT reconstruction backend, FAST-LIVO-RS+RS achieves aggregate reconstruction quality close to FAST-LIVO2+GS and higher than FAST-LIVO2+RS. Be-cause the configurations use different trajectory inputs and camera shutter conditions, these metrics characterize the complete odometry–reconstruction pipelines rather than re-construction quality alone. The odometry results also show the same overall robustness trend: FAST-LIVO-RS+RS ap-proaches the GS-camera configuration while remaining more robust than FAST-LIVO2+RS under pronounced RS effects. Fig. 6 compares the three reconstruction results under the synchronized RS/GS setup, with the corresponding reference image shown in (D). FAST-LIVO2+RS with 3DGUT exhibits pronounced blur along the mural contours and parking sign, whereas FAST-LIVO-RS+RS with the same 3DGUT back-end preserves sharper boundaries and more legible signage, approaching the synchronized FAST-LIVO2+GS reference. Consistent with Table IV, this is a qualitative comparison of the complete odometry–reconstruction pipelines rather than an isolated renderer test. 8 IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER, 2026 
+
+TABLE IV ODOMETRY AND RECONSTRUCTION RESULTS .
+
+Sequence Metric FAST-LIVO-RS +RS FAST-LIVO2 +RS FAST-LIVO2 +GS JT-O1 E2E [m] 0.02 186.51 0.03 PSNR [dB] 25.12 – 26.06 
+
+SSIM 0.778 – 0.770 JT-O2 E2E [m] 0.06 0.14 0.05 
+
+PSNR [dB] 24.21 21.70 25.56 
+
+SSIM 0.742 0.719 0.755 
+
+JT-O3 E2E [m] 0.03 0.05 0.03 
+
+PSNR [dB] 29.43 28.82 29.67 
+
+SSIM 0.857 0.829 0.850 JT-I1 E2E [m] 0.02 0.03 0.02 
+
+PSNR [dB] 31.61 29.68 31.96 
+
+SSIM 0.896 0.845 0.882 JT-M1 RMSE [m] 0.042 0.044 0.039 
+
+PSNR [dB] 26.51 24.65 26.06 SSIM 0.862 0.810 0.857 JT-M2 RMSE [m] 0.041 0.153 0.041 
+
+PSNR [dB] 23.90 20.49 24.58 
+
+SSIM 0.855 0.809 0.865 
+
+Valid average PSNR [dB] 26.80 25.07 27.32 
+
+SSIM 0.832 0.802 0.830 “–” marks an invalid or inapplicable entry. 
+
+Fig. 7. RS image undistortion examples. The top row shows raw RS frames, and the bottom row shows undistorted outputs. 
+
+E. Image Undistortion 
+
+Under aggressive rotational motion, rolling-shutter distor-tion produces visible shear and skew in vertical structures and inconsistent geometry across image rows. Fig. 7 shows that the output produced by the row homography (28) removes the dominant inter-row rotational distortion and yields a GS-equivalent image associated with the end pose. The black regions in the lower row are invalid pixels: after fixed-point remapping, their source coordinates lie outside the valid RS image area, so no measured pixel can be sampled there. VII. C ONCLUSION 
+
+This paper presents FAST-LIVO-RS, a rolling-shutter aware direct LiDAR-inertial-visual odometry system that combines adaptive state augmentation for RS motion, row-consistent photometric updates, and RS-consistent visual map manage-ment within a sequential ESIKF. Experiments on self-collected and public datasets, synchronized RS/GS comparisons, and downstream applications demonstrate improved robustness and trajectory consistency under rolling-shutter distortion while retaining real-time efficiency. Future work will investigate online timing calibration and more dynamic environments. REFERENCES [1] C. Zheng, Q. Zhu, W. Xu, X. Liu, Q. Guo, and F. Zhang, “FAST-LIVO: Fast and tightly-coupled sparse-direct LiDAR-inertial-visual odometry,” in 2022 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2022, pp. 4003–4009. [2] J. Lin and F. Zhang, “R 3live: A robust, real-time, rgb-colored, lidar-inertial-visual tightly-coupled state estimation and mapping package,” in 2022 International Conference on Robotics and Automation (ICRA) .IEEE, 2022, pp. 10 672–10 678. [3] C. Zheng, W. Xu, Z. Zou, T. Hua, C. Yuan, D. He, B. Zhou, Z. Liu, J. Lin, F. Zhu, Y. Ren, R. Wang, F. Meng, and F. Zhang, “Fast-livo2: Fast, direct lidar–inertial–visual odometry,” IEEE Transactions on Robotics ,vol. 41, pp. 326–346, 2025. [4] Q. Wu, J. Martinez Esturo, A. Mirzaei, N. Mo¨ enne-Loccoz, and Z. Gojcic, “3DGUT: Enabling Distorted Cameras and Secondary Rays in Gaussian Splatting,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2025, pp. 26036– 26046. [5] J. Zhang and S. Singh, “LOAM: Lidar odometry and mapping in real-time,” in Robotics: Science and Systems , 2014. [6] W. Xu and F. Zhang, “Fast-lio: A fast, robust lidar-inertial odometry package by tightly-coupled iterated kalman filter,” IEEE Robotics and Automation Letters , vol. 6, no. 2, pp. 3317–3324, 2021. [7] W. Xu, Y. Cai, D. He, J. Lin, and F. Zhang, “FAST-LIO2: Fast direct LiDAR-inertial odometry,” IEEE Transactions on Robotics , vol. 38, no. 4, pp. 2053–2073, 2022. [8] T. Qin, P. Li, and S. Shen, “Vins-mono: A robust and versatile monocular visual-inertial state estimator,” IEEE Transactions on Robotics , vol. 34, no. 4, pp. 1004–1020, 2018. [9] T. Shan, B. Englot, C. Ratti, and D. Rus, “LVI-SAM: Tightly-coupled LiDAR-visual-inertial odometry via smoothing and mapping,” in 2021 IEEE International Conference on Robotics and Automation (ICRA) .IEEE, 2021, pp. 5692–5698. [10] X. Zuo, P. Geneva, W. Lee, Y. Liu, and G. Huang, “LIC-Fusion: LiDAR-Inertial-Camera Odometry,” in 2019 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , 2019, pp. 5848–5854. [11] S. Zhao, H. Zhang, P. Wang, L. Nogueira, and S. Scherer, “Super Odometry: IMU-Centric LiDAR-Visual-Inertial Estimator for Challeng-ing Environments,” in 2021 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , 2021, pp. 8729–8736. [12] J. Lv, X. Lang, J. Xu, M. Wang, Y. Liu, and X. Zuo, “Continuous-Time Fixed-Lag Smoothing for LiDAR-Inertial-Camera SLAM,” IEEE/ASME Transactions on Mechatronics , vol. 28, no. 4, pp. 2259–2270, 2023. [13] X. Lang, C. Chen, K. Tang, Y. Ma, J. Lv, Y. Liu, and X. Zuo, “Coco-LIC: Continuous-Time Tightly-Coupled LiDAR-Inertial-Camera Odometry Using Non-Uniform B-Spline,” IEEE Robotics and Automation Letters ,vol. 8, no. 11, pp. 7074–7081, 2023. [14] M. Meingast, C. Geyer, and S. Sastry, “Geometric models of rolling-shutter cameras,” in Proceedings of the Omnidirectional Vision, Camera Networks and Non-Classical Cameras Workshop (OMNIVIS), in con-junction with ICCV , 2005. [15] J. Hedborg, P.-E. Forss´ en, M. Felsberg, and E. Ringaby, “Rolling shutter bundle adjustment,” in Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) . IEEE, 2012, pp. 1434–1441. [16] M. Li, B. H. Kim, and A. I. Mourikis, “Real-Time Motion Tracking on a Cellphone Using Inertial Sensing and a Rolling-Shutter Camera,” in 2013 IEEE International Conference on Robotics and Automation (ICRA) , 2013, pp. 4712–4719. [17] D. Schubert, N. Demmel, V. Usenko, J. St¨ uckler, and D. Cremers, “Direct sparse odometry with rolling shutter,” in Proceedings of the European Conference on Computer Vision (ECCV) . Springer, 2018, pp. 699–714. [18] D. Schubert, N. Demmel, L. von Stumberg, V. Usenko, and D. Cremers, “Rolling-shutter modelling for direct visual-inertial odometry,” in 2019 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2019, pp. 2462–2469. [19] X. Lang, J. Lv, J. Huang, Y. Ma, Y. Liu, and X. Zuo, “Ctrl-VIO: Continuous-time visual-inertial odometry for rolling shutter cameras,” 
+
+IEEE Robotics and Automation Letters , vol. 7, no. 4, pp. 11 537–11 544, 2022. [20] J.-H. Kim, C. Cadena, and I. Reid, “Direct Semi-Dense SLAM for Rolling Shutter Cameras,” in 2016 IEEE International Conference on Robotics and Automation (ICRA) , 2016, pp. 1308–1315. [21] B. Liao, D. Qu, Y. Xue, H. Zhang, and Y. Lao, “Revisiting Rolling Shutter Bundle Adjustment: Toward Accurate and Fast Solution,” in 
+
+Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2023, pp. 4863–4871. [22] B. M. Bell and F. W. Cathey, “The iterated Kalman filter update as a Gauss-Newton method,” IEEE Transactions on Automatic Control ,vol. 38, no. 2, pp. 294–297, 1993. ZHU et al. : ROLLING-SHUTTER AWARE LIDAR-INERTIAL-VISUAL ODOMETRY 9
+
+[23] Gyroflow Contributors, “gyroflow/rollingshutter: Tools for measuring frame readout times of rolling shutter cameras,” https://github.com/ gyroflow/rollingshutter, accessed: 2026-05-18. [24] F. Zhu, Y. Ren, and F. Zhang, “Robust real-time lidar-inertial initializa-tion,” in 2022 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , 2022, pp. 3948–3955. [25] C. Zheng and F. Zhang, “FAST-Calib: LiDAR-camera extrinsic calibra-tion in one second,” arXiv preprint arXiv:2507.17210 , 2025. [26] J. Frey, T. Tuna, F. Fu, K. Patterson, T. Xu, M. Fallon, C. Ca-dena, and M. Hutter, “GrandTour: A Legged Robotics Dataset in the Wild for Multi-Modal Perception and State Estimation,” arXiv preprint arXiv:2602.18164 , 2026.

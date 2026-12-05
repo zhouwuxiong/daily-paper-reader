@@ -1,0 +1,668 @@
+Title: Invariant EKF Based Active SLAM for 3D Exploration with Frontier-Guided Uncertainty-Aware Action Selection
+
+URL Source: https://arxiv.org/pdf/2612.01506v1
+
+Published Time: Wed, 02 Dec 2026 03:31:18 GMT
+
+Number of Pages: 13
+
+Markdown Content:
+# Invariant EKF Based Active SLAM for 3D Exploration with Frontier-Guided Uncertainty-Aware Action Selection 
+
+## Mengya Xu a, Shengduo Chen b, Xianjia Yu a, Liang Zhao c, Tomi Westerlund a, Shoudong Huang d
+
+## and Qi Hao e,1 
+
+> a
+
+School of Computing, University of Turku, Turku, Finland 
+
+> b
+
+School of Automation, Zhongkai University of Agriculture and Engineering, Guangzhou, China 
+
+> c
+
+School of Informatics, The University of Edinburgh, Edinburgh, United Kingdom 
+
+> d
+
+Robotics Institute, University of Technology Sydney, Sydney, NSW, Australia 
+
+> e
+
+Department of Computer Science and Engineering, Southern University of Science and Technology, Shenzhen, China 
+
+A R T I C L E I N F O 
+
+Keywords :Active SLAM Autonomous exploration Right-invariant extended Kalman filter Uncertainty-aware planning 
+
+A B S T R A C T 
+
+Active simultaneous localization and mapping (SLAM) for autonomous exploration requires balanc-ing environment coverage and estimation accuracy. Covariance-based planning relies on uncertainty estimates, which conventional extended Kalman filter (EKF) SLAM can underestimate because of linearization errors. This paper presents a right-invariant extended Kalman filter (RIEKF) based active SLAM framework for exploration in unknown three-dimensional environments with obstacles. The framework combines frontier-based global planning with stepwise uncertainty-aware local action selection. At each step, candidate actions are first filtered by their proximity to the current sub-goal, and the action minimizing the predicted covariance trace is then selected from the retained set. RIEKF is used for both online SLAM estimation and candidate-action covariance prediction. MATLAB experiments across different environments and noise levels demonstrate improved estimation accuracy and consistency over EKF-based counterparts, together with competitive accuracy and exploration completion relative to alternative planning strategies across settings. Gazebo and physical ground-robot experiments further demonstrate the practical applicability of the framework. The MATLAB source code is publicly available at https://github.com/MengyaXu/RIEKF-based-3D-active-SLAM .
+
+## 1. Introduction 
+
+Active simultaneous localization and mapping (SLAM) is a decision-making problem in which robot motion is planned concurrently with the SLAM process. Research on active SLAM in unknown environments began more than two decades ago and has been studied extensively [1]. One of the most important performance criteria for active SLAM is the quality of the SLAM estimate. To this end, different un-certainty measures have been explored to guide robot motion selection. Typical choices include the trace, determinant, and maximum eigenvalue of the covariance matrix [2–5], as well as information-theoretic metrics derived from the Fisher information matrix [6]. Modern active SLAM is often coupled with exploration tasks, where estimation accuracy must also be balanced against coverage of unknown space and exploration time. Frontier-based exploration is widely used to guide robots to-ward unknown regions, with frontiers defined as the bound-ary between known free space and unknown space [7, 8]. Frontier goals are commonly selected according to travel distance, navigation time [7, 9], or expected information gain from observing unknown regions [10, 11]. To account for estimation quality during exploration, some methods incorporate an uncertainty-related term into the goal se-lection objective [6, 12–14]. Other approaches exploit the uncertainty reduction offered by loop closure by considering both frontiers and previously visited regions as candidate 
+
+> 1
+
+Corresponding author: Qi Hao (haoq@sustech.edu.cn) 
+
+goals [15–17], or by switching between exploration and revisiting known regions [18, 19]. After a frontier goal is selected, a collision-free path must be generated to guide the robot toward it. Geometric path planners, such as A* [20] and FAR Planner [21], can provide goal-directed paths based on the available environ-ment map. These planners primarily address collision avoid-ance and travel cost, without explicitly evaluating the effect of motion on estimation uncertainty. To account for estima-tion uncertainty during motion, some approaches evaluate candidate actions using a weighted combination of explo-ration and estimation objectives [6, 22]. Other approaches switch among behaviors, such as exploring unknown regions and revisiting known areas to improve localization, accord-ing to predefined conditions [23–25]. Such motion decisions can be made using one-step evaluation or a longer plan-ning horizon. One-step approaches evaluate the immediate effects of candidate actions, but may overlook longer-term information gains [26]. Multi-step look-ahead and belief-space planning consider the effects of action sequences [26, 27], although the additional prediction and optimization can increase online computational demands. Learning-based approaches also support motion decision-making, such as deep reinforcement learning for navigation integrated with SLAM [28] and transfer-learning-based meta-Q-learning for adaptation under uncertainty [29]. However, these methods require training, and their deployment involves consider-ations of training data, reward design, and adaptation to environments beyond the training conditions. 
+
+M. Xu et al.: Preprint submitted to Elsevier Page 1 of 13 arXiv:2612.01506v1 [cs.RO] 1 Dec 2026 RIEKF-Based Active SLAM for 3D Exploration 
+
+Beyond the planning horizon and decision rule, uncertainty-aware planning depends on the state estimates and covariance predictions supplied by the SLAM backend. The conventional extended Kalman filter (EKF) has been used in many early active SLAM systems, but linearization errors can lead to inconsistent estimates [30, 31]. In particular, the estimated covariance may underestimate the actual uncertainty, especially when the robot orientation errors are large. This motivates the use of estimation methods that better preserve consistency when covariance predictions are used to evaluate candidate actions. Several approaches improve EKF consistency by modifying the linearization procedure or preserving the observability properties of SLAM, including the first-estimates Jacobian EKF (FEJ-EKF) [32] and the observability-constrained EKF (OC-EKF) [33]. Invariant filtering provides another approach through the choice of error representation. In particular, the right-invariant extended Kalman filter (RIEKF) uses an invariant error representation that preserves the unobservable directions of SLAM and has demonstrated improved estimation accuracy and consistency compared with the conventional EKF [34, 35]. Its recursive filtering structure supports both online state estimation and repeated covariance prediction for candidate-action evaluation [36, 37]. In our earlier work [25], RIEKF was applied to 2D active SLAM in obstacle-free environments, where goal points were selected by switching among exploration and revisiting modes, and actions were chosen by a weighted sum of the predicted covariance trace and the distance to the goal. Building on this work, we develop an RIEKF-based active SLAM framework for exploration in unknown 3D environments with obstacles. The framework combines a frontier-based global planner with a stepwise uncertainty-aware local planner. The global planner selects frontier goals and generates intermediate sub-goals. At each step, the local planner first retains candidate actions closest to the current sub-goal and then selects the action that minimizes the predicted covariance trace. This two-stage selection incorpo-rates uncertainty reduction into goal tracking while retaining the exploration guidance provided by the global planner. The framework is evaluated through systematic MATLAB comparisons and additional Gazebo and physical ground-robot experiments. The main contributions of this paper can be summarized as follows: • We develop an RIEKF-based active SLAM frame-work for exploration in unknown 3D environments with obstacles, using RIEKF for both online state es-timation and covariance prediction during candidate-action evaluation. • We propose a combined planner in which a frontier-based global planner guides exploration, while a local planner performs stepwise uncertainty-aware action selection to improve estimation accuracy during goal tracking. • We demonstrate the benefits of the combined design through comparisons with alternative SLAM back-ends and planning strategies across different environ-ments and noise levels. Gazebo and physical ground-robot experiments further demonstrate its practical applicability. The remainder of this paper is organized as follows. Section 2 reviews the 3D RIEKF SLAM formulation. Sec-tion 3 presents the proposed active SLAM framework and combined planner. Section 4 reports the MATLAB, Gazebo, and real-world experiments. Section 5 concludes the paper and outlines future research directions. 
+
+## 2. 3D RIEKF based SLAM 
+
+This section summarizes the 3D RIEKF SLAM formu-lation adopted in this work [34, 35]. 
+
+2.1. Lie group structure on state space 
+
+In the considered SLAM problem, the state with 𝑀 point features can be written as: 
+
+𝐗 = ( 𝐑 , 𝐱 , 𝐟 1, ⋯ , 𝐟 𝑀 ), (1) where 𝐑 , 𝐱 and 𝐟 𝑗 (𝑗 = 1 , ⋯ , 𝑀 ) are the robot rotation, the robot position, and the position of the 𝑗 -th feature, respectively, all expressed in the fixed world frame. The set consisting of all possible states can be denoted as 
+
+(𝑀 ) = { ( 𝐑 , 𝐱 , 𝐟 1, ⋯ , 𝐟 𝑀 ) ||| 𝐑 ∈ 𝕊𝕆 (3) ,
+
+𝐱 ∈ ℝ3, 𝐟 𝑗 ∈ ℝ3}.
+
+(2) For clarity, the propagation and update equations below are presented for a single feature. The implementation maintains all mapped features and their joint covariance. Thus, the state can be written as 
+
+𝐗 = ( 𝐑 , 𝐱 , 𝐟 ). (3) The invariant error is represented by a coordinate vector 
+
+𝐞 ∈ ℝ6+3 𝑀 associated with the Lie algebra of (𝑀 ). For a single feature, its components are 
+
+𝐞 𝑇 = (( 𝐞 𝑅 )𝑇 , (𝐞 𝑥 )𝑇 , (𝐞 𝑓 )𝑇 ). (4) The exponential map on , denoted as exp 𝐺 (⋅), can be defined by: 
+
+exp 𝐺 (𝐞 ) = (exp 𝕊𝕆 (3) (𝐞 𝑅 ), 𝐽 𝑟 (− 𝐞 𝑅 )𝐞 𝑥 , 𝐽 𝑟 (− 𝐞 𝑅 )𝐞 𝑓 ) , (5) where exp 𝕊𝕆 (3) (⋅) is the exponential map of 𝕊𝕆 (3) , 𝐽 𝑟 (𝐚 ) = 
+
+∑∞ 
+
+> 𝑖 =0 (− 𝐚 ∧)𝑖
+> (𝑖 +1)!
+
+is the right Jacobian of 𝕊𝕆 (3) , and (⋅)∧ is the skew symmetric operator that transforms a 3D vector into a skew symmetric matrix. For all 𝐗 𝑎 , 𝐗 𝑏 ∈ , a Lie group operator ⊕ is defined as 
+
+𝐗 𝑎 ⊕ 𝐗 𝑏 = (𝐑 𝑎 𝐑 𝑏 , 𝐑 𝑎 𝐱 𝑏 + 𝐱 𝑎 , 𝐑 𝑎 𝐟 𝑏 + 𝐟 𝑎 
+
+) . (6) The notation ⊖ is defined as 𝐗 𝑎 ⊖ 𝐗 𝑏 = 𝐗 𝑎 ⊕ 𝐗 −1  
+
+> 𝑏
+
+, and 
+
+𝐗 𝑏 ⊕ 𝐗 −1  
+
+> 𝑏
+
+= 𝐗 −1  
+
+> 𝑏
+
+⊕ 𝐗 𝑏 = ( 𝐈 , 𝟎 , 𝟎 ), where 𝐈 is the identity matrix.   
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 2 of 13
+
+RIEKF-Based Active SLAM for 3D Exploration 
+
+Based on the above, at the 𝑛 -th time step, the error state 
+
+𝐞 𝑛 , the estimated state ̂ 𝐗 𝑛 , and the true state 𝐗 𝑛 satisfy 
+
+𝐗 𝑛 = exp 𝐺 (𝐞 𝑛 ) ⊕̂ 𝐗 𝑛 . (7) The covariance 𝐏 𝑛 describes uncertainty in these invariant error coordinates. 
+
+2.2. Propagation 
+
+We denote 𝐮 𝑛 = ( 𝐑 𝑢 𝑛 , 𝐯 𝑛 ) as the incremental motion of the robot from the 𝑛 -th step to the (𝑛 + 1) -th step, where 
+
+𝐑 𝑢 𝑛 ∈ 𝕊𝕆 (3) denotes the rotation increment and 𝐯 𝑛 ∈
+
+ℝ3 denotes the translational motion expressed in the body frame, and 𝐰 𝑛 = [( 𝐰 𝑅 𝑛 )𝑇 , (𝐰 𝑣 𝑛 )𝑇 ]𝑇 ∼  (0, 𝚽 𝑛 ) is the corresponding zero-mean Gaussian process noise, where 𝚽 𝑛 
+
+is the covariance. A general motion model for a moving robot and static features can be represented by 
+
+𝐗 𝑛 +1 = 𝑓 (𝐗 𝑛 , 𝐮 𝑛 , 𝐰 𝑛 )= (𝐑 𝑛 exp 𝕊𝕆 (3) (𝐰 𝑅 𝑛 )𝐑 𝑢 𝑛 , 𝐱 𝑛 + 𝐑 𝑛 (𝐯 𝑛 + 𝐰 𝑣 𝑛 ), 𝐟 𝑛 
+
+). (8) The predicted state is ̂
+
+𝐗 𝑛 +1 |𝑛 = 𝑓 (̂𝐗 𝑛 , 𝐮 𝑛 , 𝟎 ). (9) Linearizing the invariant error dynamics gives 
+
+𝐞 𝑛 +1 |𝑛 = log 𝐺 (𝐗 𝑛 +1 ⊖̂ 𝐗 𝑛 +1 |𝑛 ) ≈ 𝐅 𝑛 𝐞 𝑛 + 𝐆 𝑛 𝐰 𝑛 , (10) where the invariant error is approximated as 𝐞 𝑛 ∼  (𝟎 , 𝐏 𝑛 ),and log 𝐺 (⋅) is the local inverse of exp 𝐺 (⋅). The coefficient matrices 𝐅 𝑛 and 𝐆 𝑛 in RIEKF are 
+
+𝐅 𝑛 = 𝐈 9, 𝐆 𝑛 =
+
+⎡⎢⎢⎣̂
+
+𝐑 𝑛 𝟎 3
+
+(̂𝐑 𝑛 𝐯 𝑛 +̂ 𝐱 𝑛 )∧̂ 𝐑 𝑛 ̂ 𝐑 𝑛 
+
+(̂𝐟 𝑛 )∧̂ 𝐑 𝑛 𝟎 3
+
+⎤⎥⎥⎦
+
+. (11) The predicted error covariance is 
+
+𝐏 𝑛 +1 |𝑛 = 𝐅 𝑛 𝐏 𝑛 𝐅 𝑇 𝑛 + 𝐆 𝑛 𝚽 𝑛 𝐆 𝑇 𝑛 . (12) 
+
+2.3. Update 
+
+The observation model for the observed feature 𝐟 at the 
+
+𝑛 + 1 -th time step can be constructed as 
+
+𝐙 𝑛 +1 = ℎ(𝐗 𝑛 +1 , 𝝃 𝑛 +1 )= ( 𝐑 𝑛 +1 )𝑇 (𝐟 𝑛 +1 − 𝐱 𝑛 +1 ) + 𝝃 𝑛 +1 , (13) where 𝝃 𝑛 +1 ∼  (0, 𝚿 𝑛 +1 ) is the observation noise. For a previously observed feature, the estimated obser-vation can be written as ̂
+
+𝐙 𝑛 +1 = ℎ(̂𝐗 𝑛 +1 |𝑛 , 𝟎 ). (14) The innovation 𝐲 𝑛 +1 is approximated to first order as 
+
+𝐲 𝑛 +1 = 𝐙 𝑛 +1 −̂ 𝐙 𝑛 +1 ≈ 𝐇 𝑛 +1 𝐞 𝑛 +1 |𝑛 + 𝝃 𝑛 +1 , (15) where 
+
+𝐇 𝑛 +1 =
+
+[
+
+𝟎 3 −̂𝐑 𝑇 𝑛 +1 |𝑛 ̂ 𝐑 𝑇 𝑛 +1 |𝑛 
+
+]
+
+. (16) Next, the state estimate can be updated by ̂
+
+𝐗 𝑛 +1 = exp 𝐺 (𝛿̂ 𝐞 𝑛 +1 ) ⊕̂ 𝐗 𝑛 +1 |𝑛 , (17) where 𝛿̂ 𝐞 𝑛 +1 = 𝐊 𝑛 +1 𝐲 𝑛 +1 is the estimated correction in invariant error coordinates, and 
+
+𝐊 𝑛 +1 = 𝐏 𝑛 +1∣ 𝑛 𝐇 𝑇 𝑛 +1 (𝐇 𝑛 +1 𝐏 𝑛 +1∣ 𝑛 𝐇 𝑇 𝑛 +1 + 𝚿 𝑛 +1 )−1 . (18) The posterior error covariance is updated as 
+
+𝐏 𝑛 +1 = ( 𝐈 − 𝐊 𝑛 +1 𝐇 𝑛 +1 )𝐏 𝑛 +1∣ 𝑛 . (19) 
+
+2.4. Augmentation 
+
+Consider a state containing 𝑀 mapped features. When a new point feature is observed at time 𝑛 + 1 , its position is initialized using the inverse observation model: ̂
+
+𝐟 𝑀 +1  
+
+> 𝑛 +1
+
+=̂ 𝐱 𝑛 +1 +̂ 𝐑 𝑛 +1 𝐙 𝑀 +1  
+
+> 𝑛 +1
+
+, (20) where 𝑀 is the number of features already in the state, 
+
+𝐙 𝑀 +1  
+
+> 𝑛 +1
+
+is the new feature’s body-frame observation, and ̂ 𝐑 𝑛 +1 
+
+and ̂ 𝐱 𝑛 +1 are the robot estimates after updating with any previously mapped features. The new feature is appended to the estimated state. Under the invariant error definition used above, its first-order error satisfies 
+
+𝐞 𝑓 𝑀 +1  
+
+> 𝑛 +1
+
+≃ 𝐞 𝑥 𝑛 +1 −̂ 𝐑 𝑛 +1 𝝃 𝑀 +1  
+
+> 𝑛 +1
+
+, (21) where 𝝃 𝑀 +1  
+
+> 𝑛 +1
+
+∼  (𝟎 , 𝚿 𝑀 +1  
+
+> 𝑛 +1
+
+) is independent of the existing state error. Let 𝐒 𝑥 = [ 𝟎 3×3 𝐈 3 𝟎 3×3 𝑀 ] select the position-error component, so that 𝐒 𝑥 𝐞 𝑛 +1 = 𝐞 𝑥 𝑛 +1 . The joint covariance is augmented as 
+
+𝐏 aug  
+
+> 𝑛 +1
+
+=
+
+[ 𝐏 𝑛 +1 𝐏 𝑛 +1 𝐒 𝑇 𝑥 
+
+𝐒 𝑥 𝐏 𝑛 +1 𝐒 𝑥 𝐏 𝑛 +1 𝐒 𝑇 𝑥 +̂ 𝐑 𝑛 +1 𝚿 𝑀 +1 
+
+> 𝑛 +1
+
+̂ 𝐑 𝑇 𝑛 +1 
+
+]
+
+. (22) Multiple new features with mutually independent observa-tion noises can be added sequentially. 
+
+## 3. Active SLAM using RIEKF 
+
+For the active SLAM problem considered in this paper, we assume an unknown but bounded environment, such as an indoor environment, where only the environment size is known. The robot starts from a fixed initial location. The aim is to explore the unknown environment as completely as possible over a given time horizon while maintaining accurate robot pose and feature estimates. The proposed RIEKF-based active SLAM framework comprises a SLAM module and a combined planner con-sisting of a global planner and a local planner, as illustrated in Fig. 1. The SLAM module provides the state estimate and its associated covariance using the formulation presented in Section 2. The global and local planners, together with their integration into the combined planner, are detailed below. 
+
+M. Xu et al.: Preprint submitted to Elsevier Page 3 of 13 RIEKF-Based Active SLAM for 3D Exploration  
+
+> Figure 1: Illustration of our active SLAM framework.
+
+3.1. Global planner 
+
+The global planner uses the estimated robot pose and sensor observations to maintain a voxel map of the envi-ronment. Based on this map, it selects a frontier goal and generates a collision-free path to that goal. The path is converted into an ordered sequence of intermediate sub-goals for the local planner to follow. 
+
+3.1.1. Voxel map construction and update 
+
+In addition to the point-feature map maintained by RIEKF, a voxel occupancy map is maintained for frontier detection and collision-free path planning. The voxel map is updated using sensor observations and the estimated robot pose, while feature positions are estimated separately within the SLAM state. The voxel map supports exploration guidance rather than detailed geometric reconstruction. To reduce the com-putational cost of map updating and planning, we use a coarse voxel resolution and assign each voxel a discrete label of free, occupied, or unknown rather than maintaining an occupancy probability. Each voxel is represented by its center point, as illus-trated in the global planner module of Fig. 1, where yellow, red, and blue points indicate unknown, occupied, and free voxels, respectively. The set of voxel centers is denoted by 
+
+, from which frontier candidates are identified and paths are constructed. 
+
+3.1.2. Frontier based goal selection 
+
+Following the frontier-based exploration principle [7], a free voxel is identified as a frontier voxel if at least one of its six-connected neighbors is unknown. The centers of the frontier voxels are used directly as goal candidates, forming the set 𝑓 ⊂ .For each candidate frontier 𝑙 𝑓 ∈ 𝑓 , the information gain 𝑟 (𝑙 𝑓 ) is computed as the number of unknown voxels within a local neighborhood of 𝑎 × 𝑏 × 𝑐 voxels. The navigation cost 𝑑 𝑓 (𝑙 𝑓 ) is the length of the shortest collision-free path from the current estimated robot position to 𝑙 𝑓 on the voxel map. The frontier goal is selected by balancing information gain and navigation cost: 
+
+𝑙 𝑔 = arg max  
+
+> 𝑙 𝑓 ∈𝑓
+
+[
+
+𝑤 𝑟 𝑟 (𝑙 𝑓 ) − 𝑤 𝑑 𝑑 𝑓 (𝑙 𝑓 )
+
+]
+
+, (23) where the overbar denotes min–max normalization over the candidate frontiers, and 𝑤 𝑟 and 𝑤 𝑑 are the corresponding weights. 
+
+3.1.3. Global path planning 
+
+After selecting the frontier goal, a collision-free path is generated from the current estimated robot position to the selected frontier goal on the voxel map. We employ A* search in our implementation. Turning points along the path are retained as intermediate sub-goals, and the frontier goal serves as the final sub-goal. The resulting ordered sequence, denoted by 𝐠 = ( 𝑔 1, … , 𝑔 𝐾 ), is passed to the local planner for execution. 
+
+3.2. Local Planner 
+
+Given the current sub-goal 𝑔 𝑠 , the current state estimate ̂
+
+𝐗 𝑛 and its associated covariance 𝐏 𝑛 , the local planner selects an action by considering both progress toward the sub-goal and estimation uncertainty. At each time step, a finite set of feasible candidate controls 𝑛 is generated by discretizing the robot’s control inputs. For each candidate 𝐮 (𝑖 ) 
+
+> 𝑛
+
+∈ 𝑛 , the propagated state ̂
+
+𝐗 (𝑖 ) 
+
+> 𝑛 +1 |𝑛
+
+is predicted using Eq. (9). We then evaluate its proximity to the current sub-goal 𝑔 𝑠 using the Euclidean distance: 
+
+𝑑 (𝑖 ) = ‖̂𝐱 (𝑖 ) 
+
+> 𝑛 +1 |𝑛
+
+− 𝑔 𝑠 ‖2. (24) To bias action selection toward the current sub-goal and restrict covariance evaluation to a smaller candidate set, a fraction 𝜌 𝑢 ∈ (0 , 1] of the candidates with the smallest distances is retained, forming a reduced set  ′ 
+
+> 𝑛
+
+.For each retained action 𝐮 (𝑖 ′) 
+
+> 𝑛
+
+∈  ′ 
+
+> 𝑛
+
+, the prior covari-ance 𝐏 (𝑖 ′) 
+
+> 𝑛 +1 |𝑛
+
+is first computed using Eq. (12). Since future observations are unavailable, a virtual update is performed using observations predicted from ̂ 𝐗 (𝑖 ′)
+
+> 𝑛 +1 |𝑛
+
+. Specifically, the predicted robot pose and mapped feature positions are used to identify the features expected to be observable, account-ing for the sensor’s range, field of view and occlusion by occupied voxels in the current map. For each of these fea-tures, the observation Jacobian in Eq. (16) is evaluated at ̂ 𝐗 (𝑖 ′)
+
+> 𝑛 +1 |𝑛
+
+. Together with the corresponding measurement-noise covariance, this Jacobian is used to update 𝐏 (𝑖 ′) 
+
+> 𝑛 +1 |𝑛
+
+to 
+
+𝐏 (𝑖 ′) 
+
+> 𝑛 +1
+
+according to Eqs. (18) and (19). Because the covari-ance update depends only on the observation Jacobian and the measurement-noise covariance, not on the measurement values, this virtual update yields the posterior covariance of the linearized model without requiring future measurements. Finally, following the A-optimality criterion widely used in active SLAM [2, 3, 38], the action minimizing the covari-ance trace within the retained candidate set is selected: 
+
+𝐮 𝑛 = arg min   
+
+> 𝐮 (𝑖 ′)
+> 𝑛 ∈′
+> 𝑛
+
+trace( 𝐏 (𝑖 ′)
+
+> 𝑛 +1
+
+). (25) Uncertainty is therefore evaluated throughout sub-goal tracking, allowing action selection to account for changes in predicted feature visibility along the motion.   
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 4 of 13 RIEKF-Based Active SLAM for 3D Exploration
+
+Algorithm 1 summarizes the local planning procedure. 
+
+Algorithm 1 Local Planner 
+
+Input: State estimate ̂ 𝐗 𝑛 , covariance 𝐏 𝑛 , sub-goal 𝑔 𝑠 
+
+Output: Control action 𝐮 𝑛  
+
+> 1:
+
+Generate candidate action set 𝑛  
+
+> 2:
+
+for each 𝐮 (𝑖 ) 
+
+> 𝑛
+
+∈ 𝑛 do  
+
+> 3:
+
+Predict state: ̂ 𝐗 (𝑖 ) 
+
+> 𝑛 +1 |𝑛
+
+← 𝑓 (̂𝐗 𝑛 , 𝐮 (𝑖 ) 
+
+> 𝑛
+
+, 𝟎 ) 
+
+> 4:
+
+Compute distance-to-goal: 𝑑 (𝑖 ) = ‖̂𝐱 (𝑖 ) 
+
+> 𝑛 +1 |𝑛
+
+− 𝑔 𝑠 ‖2 
+
+> 5:
+
+end for  
+
+> 6:
+
+Retain 𝜌 𝑢 of candidates with the smallest 𝑑 (𝑖 ) to form  ′ 
+
+> 𝑛
+> 7:
+
+for each 𝐮 (𝑖 ′) 
+
+> 𝑛
+
+∈  ′ 
+
+> 𝑛
+
+do  
+
+> 8:
+
+Predict 𝐏 (𝑖 ′) 
+
+> 𝑛 +1 |𝑛
+
+using Eq. (12)  
+
+> 9:
+
+Predict the observations based on ̂ 𝐗 (𝑖 ′) 
+
+> 𝑛 +1 |𝑛
+> 10:
+
+Compute 𝐏 (𝑖 ′) 
+
+> 𝑛 +1
+
+using Eqs. (16), (18), and (19)  
+
+> 11:
+
+end for  
+
+> 12:
+
+𝐮 𝑛 ← arg min 𝐮 (𝑖 ′)  
+
+> 𝑛 ∈′
+> 𝑛
+
+trace( 𝐏 (𝑖 ′)
+
+> 𝑛 +1
+
+) 
+
+> 13:
+
+return 𝐮 𝑛 
+
+3.3. Combined planner 
+
+The combined planner coordinates global exploration and local uncertainty-aware action selection through the ordered sequence of sub-goals 𝐠 . The global planner pro-vides exploration guidance, while the local planner uses the current sub-goal to constrain action selection before minimizing predicted uncertainty. This coupling maintains global exploration guidance while allowing local actions to respond to the predicted estimation consequences of motion. During execution, the local planner selects an action toward the current sub-goal. After the action is completed, the RIEKF estimate and voxel map are updated using the latest observations. The next sub-goal is activated when the current one is reached. Upon reaching the final sub-goal, the global planner selects a new frontier goal and generates a new sub-goal sequence using the updated map. 
+
+## 4. Experiments 
+
+The experiments are designed to evaluate three aspects of the proposed framework: 1) estimation consistency and accuracy with different SLAM backends, 2) estimation ac-curacy and exploration performance with different planners across different environment geometries, noise levels, and feature distributions, and 3) planning cost and its depen-dence on the number of observed features. The MATLAB experiments examine backend and plan-ner choices. First, RIEKF and EKF are compared under the same planning strategies. Second, different planners are compared using the RIEKF backend. These comparisons are conducted in three environments with two noise levels. Additional experiments in Gazebo and on a physical robot evaluate the proposed framework beyond the MATLAB simulations. 
+
+4.1. Simulation in MATLAB 
+
+4.1.1. Environments 
+
+To evaluate the proposed method under different explo-ration conditions, three environments are used in MATLAB, as shown in Fig. 2. The Corridor (Cor) environment consists of interconnected corridor and room regions, resembling a structured indoor environment. A total of 70 features are randomly generated in the free space of the environment. The Random Clutter (RC) environment contains randomly distributed obstacles, producing irregular free-space regions and occlusions. A total of 60 features are randomly dis-tributed within the free space. The Non-Uniform Feature (NUF) environment contains two regions with different fea-ture densities. Of its 60 features, 80% are located in the left region and 20% in the right region. 
+
+4.1.2. Compared Methods 
+
+The comparisons are organized into two groups. The backend comparison evaluates RIEKF and EKF under three planning strategies: tr, util, and glb. The planner comparison fixes the RIEKF backend and evaluates five strategies: tr, det, util, s&l, and glb. The detailed methods are described below. RIEKF-tr is the RIEKF based combined planner pro-posed in Section 3, where the action is selected by minimiz-ing the trace of the predicted covariance matrix, as Eq. (25) shows. Both SLAM estimation and covariance prediction during action evaluation are performed using RIEKF. RIEKF-det is the RIEKF log-determinant based com-bined planner. This variant differs from the proposed planner only in the uncertainty metric used for local action selection. Instead of minimizing the covariance trace as in Eq. (25), the optimal action is selected by minimizing the log-determinant of the predicted covariance matrix: 
+
+𝐮 𝑛 = arg min   
+
+> 𝐮 (𝑖 ′)
+> 𝑛 ∈′
+> 𝑛
+
+LogDet( 𝐏 (𝑖 ′)
+
+> 𝑛 +1
+
+). (26) RIEKF-util adapts the integrated exploration strategy of Makarenko et al. [6] to the present 3D framework. Following their formulation, frontier destinations are evaluated using a weighted combination of information gain, navigation cost, and localizability. Using the notation of Eq. (23), the frontier-selection utility is extended as 
+
+𝑙 𝑔 = arg max  
+
+> 𝑙 𝑓 ∈𝑓
+
+[𝑤 𝑟 𝑟 (𝑙 𝑓 ) − 𝑤 𝑑 𝑑 𝑓 (𝑙 𝑓 )− 𝑤 𝑝 LogDet 
+
+(̂
+
+𝐏 𝑝𝑜𝑠𝑒 (𝑙 𝑓 )
+
+)],
+
+(27) where 𝑤 𝑝 weights the localizability term, and ̂ 𝐏 𝑝𝑜𝑠𝑒 (𝑙 𝑓 ) mea-sures the localization uncertainty attainable at that destina-tion. The localizability calculation follows the hypothetical relocalization procedure in [6], where a robot with no prior pose information is assumed to remain at the candidate destination and observe the visible mapped features 𝑘 times. For implementation in our framework, the localizability calculation is also supplied by the RIEKF. Following the exploration sequence in [6], the robot performs a full rotation upon reaching each selected frontier goal.      
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 5 of 13 RIEKF-Based Active SLAM for 3D Exploration
+> (a) Corridor Environment (b) Random Clutter Environment (c) Non-Uniform Feature Environment
+> Figure 2: Simulation environments in MATLAB. The light blue structures are walls and obstacles. The green stars are sparsely distributed features.
+
+RIEKF-s&l is a stop-and-look planner. It selects frontier goals using Eq. (23) and performs the same full rotation at each frontier goal as RIEKF-util. It therefore retains the rotational observation strategy of RIEKF-util while omitting uncertainty evaluation in frontier selection. RIEKF-glb follows the conventional frontier-based ex-ploration principle [7]. It also selects frontier goals using Eq. (23), but neither performs the additional rotation at frontier goals nor incorporates estimation uncertainty into planning. For RIEKF-util, RIEKF-s&l, and RIEKF-glb, motion actions along the planned path are selected by minimizing the distance to the current sub-goal: 
+
+𝐮 𝑛 = arg min  
+
+> 𝐮 (𝑖 )
+> 𝑛 ∈𝑛
+
+𝑑 (𝑖 ), (28) where 𝑑 (𝑖 ) is defined in Eq. (24). The full rotations in RIEKF-util and RIEKF-s&l are executed separately upon arrival at frontier goals. For the backend comparison, EKF-tr, EKF-util, and EKF-glb replace the RIEKF backend in the corresponding RIEKF-based methods with the conventional EKF. The local action evaluation in EKF-tr and the localizability evaluation in EKF-util also use the EKF backend. The planning rules and their parameters are otherwise retained. The backend comparison assesses estimation con-sistency and accuracy under different backend choices. The planner comparison examines the effects of local uncertainty-aware action selection, uncertainty-aware frontier selection, and non-uncertainty-aware planning strategies with a fixed RIEKF backend. 
+
+4.1.3. Experimental Settings 
+
+In all experiments, the robot starts from a fixed initial pose with 𝐑 1 = 𝐈 3 and 𝐱 1 = [1 , 1.5, 0.5] ⊤. Candidate actions are generated in the robot body frame by discretiz-ing forward translation 𝑑 𝑥 , vertical displacement 𝑑 𝑧 , and yaw rotation 𝜓 . Specifically, 𝑑 𝑥 ∈ {0 , 0.4, 0.8} m, 𝑑 𝑧 ∈{−0 .1, 0, 0.1} m, and 𝜓 ∈ [− 𝜋 ∕3 , 𝜋 ∕3] rad with an interval of 𝜋 ∕6 rad. The translational motion is rotated according to the sampled orientation. This discretization produces 45 control combinations before zero-motion and collision-inducing actions are removed. For tr and det, the retention fraction is set to 𝜌 𝑢 = 0 .2, retaining the 20% of candidate actions closest to the current sub-goal for uncertainty evalu-ation. In the global planner, the voxel map resolution is set to 1
+
+m. The sensor observation range is set from 0.1 m to 5 m with a forward-facing field of view. The frontier-selection weights are set to 𝑤 𝑟 = 𝑤 𝑑 = 1 . For util, the localizability weight is 𝑤 𝑝 = 1 , and the hypothetical relocalization calculation uses 𝑘 = 10 , matching the value used in the localizability example of [6]. For util and s&l, a full 360 ◦ spin is performed at each frontier goal. The spin is implemented using the largest yaw angle in the candidate action set ( 𝜓 = 𝜋 ∕3 ), resulting in six consecutive rotation steps. Two different noise settings are considered in the exper-iments: • Noise level (i): (𝚽 𝑛 , 𝚿 𝑛 ) = (0 .01 2𝐈 6, 0.01 2𝐈 3);• Noise level (ii): (𝚽 𝑛 , 𝚿 𝑛 ) = (0 .03 2𝐈 6, 0.03 2𝐈 3).For each combination of environment, noise level, and method, 100 Monte Carlo trials are conducted. The environ-ment geometry and feature positions are fixed across trials. Methods with the same trial index use the same process and observation noise realizations. All methods use the same navigation-recovery mecha-nism. If the estimated distance to the current sub-goal fails to improve cumulatively by at least 0.1 m over 15 navigation steps, a new frontier goal is selected using the updated map. Each run terminates when no frontier goal is available, path planning fails, or the maximum time-step limit of 1000 is reached. A run is counted as successful only if it terminates because no frontier goal is available, achieves at least 95% 
+
+coverage, and satisfies the time-step limit. 
+
+4.1.4. Evaluation Metrics 
+
+The methods are evaluated in terms of exploration per-formance, estimation accuracy and consistency, and compu-tational cost. Exploration performance is evaluated using the number of successful runs (Succ.), the number of observed features        
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 6 of 13 RIEKF-Based Active SLAM for 3D Exploration
+> (a) EKF-tr (b) RIEKF-tr (c) RIEKF-det
+> (d) RIEKF-util (e) RIEKF-s&l (f) RIEKF-glb
+> Figure 3: Example trajectories in the MATLAB corridor environment under noise level (i), using the same Monte Carlo trial index. Panels (a)–(b) compare EKF and RIEKF with the tr planner, while panels (b)–(f) compare the five RIEKF-based planners. The black and blue curves represent the ground-truth and estimated robot trajectories, respectively. Green stars and red crosses denote the true and estimated feature positions, respectively, and black ellipses show the estimated feature uncertainty. For visualization clarity, only a top-view projection is shown, while the robot trajectories, features, and robot poses are in 3D space.
+
+(Obs. feat.) and the final coverage (Cov.). Coverage (Cov.) is the fraction of ground-truth reachable free-space voxels sensed during a run, expressed as a percentage. The sensed voxels are determined using the ground-truth robot poses and sensor model, independently of the estimated map. Localization accuracy is evaluated using the root mean square error (RMSE) of robot orientation and position, de-noted by RMSE 𝑅 and RMSE 𝑥 , respectively, computed over each run. Mapping accuracy is evaluated using the final root mean square (RMS) position error of mapped features, denoted by 𝑒 𝑚𝑎𝑝 . To compare errors over the same features, 
+
+𝑒 𝑚𝑎𝑝 uses the features mapped by all compared methods under the same trial index. The normalized estimation error squared (NEES) is used to evaluate the consistency of the state covariance esti-mation. NEES should be approximately equal to 1 if the estimator is consistent. The resulting values are averaged over the valid time steps within each run. Exploration cost is evaluated using the total number of time steps (Steps) and the cumulative translational-control length 𝐿 . Computational cost is evaluated using the mean per-step planning time T 𝑝𝑙𝑎𝑛 , including map updating, fron-tier selection, path planning and local action selection. For each metric, the tables report the mean and standard deviation of the per-run values. Obs. feat., coverage, and mean per-step planning time use all 100 Monte Carlo runs, whereas the remaining metrics are summarized over each method’s own successful runs. 
+
+4.1.5. Results 
+
+Fig. 3 shows example trajectories in the corridor en-vironment under noise level (i). The estimated trajectory of EKF-tr exhibits visible deviations from the ground-truth trajectory, and several feature estimates deviate from their true positions despite small uncertainty ellipses. In con-trast, RIEKF-tr shows closer agreement between the es-timated and ground-truth trajectories, with larger feature uncertainty ellipses. The planning strategies also produce different exploration patterns. The tr and det methods follow less direct routes with more local deviations, reflecting their uncertainty-aware local action selection, whereas util, s&l and glb follow the corridor structure more directly. In this example, RIEKF-util produces smaller feature uncertainty ellipses than RIEKF-s&l and RIEKF-glb in several regions, particularly on the right side of the environment. These observations illustrate the behavior of individual runs. The aggregate comparisons are reported below.   
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 7 of 13
+
+RIEKF-Based Active SLAM for 3D Exploration 
+
+Table 1 
+
+Performance comparison in MATLAB (mean ± std). Env. Method Succ. Obs. feat. Cov. (%) RMSE 𝑅 (10 −2 rad) RMSE 𝑥 (cm) 𝑒 𝑚𝑎𝑝 (cm) NEES 𝑝𝑜𝑠𝑒 Steps 𝐿 (m) T𝑝𝑙𝑎𝑛 (ms) Cor (i) RIEKF-tr 95 69.0 ± 4.2 98.8 ± 5.7 3.78 ± 1.15 43.5 ± 18.3 34.5 ± 18.6 0.98 ± 0.36 602 ± 70 378 ± 46 18.3 ± 2.6 RIEKF-det 86 67.5 ± 8.1 96.5 ± 11.5 4.38 ± 1.26 51.8 ± 22.6 40.4 ± 20.6 0.97 ± 0.32 578 ± 89 374 ± 56 17.4 ± 3.1 RIEKF-util 91 69.3 ± 1.2 99.1 ± 2.4 3.80 ± 1.17 40.8 ± 16.3 34.6 ± 16.5 0.96 ± 0.36 598 ± 54 315 ± 38 3.1 ± 0.8 RIEKF-s&l 72 68.5 ± 2.1 97.4 ± 4.1 4.43 ± 1.40 52.2 ± 21.3 33.8 ± 15.5 1.03 ± 0.37 625 ± 60 346 ± 43 2.5 ± 0.7 RIEKF-glb 69 67.8 ± 4.0 96.4 ± 5.9 4.83 ± 1.54 57.8 ± 23.4 36.4 ± 17.2 0.95 ± 0.32 454 ± 83 342 ± 45 3.1 ± 1.0 EKF-tr 80 68.2 ± 4.5 97.3 ± 6.7 4.62 ± 1.52 49.6 ± 17.0 42.9 ± 19.4 1.52 ± 0.70 655 ± 86 411 ± 55 16.3 ± 2.2 EKF-util 90 69.1 ± 1.7 98.7 ± 3.0 4.31 ± 1.28 46.4 ± 18.4 42.5 ± 21.8 1.30 ± 0.57 599 ± 64 318 ± 45 3.2 ± 0.9 EKF-glb 78 68.4 ± 2.4 97.4 ± 4.7 5.24 ± 1.57 60.8 ± 22.2 46.9 ± 22.3 1.47 ± 0.69 455 ± 61 347 ± 45 3.1 ± 1.0 Cor (ii) RIEKF-tr 58 63.8 ± 9.8 91.6 ± 13.0 10.87 ± 3.03 108.1 ± 35.5 77.5 ± 37.3 0.96 ± 0.33 565 ± 80 348 ± 50 16.1 ± 3.8 RIEKF-det 54 60.1 ± 13.9 87.6 ± 18.0 12.05 ± 2.99 127.8 ± 43.5 89.6 ± 51.3 0.93 ± 0.34 544 ± 90 346 ± 51 15.0 ± 4.2 RIEKF-util 75 65.2 ± 9.0 94.0 ± 11.9 11.27 ± 3.14 113.0 ± 46.1 76.7 ± 35.6 0.98 ± 0.36 594 ± 72 317 ± 51 3.1 ± 0.8 RIEKF-s&l 50 62.5 ± 10.4 90.1 ± 13.5 12.45 ± 3.21 139.6 ± 62.9 73.4 ± 30.3 0.96 ± 0.43 594 ± 64 327 ± 45 2.5 ± 0.8 RIEKF-glb 40 59.7 ± 12.2 86.0 ± 16.1 13.51 ± 3.77 163.7 ± 77.0 85.6 ± 37.1 1.01 ± 0.46 413 ± 53 313 ± 39 3.4 ± 1.2 EKF-tr 62 63.1 ± 10.8 91.4 ± 13.8 12.61 ± 3.37 130.5 ± 42.5 102.1 ± 42.1 2.62 ± 1.43 618 ± 99 374 ± 60 15.2 ± 3.5 EKF-util 60 62.4 ± 11.7 90.4 ± 15.3 11.79 ± 2.98 126.5 ± 40.3 102.1 ± 42.5 2.28 ± 1.02 591 ± 60 315 ± 43 3.4 ± 1.1 EKF-glb 42 57.3 ± 13.8 83.8 ± 18.0 15.07 ± 4.35 174.1 ± 67.1 132.8 ± 55.4 2.76 ± 1.62 408 ± 57 309 ± 43 3.7 ± 1.5 RC (i) RIEKF-tr 97 59.3 ± 2.0 99.5 ± 2.8 3.25 ± 0.85 27.2 ± 11.1 20.8 ± 8.7 0.96 ± 0.38 368 ± 50 231 ± 30 16.3 ± 3.1 RIEKF-det 99 59.5 ± 0.8 99.8 ± 0.6 3.33 ± 0.79 29.5 ± 10.7 19.5 ± 8.2 0.95 ± 0.31 360 ± 63 227 ± 36 17.5 ± 3.3 RIEKF-util 95 59.5 ± 1.1 99.7 ± 0.8 5.07 ± 1.83 51.5 ± 20.9 20.7 ± 10.0 0.94 ± 0.33 449 ± 49 230 ± 31 3.8 ± 1.0 RIEKF-s&l 96 59.6 ± 0.8 99.8 ± 0.4 3.15 ± 0.77 23.9 ± 8.2 18.7 ± 7.9 0.97 ± 0.31 399 ± 45 206 ± 31 3.2 ± 0.9 RIEKF-glb 95 59.4 ± 0.8 99.8 ± 0.4 3.50 ± 0.81 26.8 ± 10.1 19.5 ± 8.4 0.91 ± 0.27 274 ± 36 206 ± 26 3.7 ± 1.1 EKF-tr 99 59.4 ± 1.2 99.8 ± 0.6 3.61 ± 1.08 30.0 ± 11.3 26.9 ± 11.2 1.25 ± 0.53 385 ± 63 239 ± 38 16.7 ± 3.3 EKF-util 95 59.1 ± 1.8 99.3 ± 2.3 6.08 ± 2.33 62.4 ± 25.5 39.6 ± 21.3 3.17 ± 3.62 447 ± 50 227 ± 30 3.8 ± 1.0 EKF-glb 98 59.5 ± 0.8 99.8 ± 0.4 3.63 ± 1.04 30.2 ± 12.3 22.9 ± 8.9 1.07 ± 0.41 275 ± 49 206 ± 28 4.2 ± 1.4 RC (ii) RIEKF-tr 96 59.1 ± 1.4 99.4 ± 1.8 10.43 ± 3.17 78.5 ± 29.4 56.4 ± 28.1 0.98 ± 0.36 380 ± 68 228 ± 31 18.6 ± 3.6 RIEKF-det 93 59.3 ± 1.1 99.4 ± 1.4 10.54 ± 3.16 84.6 ± 32.9 59.9 ± 26.8 1.01 ± 0.37 345 ± 53 219 ± 29 18.8 ± 3.9 RIEKF-util 68 55.9 ± 6.9 94.8 ± 10.4 13.53 ± 4.27 106.3 ± 28.8 61.1 ± 26.5 1.01 ± 0.38 438 ± 67 222 ± 31 4.3 ± 1.2 RIEKF-s&l 95 59.0 ± 2.3 99.1 ± 2.9 10.09 ± 2.92 74.7 ± 28.8 56.5 ± 24.2 1.01 ± 0.33 396 ± 50 205 ± 31 3.3 ± 0.9 RIEKF-glb 93 58.8 ± 2.2 99.1 ± 2.7 11.06 ± 2.81 86.2 ± 29.2 59.4 ± 27.2 1.01 ± 0.34 280 ± 51 206 ± 31 4.4 ± 1.2 EKF-tr 95 59.1 ± 1.7 99.3 ± 2.0 11.89 ± 4.03 99.1 ± 39.1 87.0 ± 44.4 2.68 ± 2.51 365 ± 48 223 ± 30 17.7 ± 3.5 EKF-util 64 54.8 ± 6.5 93.2 ± 9.4 15.26 ± 4.89 129.1 ± 45.2 117.4 ± 48.8 5.43 ± 4.75 426 ± 53 216 ± 30 4.1 ± 1.0 EKF-glb 84 57.8 ± 2.9 98.0 ± 3.7 12.58 ± 4.52 101.6 ± 40.0 86.1 ± 41.0 2.57 ± 2.47 281 ± 53 206 ± 29 4.6 ± 1.4 NUF (i) RIEKF-tr 99 59.9 ± 1.2 99.5 ± 5.1 3.67 ± 1.19 24.3 ± 9.8 9.7 ± 3.6 1.04 ± 0.32 385 ± 45 251 ± 29 19.7 ± 3.6 RIEKF-det 100 60.0 ± 0.0 100.0 ± 0.1 3.71 ± 1.11 23.8 ± 7.7 10.6 ± 3.4 1.01 ± 0.24 354 ± 42 238 ± 30 20.6 ± 4.3 RIEKF-util 100 60.0 ± 0.0 100.0 ± 0.1 4.41 ± 1.42 29.2 ± 13.0 18.2 ± 10.4 1.02 ± 0.29 385 ± 27 188 ± 20 4.5 ± 1.2 RIEKF-s&l 100 60.0 ± 0.0 100.0 ± 0.0 4.78 ± 1.56 31.8 ± 12.3 12.0 ± 4.9 1.08 ± 0.31 393 ± 39 207 ± 27 3.1 ± 0.9 RIEKF-glb 100 60.0 ± 0.0 100.0 ± 0.1 4.37 ± 1.12 29.3 ± 8.8 12.4 ± 3.6 0.99 ± 0.25 276 ± 56 208 ± 25 4.1 ± 1.2 EKF-tr 100 60.0 ± 0.0 100.0 ± 0.0 3.90 ± 1.21 22.8 ± 9.1 11.1 ± 4.5 1.10 ± 0.39 375 ± 39 243 ± 27 19.4 ± 3.3 EKF-util 99 59.9 ± 1.2 99.5 ± 4.7 4.65 ± 1.56 31.2 ± 14.2 20.2 ± 11.3 1.12 ± 0.34 385 ± 30 188 ± 21 4.3 ± 1.1 EKF-glb 99 60.0 ± 0.2 100.0 ± 0.3 4.43 ± 1.18 30.0 ± 9.7 14.1 ± 5.6 1.08 ± 0.40 275 ± 46 208 ± 25 4.2 ± 1.2 NUF (ii) RIEKF-tr 99 59.9 ± 1.2 99.4 ± 4.9 11.08 ± 3.17 67.3 ± 21.6 31.3 ± 13.2 1.05 ± 0.28 383 ± 48 244 ± 31 20.2 ± 5.2 RIEKF-det 97 59.8 ± 1.2 99.2 ± 5.1 11.91 ± 4.59 72.1 ± 27.6 32.7 ± 12.7 1.06 ± 0.26 343 ± 50 228 ± 30 20.9 ± 5.5 RIEKF-util 96 59.6 ± 1.8 98.6 ± 6.8 13.04 ± 4.01 82.9 ± 31.4 51.3 ± 24.5 1.06 ± 0.34 380 ± 39 187 ± 26 4.5 ± 1.3 RIEKF-s&l 93 59.5 ± 2.6 98.5 ± 7.3 12.91 ± 4.84 78.9 ± 25.5 37.2 ± 14.4 1.04 ± 0.33 387 ± 40 203 ± 26 3.3 ± 0.9 RIEKF-glb 97 59.7 ± 1.3 99.2 ± 4.5 13.22 ± 3.46 86.8 ± 25.2 36.3 ± 13.3 1.07 ± 0.26 270 ± 44 203 ± 28 4.4 ± 1.5 EKF-tr 99 60.0 ± 0.2 99.9 ± 0.6 13.10 ± 5.29 77.0 ± 31.6 43.7 ± 23.9 2.00 ± 1.54 385 ± 63 244 ± 32 19.6 ± 4.6 EKF-util 93 59.5 ± 1.5 98.6 ± 5.1 14.49 ± 4.72 91.1 ± 30.4 63.5 ± 31.4 1.73 ± 0.78 374 ± 34 183 ± 23 4.7 ± 1.4 EKF-glb 97 59.7 ± 1.3 99.2 ± 4.6 15.60 ± 4.74 98.9 ± 31.7 58.0 ± 31.2 2.10 ± 1.89 272 ± 38 205 ± 26 4.4 ± 1.5 
+
+Highlighting: Red and blue denote the best and second-best distinct displayed mean values across all eight methods within each setting. NEES is ranked by proximity to one, and Succ. by count. Displayed ties share a color. Colors do not indicate statistical significance. 
+
+More detailed comparisons are provided in Table 1. Overall, the proposed RIEKF-tr achieves competitive accu-racy and exploration completion across different environ-ments and noise levels. Its orientation RMSE is the lowest or second-lowest in all six settings, and its position RMSE and feature mapping error rank among the top two in four of the six settings. With the same RIEKF backend, tr also ranks among the top two in success rate and coverage in most settings. Compared with EKF under the same planning strategy, RIEKF yields lower orientation and feature position errors in all 18 comparisons, and lower robot position RMSE in 17. The pose NEES of RIEKF is also closer to one in 17 of the 18 comparisons. Under high noise in particular, EKF exhibits substantially larger estimation errors and NEES 
+
+M. Xu et al.: Preprint submitted to Elsevier Page 8 of 13 RIEKF-Based Active SLAM for 3D Exploration 
+
+values clearly greater than one. To examine consistency over successive time steps, Fig. 4 additionally presents the time-resolved NEES comparison in Cor under noise level (i). The EKF-based methods exhibit sustained NEES values above one, whereas the RIEKF-based methods maintain substan-tially better consistency. Their per-step planning times re-main of similar magnitude, supporting RIEKF as an estima-tion basis for uncertainty-aware planning at comparable cost.  
+
+> Figure 4: Time-resolved normalized NEES of robot pose and feature position in Cor under noise level (i). At each step, values are averaged over each method’s successful runs with valid samples. Curves are shown only where at least 50% of those runs contribute.
+
+Goal-level uncertainty optimization also provides ben-efits in some environments. For example, in Cor, RIEKF-util achieves the highest coverage and yields lower robot pose errors and more successful runs than RIEKF-s&l. Nev-ertheless, RIEKF-tr achieves lower orientation RMSE than RIEKF-util in all six settings, lower position RMSE in five, and more successful runs in four, indicating benefits from stepwise uncertainty evaluation. Similar benefits are also observed with the EKF backend. EKF-tr yields lower robot pose RMSEs and more successful runs than EKF-glb in all six settings, and outperforms EKF-util in both localization accuracy and completion in RC and NUF. Stepwise uncertainty-aware motion therefore benefits both backends, while RIEKF generally further improves estimation quality. In RC, the simple s&l strategy achieves highly com-petitive accuracy, showing that additional rotational obser-vations can be effective and computationally inexpensive in some environments. However, its accuracy advantage does not persist across the other environments. RIEKF-tr instead maintains competitive estimation and exploration performance across environments and noise levels. The comparison between RIEKF-tr and RIEKF-det in-dicates that the benefits of this framework are not entirely dependent on a particular uncertainty criterion. RIEKF-det, which uses the same local planning structure, also achieves good accuracy, particularly in NUF. The per-step planning times of RIEKF-tr and RIEKF-det are within a similar range. However, RIEKF-tr yields lower orientation RMSE in all six settings, lower position RMSE in five, and more successful runs in four. The results indicate that RIEKF-based estimation and stepwise uncertainty-aware action selection can be com-bined to obtain improved estimation quality and higher exploration completion in most of the tested settings. The principal trade-off is additional motion and computation. Although RIEKF-tr does not necessarily require more steps than RIEKF-util and RIEKF-s&l, it follows longer transla-tional paths and requires more computation per step. 
+
+4.1.6. Computational Cost Analysis 
+
+To further analyze the computational cost of the uncertainty-aware local planning in tr and det, an additional controlled experiment is conducted to measure how the local action-evaluation time varies with the number of features. We randomly generate 𝑀 features, with 𝑀 varying from 
+
+1 to 300 , and compare four variants: RIEKF-tr, RIEKF-det, EKF-tr, and EKF-det. Here, EKF-det is the EKF log-determinant based combined planner, which replaces the trace criterion in EKF-tr with the log-determinant criterion for local action selection. To isolate the cost of uncertainty-aware action evalua-tion, only candidate-action covariance prediction and uncer-tainty evaluation are counted and compared, while global planning, SLAM update, and motion execution times are excluded. To isolate the influence of feature quantity, the robot is assumed to observe all features at each step. The local candidate set contains 9 actions, matching the number retained at most in the main experiments after the 𝜌 𝑢 = 0 .2
+
+filtering strategy. Timing is measured after several prelimi-nary steps to reduce initialization effects. For each setting, 10 
+
+Monte Carlo trials are conducted and the mean local action-evaluation time is reported.  
+
+> Figure 5: Local action-evaluation time with the number of features.
+
+The results in Fig. 5 show that the computational cost in-creases superlinearly with the number of observed features. This is expected because covariance propagation and up-date operations are repeatedly performed for each candidate action, and the covariance dimension grows with the map size. The four variants exhibit similar scaling trends, with comparatively small timing differences between backends and uncertainty criteria. The measured local action-evaluation time is around 0.5 s at 150 features. This experiment is conservative because all mapped features are assumed observable and included in   
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 9 of 13 RIEKF-Based Active SLAM for 3D Exploration
+
+covariance prediction, whereas practical exploration gener-ally involves fewer simultaneous observations due to sensing range, field of view, and occlusions. For larger-scale envi-ronments, full-state SLAM is typically replaced by more scalable formulations, such as submap-based SLAM, due to increasing computational and memory requirements. While the proposed planning strategy could also be integrated with submap-based SLAM backends, such extensions are beyond the scope of this work. 
+
+4.2. Simulation in Gazebo 
+
+4.2.1. Experimental Setup 
+
+A simple corridor-like environment with dimensions of 10 m × 4 m × 2 m is constructed in Gazebo, as Fig. 6 shows. A TurtleBot equipped with an RPLIDAR lidar and a Kinect RGB-D camera is used as the robot platform. Sensor parameters follow the default configuration provided by the Gazebo simulation package. Ten AprilTag markers are attached to the walls as features. Their positions are estimated by the SLAM framework when detected by the camera. Since marker detection also depends on the viewing angle and the marker’s resolution in the image, a marker within the camera’s field of view may not be detected, so completing exploration does not guarantee that all markers are observed.  
+
+> Figure 6: Simulation environment in Gazebo.
+
+The robot is initialized at the origin of the Gazebo world coordinate system with zero yaw angle. Candidate actions are generated in the robot body frame by discretizing forward translation 𝑑 𝑥 and yaw rotation 𝜓 . Specifically, 𝑑 𝑥 ∈ [0 , 0.8] 
+
+m at 0.2 m intervals, and 𝜓 ∈ [− 𝜋 ∕12 , 𝜋 ∕12] rad at 𝜋 ∕12 
+
+rad intervals. The translational motion is rotated according to the sampled orientation, producing 15 candidate actions. The action set is restricted to planar motion to accommo-date the ground robot’s kinematic constraints, while SLAM estimation and candidate-action covariance evaluation use the full 3D state representation. After each discrete action is completed, the SLAM estimate is updated and the next action is selected. Each action step takes approximately 1 sto execute. Four methods are evaluated: RIEKF-tr, RIEKF-glb, RIEKF-s&l, and EKF-tr, allowing the effects of local uncertainty-aware planning, rotational observations, and backend choice to be examined. The broader comparisons with goal-level uncertainty optimization and the determinant criterion are provided in the MATLAB experiments. In the global planner, the voxel map resolution is set to 
+
+0.5 m. For the tr planners, the retention fraction is set to 
+
+𝜌 𝑢 = 0 .2, retaining the 20% of candidate actions closest to the current sub-goal for trace minimization. For RIEKF-s&l, a full rotation is performed at each frontier goal using 24 consecutive yaw rotations of 𝜋 ∕12 .An exploration task is considered successfully com-pleted when no new frontier can be generated before reach-ing the maximum time-step limit. The maximum number of time steps is set to 500 , beyond which the experiment is regarded as a failure case. For each algorithm, 3 independent trials are conducted. Exploration performance is measured by the number of successful runs (Succ.) and distinct observed features (Obs. feat.). Estimation accuracy and consistency are evaluated using RMSE 𝑅 , RMSE 𝑥 , 𝑒 𝑚𝑎𝑝 , and NEES 𝑝𝑜𝑠𝑒 , as defined in Section 4.1.4. Computational cost is assessed through the number of time steps (Steps), mean per-step planning time (T 𝑝𝑙𝑎𝑛 ), and total task time (T 𝑡𝑜𝑡𝑎𝑙 ). Except for Succ., all met-rics are reported as means and sample standard deviations over successful runs. 
+
+4.2.2. Results 
+
+The quantitative results are summarized in Table 2. The Gazebo results show that RIEKF-tr achieves the best estima-tion accuracy. It completes all three runs, observes the most features together with RIEKF-s&l, gives the lowest RMSEs and mapping error, and has the NEES 𝑝𝑜𝑠𝑒 value closest to 1.RIEKF-s&l requires fewer steps and less total task time, but produces a larger mapping error. RIEKF-glb has lower per-step planning time and total task time than RIEKF-tr, but larger localization and mapping errors without uncertainty-aware planning. EKF-tr completes only two runs and has the largest robot orientation and mapping errors. These results are consistent with the accuracy benefits of combining RIEKF estimation with local uncertainty-aware planning observed in MATLAB, at the cost of higher per-step planning time. 
+
+4.3. Real-world experiment 
+
+4.3.1. Environmental Setup 
+
+The real-world experiment is carried out in a 5 m × 5 m × 1 m square area as shown in Fig. 7. Obstacles are built within this area, and 16 AprilTag markers are posted randomly on the walls and obstacles. As in the Gazebo experiments, completing exploration does not guarantee that all markers are detected. The proposed framework is evaluated in a mobile robot, LIMO, shown in Fig. 8. It is equipped with a 2D lidar and an RGB camera. The world-frame origin is placed at the bottom-left corner of the environment, and the robot starts at 
+
+[0 .395 , 0.235 , 0] ⊤ m with zero yaw. Reference positions of the AprilTag markers were measured manually in the world frame. Planar candidate actions are generated in the robot body frame as in the Gazebo experiments, using   
+
+> M. Xu et al.: Preprint submitted to Elsevier Page 10 of 13
+
+RIEKF-Based Active SLAM for 3D Exploration 
+
+Table 2 
+
+Performance comparison in Gazebo and the real-world environment (mean ± std). Env. Method Succ. Obs. feat. RMSE 𝑅 (10 −2 rad) RMSE 𝑥 (cm) 𝑒 𝑚𝑎𝑝 (cm) NEES 𝑝𝑜𝑠𝑒 Steps T𝑝𝑙𝑎𝑛 (10 −2 s) T𝑡𝑜𝑡𝑎𝑙 (s) Gazebo RIEKF-tr 3 9.00 ± 0.00 2.05 ± 0.41 7.08 ± 2.22 9.90 ± 0.56 0.98 ± 0.22 55 ± 16 4.73 ± 1.53 58.18 ± 16.25 RIEKF-glb 3 8.67 ± 0.58 4.65 ± 3.17 18.95 ± 15.97 15.28 ± 1.99 1.07 ± 0.31 53 ± 2 2.73 ± 0.43 55.42 ± 2.29 RIEKF-s&l 3 9.00 ± 0.00 3.10 ± 0.79 13.62 ± 3.10 19.26 ± 5.51 0.94 ± 0.28 44 ± 1 1.68 ± 0.10 45.55 ± 1.07 EKF-tr 2 8.50 ± 0.71 5.10 ± 0.57 18.29 ± 1.92 23.97 ± 0.12 1.49 ± 0.58 68 ± 45 3.71 ± 1.03 71.36 ± 46.98 Real-world RIEKF-tr 3 13.00 ± 1.00 - - 11.14 ± 0.15 - 129 ± 28 6.87 ± 1.37 150.50 ± 31.09 RIEKF-glb 2 13.00 ± 0.00 - - 15.20 ± 0.93 - 151 ± 44 76.61 ± 102.13 304.35 ± 236.80 RIEKF-s&l 2 12.50 ± 0.71 - - 11.76 ± 0.73 - 147 ± 6 12.53 ± 7.23 179.58 ± 17.33 EKF-tr 1 11.00 - - 14.98 - 261 61.70 441.61 
+
+> Notes: Highlighting follows Table 1. “-” indicates unavailable ground-truth robot poses. Except for Succ., values are computed over successful runs only. No standard deviation is reported for a single successful run.
+
+Figure 7: Real-world environment. 
+
+Figure 8: Mobile robot, LIMO. 
+
+𝑑 𝑥 ∈ {0 , 0.06 , 0.12 , 0.18} m and 𝜓 ∈ [− 𝜋 ∕3 , 𝜋 ∕3] rad at 𝜋 ∕12 rad intervals. This discretization produces 36 
+
+candidate actions. After each discrete action is completed, the SLAM estimate is updated and the next action is selected. Each action step takes approximately 1 s to execute. The same four methods as in the Gazebo experiments are compared: RIEKF-tr, RIEKF-glb, RIEKF-s&l, and EKF-tr. The voxel map resolution is set to 0.3 m. For the tr planners, the retention fraction is set to 𝜌 𝑢 = 0 .2, retaining the 20% 
+
+of candidate actions closest to the current sub-goal for trace minimization. RIEKF-s&l performs the full rotation at each frontier goal using six consecutive yaw rotations of 𝜋 ∕3 .Each method is tested in three independent trials with a maximum of 500 time steps per run. The success cri-terion and evaluation metrics follow those of the Gazebo experiments. Since accurate ground-truth robot poses are unavailable, pose RMSEs and NEES are not reported. 
+
+4.3.2. Results 
+
+The real-world results are also included in Table 2. Given three trials per method, these results demonstrate feasibility on a physical robot rather than statistical superiority. RIEKF-tr is the only method to complete all three runs and achieves the lowest mapping error. It also records the fewest steps and the lowest total task time. This indicates that the RIEKF based uncertainty-aware combined planner remains effective on a physical mobile robot. RIEKF-glb observes the largest number of features to-gether with RIEKF-tr, but its mapping errors and total task time are larger than those of RIEKF-tr. RIEKF-s&l ranks second in mapping accuracy and total task time, but com-pletes only two runs. EKF-tr completes only one run, with substantially more steps and a longer total task time, consis-tent with the advantage of the RIEKF backend observed in simulation. The large mean and standard deviation of T 𝑝𝑙𝑎𝑛 
+
+for RIEKF-glb and EKF-tr reflect occasional long planning times, which may arise from repeated frontier re-selection and path searches when estimation errors affect the voxel map. 
+
+## 5. Conclusion 
+
+This paper presented an RIEKF based active SLAM framework for exploration in unknown 3D environments with obstacles. The proposed framework integrates frontier-based global planning with stepwise uncertainty-aware ac-tion selection, using RIEKF for both online SLAM estima-tion and covariance evaluation of candidate actions. The ex-periments support the effectiveness of this combined design. Under the same planning strategies, RIEKF provides better estimation accuracy and consistency than the conventional EKF at comparable planning cost. Compared with both non-uncertainty-aware strategies and goal-level uncertainty-aware planning, stepwise uncertainty-aware action selection achieves consistently competitive accuracy and improves exploration completion in most settings. Gazebo and real-world experiments further demonstrate the practical appli-cability of the framework. However, stepwise uncertainty-aware action selection incurs additional translational motion and per-step compu-tation. Its one-step prediction horizon may also overlook longer-term opportunities for uncertainty reduction. Future work will investigate how uncertainty optimization can be coordinated across frontier selection, path planning, and local action selection, together with selective multi-step prediction. The aim is to adapt the planning horizon and 
+
+M. Xu et al.: Preprint submitted to Elsevier Page 11 of 13 RIEKF-Based Active SLAM for 3D Exploration 
+
+computational effort to environmental conditions, improv-ing the trade-off between estimation accuracy, exploration completion, and motion and computational costs. 
+
+## References 
+
+[1] J. A. Placed, J. Strader, H. Carrillo, N. Atanasov, V. Indelman, L. Car-lone, J. A. Castellanos, A survey on active simultaneous localization and mapping: State of the art and new frontiers, IEEE Transactions on Robotics 39 (3) (2023) 1686–1705. doi:10.1109/TRO.2023.3248510 .[2] H. J. S. Feder, J. J. Leonard, C. M. Smith, Adaptive mobile robot nav-igation and mapping, The International Journal of Robotics Research 18 (1999) 650 – 668. [3] R. Sim, N. Roy, Global a-optimal robot exploration in slam, in: Pro-ceedings of the 2005 IEEE International Conference on Robotics and Automation, 2005, pp. 661–666. doi:10.1109/ROBOT.2005.1570193 .[4] J. A. Placed, J. A. Castellanos, A deep reinforcement learning ap-proach for active slam, Applied Sciences 10 (23) (2020). doi:10.3390/ app10238386 .URL https://www.mdpi.com/2076-3417/10/23/8386 
+
+[5] L. Carlone, S. Karaman, Attention and anticipation in fast visual-inertial navigation, in: 2017 IEEE International Conference on Robotics and Automation (ICRA), 2017, pp. 3886–3893. doi:10. 1109/ICRA.2017.7989448 .[6] A. Makarenko, S. Williams, F. Bourgault, H. Durrant-Whyte, An experiment in integrated exploration, in: IEEE/RSJ International Con-ference on Intelligent Robots and Systems, Vol. 1, 2002, pp. 534–539 vol.1. doi:10.1109/IRDS.2002.1041445 .[7] B. Yamauchi, A frontier-based approach for autonomous exploration, in: Proceedings 1997 IEEE International Symposium on Computa-tional Intelligence in Robotics and Automation CIRA’97. ’Towards New Computational Principles for Robotics and Automation’, 1997, pp. 146–151. doi:10.1109/CIRA.1997.613851 .[8] M. Keidar, G. A. Kaminka, Efficient frontier detection for robot exploration, Int. J. Rob. Res. 33 (2) (2014) 215–236. doi:10.1177/ 0278364913494911 .URL https://doi.org/10.1177/0278364913494911 
+
+[9] A. Dai, S. Papatheodorou, N. Funk, D. Tzoumanikas, S. Leutenegger, Fast frontier-based information-driven autonomous exploration with an mav, in: 2020 IEEE International Conference on Robotics and Automation (ICRA), 2020, pp. 9570–9576. doi:10.1109/ICRA40945. 2020.9196707 .[10] H. H. González-Baños, J.-C. Latombe, Navigation strategies for ex-ploring indoor environments, The International Journal of Robotics Research 21 (10-11) (2002) 829–848. arXiv:https://doi.org/10. 1177/0278364902021010834 , doi:10.1177/0278364902021010834 .URL https://doi.org/10.1177/0278364902021010834 
+
+[11] B. Tovar, L. Muñoz-Gómez, R. Murrieta-Cid, M. Alencastre-Miranda, R. Monroy, S. Hutchinson, Planning exploration strategies for simultaneous localization and mapping, Robotics and Autonomous Systems 54 (4) (2006) 314–331. doi:https: //doi.org/10.1016/j.robot.2005.11.006 .URL https://www.sciencedirect.com/science/article/pii/ S0921889005002010 
+
+[12] B. Mu, M. Giamou, L. Paull, A.-a. Agha-mohammadi, J. Leonard, J. How, Information-based active slam via topological feature graphs, in: 2016 IEEE 55th Conference on Decision and Control (CDC), 2016, pp. 5583–5590. doi:10.1109/CDC.2016.7799127 .[13] S. Sansoni, J. Gimenez, G. Castro, S. Tosetti, F. Capraro, Optimizing exploration with a new uncertainty framework for active slam systems, Robotics and Autonomous Systems 193 (2025) 105059. 
+
+> doi:https://doi.org/10.1016/j.robot.2025.105059
+
+.URL https://www.sciencedirect.com/science/article/pii/ S0921889025001459 
+
+[14] D. Coleman, S. D. Bopardikar, V. Srivastava, X. Tan, Adaptive exploration under localization uncertainty using multi-fidelity gaus-sian processes, Auton. Robots 50 (1) (Feb. 2026). doi:10.1007/ s10514-025-10235-2 .URL https://doi.org/10.1007/s10514-025-10235-2 
+
+[15] R. Valencia, J. Valls Miró, G. Dissanayake, J. Andrade-Cetto, Active pose slam, in: 2012 IEEE/RSJ International Conference on Intelligent Robots and Systems, 2012, pp. 1885–1891. doi:10.1109/IROS.2012. 6385637 .[16] N. Palomeras, N. Hurtós, E. Vidal, M. Carreras, Autonomous ex-ploration of complex underwater environments using a probabilistic next-best-view planner, IEEE Robotics and Automation Letters 4 (2) (2019) 1619–1625. doi:10.1109/LRA.2019.2896759 .[17] M. Deshpande, R. Kim, D. Kumar, J. J. Park, J. Zamiska, Lighthouses and global graph stabilization: Active slam for low-compute, narrow-fov robots, in: 2023 IEEE International Conference on Robotics and Automation (ICRA), 2023, pp. 4070–4076. doi:10.1109/ICRA48891. 2023.10160381 .[18] C. Stachniss, D. Hahnel, W. Burgard, Exploration with active loop-closing for fastslam, in: 2004 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) (IEEE Cat. No.04CH37566), Vol. 2, 2004, pp. 1505–1510 vol.2. doi:10.1109/IROS.2004.1389609 .[19] A. Kim, R. Eustice, Active visual slam for robotic area coverage: The-ory and experiment, The International Journal of Robotics Research 34 (2014) 457–475. doi:10.1177/0278364914547893 .[20] P. E. Hart, N. J. Nilsson, B. Raphael, A formal basis for the heuristic determination of minimum cost paths, IEEE Transactions on Systems Science and Cybernetics 4 (2) (1968) 100–107. doi:10.1109/TSSC. 1968.300136 .[21] F. Yang, C. Cao, H. Zhu, J. Oh, J. Zhang, Far planner: Fast, attempt-able route planner using dynamic visibility update, in: 2022 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS), 2022, pp. 9–16. doi:10.1109/IROS47612.2022.9981574 .[22] H. Carrillo, P. Dames, V. Kumar, J. Castellanos, Autonomous robotic exploration using a utility function based on rényi’s general the-ory of entropy, Autonomous Robots 42 (02 2018). doi:10.1007/ s10514-017-9662-9 .[23] A. C. Schultz, W. Adams, B. Yamauchi, Integrating exploration, localization, navigation and planning with a common representation, Auton. Robots 6 (3) (1999) 293–308. doi:10.1023/A:1008936413435 .URL https://doi.org/10.1023/A:1008936413435 
+
+[24] H. Umari, S. Mukhopadhyay, Autonomous robotic exploration based on multiple rapidly-exploring randomized trees, in: 2017 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS), 2017, pp. 1396–1402. doi:10.1109/IROS.2017.8202319 .[25] M. Xu, Y. Song, Y. Chen, S. Huang, Q. Hao, Invariant ekf based 2d active slam with exploration task, in: 2021 IEEE International Conference on Robotics and Automation (ICRA), 2021, pp. 5350– 5356. doi:10.1109/ICRA48506.2021.9561951 .[26] S. Huang, N. Kwok, G. Dissanayake, Q. Ha, G. Fang, Multi-step look-ahead trajectory planning in slam: Possibility and necessity, in: Proceedings of the 2005 IEEE International Conference on Robotics and Automation, 2005, pp. 1091–1096. doi:10.1109/ROBOT.2005. 1570261 .[27] V. Indelman, L. Carlone, F. Dellaert, Planning under uncertainty in the continuous domain: A generalized belief space approach, in: 2014 IEEE International Conference on Robotics and Automation (ICRA), 2014, pp. 6763–6770. doi:10.1109/ICRA.2014.6907858 .[28] S. Wen, Y. Zhao, X. Yuan, Z. Wang, D. Zhang, L. Manfredi, Path planning for active slam based on deep reinforcement learning under unknown environments, Intelligent Service Robotics 13 (04 2020). 
+
+> doi:10.1007/s11370-019-00310-w
+
+.[29] X. Liu, S. Wen, Z. Guo, H. Liu, Transfer learning-based sparse-reward meta-q-learning algorithm for active slam, Expert Syst. Appl. 299 (2026) 129799. URL https://api.semanticscholar.org/CorpusID:282187873 
+
+[30] G. P. Huang, A. I. Mourikis, S. I. Roumeliotis, Analysis and improve-ment of the consistency of extended kalman filter based slam, in: 2008 IEEE International Conference on Robotics and Automation, 2008, pp. 473–479. doi:10.1109/ROBOT.2008.4543252 .
+
+M. Xu et al.: Preprint submitted to Elsevier Page 12 of 13 RIEKF-Based Active SLAM for 3D Exploration 
+
+[31] J. Castellanos, R. Martinez-Cantin, J. Tardos, J. Neira, Robocentric map joining: Improving the consistency of ekf-slam, Robotics and Autonomous Systems 55 (2007) 21–29. doi:10.1016/j.robot.2006. 06.005 .[32] G. P. Huang, A. I. Mourikis, S. I. Roumeliotis, A first-estimates jaco-bian ekf for improving slam consistency, in: O. Khatib, V. Kumar, G. J. Pappas (Eds.), Experimental Robotics, Springer Berlin Heidelberg, Berlin, Heidelberg, 2009, pp. 373–382. [33] G. P. Huang, A. I. Mourikis, S. I. Roumeliotis, Observability-based rules for designing consistent ekf slam estimators, Int. J. Rob. Res. 29 (5) (2010) 502–528. doi:10.1177/0278364909353640 .URL https://doi.org/10.1177/0278364909353640 
+
+[34] A. Barrau, S. Bonnabel, An ekf-slam algorithm with consistency properties (2016). arXiv:1510.06263 .URL https://arxiv.org/abs/1510.06263 
+
+[35] T. Zhang, K. Wu, J. Song, S. Huang, G. Dissanayake, Convergence and consistency analysis for a 3-d invariant-ekf slam, IEEE Robotics and Automation Letters 2 (2) (2017) 733–740. doi:10.1109/LRA.2017. 2651376 .[36] M. Brossard, A. Barrau, S. Bonnabel, Exploiting symmetries to design ekfs with consistency properties for navigation and slam, IEEE Sensors Journal 19 (4) (2019) 1572–1579. doi:10.1109/JSEN.2018. 2882714 .[37] Y. Zhang, T. Zhang, S. Huang, Comparison of ekf based slam and optimization based slam algorithms, in: 2018 13th IEEE Conference on Industrial Electronics and Applications (ICIEA), 2018, pp. 1308– 1313. doi:10.1109/ICIEA.2018.8397911 .[38] H. Carrillo, I. Reid, J. A. Castellanos, On the comparison of uncer-tainty criteria for active slam, in: 2012 IEEE International Conference on Robotics and Automation, 2012, pp. 2080–2087. doi:10.1109/ ICRA.2012.6224890 .
+
+M. Xu et al.: Preprint submitted to Elsevier Page 13 of 13

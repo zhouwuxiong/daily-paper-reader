@@ -1,0 +1,407 @@
+Title: Synchronize or Reveal: Planning for Ambiguous LiDAR Localization
+
+URL Source: https://arxiv.org/pdf/2611.35907v1
+
+Published Time: Mon, 30 Nov 2026 02:40:02 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+# Synchronize or Reveal: Planning for Ambiguous LiDAR Localization 
+
+Vincent Katter 1,2, Marnix Suilen 3, Pieter De Clercq 2,4, Walter Daems 1,2, Jan Steckel 1,2, Guillermo A. Pérez 3
+
+> 1
+
+Cosys-Lab, Faculty of Applied Engineering, University of Antwerp, Antwerp, Belgium 
+
+> 2
+
+Flanders Make Strategic Research Centre, Lommel, Belgium 
+
+> 3
+
+AnSyMo, Department of Computer Science, Faculty of Science, University of Antwerp, Antwerp, Belgium 
+
+> 4
+
+Department of Computer Science, KU Leuven, Leuven, Belgium Corresponding author: vincent.katter@uantwerpen.be 
+
+Abstract — Repeated warehouse geometry can leave a robot with several plausible positions and headings. Actions can resolve this ambiguity by bringing the alternatives into one configuration or by producing different observations. In this work, we search a deterministic model of zones and headings for action sequences that result in at most a requested number of configurations after any possible observation sequence. A moni-tor checks that each localization update preserves this requested limit for the rest of the sequence. The limit also holds during execution if the robot’s movements and sensor observations match the model and its true configuration remains among the possibilities. We implemented our approach in a Gazebo simulator. Our experiments show that planned movements and observations of passages, junctions, and blocked paths allow the robot to resolve its uncertainty and reach its destination. 
+
+I. I NTRODUCTION 
+
+Partial or noisy sensor observations can leave a robot uncertain about its location. For example, a LiDAR scan may match several warehouse aisles with similar geometry. Its possible poses may also face opposite directions. A forward command then takes one pose hypothesis toward an opening and another toward a wall. Choosing either pose prematurely can send the robot the wrong way. A support represents the robot’s possible configurations. Multi-hypothesis localization can supply such alternatives to a navigation system [1]. The robot has two ways to reduce its number of hypothe-ses. It can execute a sequence that brings every alternative into one zone and heading class. This process is synchro-nization : the final abstract configuration is known even if the observations do not distinguish the alternatives. (For zone-only goals, a final action can map all goal-zone alternatives to one heading class, making heading a modeling technicality.) It can also move so that different alternatives produce differ-ent sensor responses. A homing sequence ensures that those responses identify the final abstract configuration, which can depend on the response received. Both mechanisms may act within the same sequence. Figure 1 illustrates them in a complete two-state example. 
+
+Our contributions. We develop ambiguity-resolution planning for a supervisor that coordinates a motion controller and a localizer. A finite deterministic model predicts the effects and outputs of the controller’s actions. A successful planning call returns a fixed word , a finite action sequence shared by all possible observation histories. Replaying the word from each possible start bounds the number of final                      
+
+> (a) Synchronize by reaching a common stop (b) Home by observing distinct outputs
+> pqr/x r/x pqs/x s/y
+> Endpoints ignoring output: {p}
+> After output x:{p}
+> Endpoints ignoring output: {p, q }
+> After x:{p}; after y:{q}
+> Fig. 1. Two ways to identify the final configuration. Both panels start from
+> H={p, q }; arrows show action/output. Action rsends both possibilities to p. Action spreserves their positions, and its output distinguishes pfrom
+> q. A self-loop leaves the configuration unchanged.
+
+configurations for every output history. Our algorithm retains a family of posterior supports, one for each possible output history, and seeks a common word that reduces every mem-ber to the requested size. It operates in two phases: First, it relies on precomputed pair-resolving sequences. Then, it falls back to bounded exact search. The planner distinguishes a verified plan, exhaustive failure, and an exhausted budget. We give sufficient conditions for localization updates to pre-serve the plan’s ambiguity bound, and use them to monitor execution and replan. Experiments on a Gazebo-simulated warehouse show how motion, coarse outputs, and localiza-tion reduce ambiguity. Furthermore, we compare fixed and adaptive plans, and test the execution assumptions. While we focus on LiDAR mainly, we expect the architecture to extend to sonar or camera localization using sensor-specific classifiers and action/output models. 
+
+Related work. Deterministic partially observable Markov decision processes (det-POMDPs) and their generalizations capture both convergence under actions and uncertainty re-duction through observations [2], [3]. Their adaptive policies (which are computationally expensive to obtain) choose ac-tions from observation histories, whereas our fixed words use one action sequence for every history. Robotics approaches instead exploit local observability for task decomposition [4], guide continuous belief search with simplified models [5], reduce data-association hypotheses with bounded error [6], choose informative motions or sensing actions [7], [8], or learn macro-actions [9]. Our objective is a worst-case support-size bound from one fixed sequence. Our techniques draw directly from automata testing: synchronization and 
+
+> This work has been submitted to the IEEE for possible publication. Copyright may be transferred without notice, after which this version may no longer be accessible. arXiv:2611.35907v1 [cs.RO] 26 Nov 2026
+
+homing supply the objectives [10]–[12], while pair-based heuristics concatenate resolving sequences [13]. II. M ODEL AND PROBLEM 
+
+Consider a robot whose LiDAR scan matches several warehouse aisles and headings. The robot can drive forward or turn, then use the next scan to discard alternatives. It can also move so that several alternatives reach the same place. We seek action sequences that reduce this uncertainty and allow the robot to continue toward its destination. 
+
+A. Configurations, Actions, and Outputs 
+
+The warehouse map groups locations into zones such as aisles and intersections. Forward motion also depends on the robot’s heading: facing the other way changes which zone it approaches. We therefore represent an abstract configuration 
+
+by q = ( z, h ), where z is a zone and h is a heading class. The warehouse model assigns headings to the nearest of north, east, south, and west. Let Q be the finite set of abstract configurations. The LiDAR localizer combines scans with motion information to maintain pose hypotheses; mapping their reported centroids to Q gives a set L ⊆ Q. The supervisor maintains a nonempty support H ⊆ Q, initialized from a localizer report or supplied separately. A singleton support identifies one zone and heading class. An action in A denotes a controller action, e.g., driving forward to the next zone or turning left by 90 ◦. After the action, the robot records an (output) observation in 
+
+Ω. For a LiDAR scan s, we have a coarse (or abstract) classifier that returns c(s) ∈ Ω: junction when at least three of four directions around the robot appear open, passage otherwise. After any action and subsequent LiDAR scan s,the observation c(s) is reported; unless forward motion is obstructed, then blocked is reported instead. To model how each hypothesis moves and what the robot observes, we use a deterministic Mealy machine [11], M = ( Q, A, Ω, δ, η ),with transition and output functions 
+
+δ : Q × A → Q, η : Q × A → Ω. (1) For configuration q and action a, δ(q, a ) is the successor configuration and η(q, a ) is the output. For the warehouse, the model derives junction and passage outputs from the successor zone’s neighbors as described above. We assume both functions are total: each configuration-action pair has one successor and one output. A safely blocked motion can be represented by a self-loop with output blocked .
+
+B. Words as Plans 
+
+Each planning request specifies a nonempty set of per-mitted actions Ac ⊆ A. A word w = a1 · · · am ∈ A∗ 
+
+> c
+
+is a finite sequence of actions, or a nonreactive plan. A run of the Mealy machine on such a word, starting at q0 = q, satisfies 
+
+qi = δ(qi−1, a i), i = 1 , . . . , m, 
+
+obs( q, w ) = η(q0, a 1) · · · η(qm−1, a m). (2) Write δ(q, w ) = qm; the output trace obs( q, w ) belongs to 
+
+Ω|w|. We use ε for both the empty action sequence and the empty output sequence, with δ(q, ε ) = q and obs( q, ε ) = ε.The motion image δ(H, w ) collects all possible endpoints. For an output trace o ∈ Ω|w|, we retain endpoints reached by hypotheses that predict it: 
+
+δ(H, w ) = {δ(q, w ) : q ∈ H}, (3) 
+
+Hw,o = {δ(q, w ) : q ∈ H, obs( q, w ) = o}. (4) The second set is the posterior support . For example, a junction output removes hypotheses that predict a passage at that step. We measure the plan’s residual ambiguity by the largest posterior support over its possible traces: 
+
+UH (w) = max    
+
+> oattainable from H
+
+|Hw,o |. (5) 
+
+Definition 1 (Support objectives). Let k ≥ 1 be an integer. A word w ∈ A∗ 
+
+> c
+
+synchronizes H if |δ(H, w )| = 1 . It is k-disambiguating if UH (w) ≤ k, and strictly disambiguating 
+
+if UH (w) < |H|. It homes H if UH (w) = 1 .Thus homing identifies a final configuration 1 for every attainable trace. The supports satisfy 
+
+1 ≤ UH (w) ≤ | δ(H, w )| ≤ | H|. (6) For a nonsingleton support, synchronization implies homing, which implies strict disambiguation. Both convergence and informative outputs can decrease UH (w). The strict relation 
+
+UH (w) < |δ(H, w )| holds when observations improve the worst-case bound beyond motion alone for that word. In Figure 1(a), r synchronizes and homes. In panel (b), 
+
+s homes without synchronization. If s is removed, the two states have identical output behavior on all actions (namely, just r). However, r still synchronizes them. 
+
+Problem 1 (Fixed-word ambiguity resolution). Given 
+
+M, a nonempty support H ⊆ Q, a nonempty permitted alphabet Ac ⊆ A, and an integer 1 ≤ k ≤ | H|, find a word 
+
+w ∈ A∗ 
+
+> c
+
+with UH (w) ≤ k, or establish that none exists. For synchronization, use the objective |δ(H, w )| = 1 .
+
+From configurations to physical poses. Actions are controller-level commands with completion conditions, such as driving to the next zone or turning by 90 ◦. For each q, γ(q)
+
+contains permitted initial poses and controller endpoints; the modeled action effect and output must agree across them. 
+
+Assumption 1 (Execution abstraction). For every q ∈ Q,every pose x ∈ γ(q), and every permitted action a used by the plan, execution terminates safely in γ(δ(q, a )) . On completion, the sampling protocol records exactly the output 
+
+η(q, a ). Let q0 ∈ H and x0 ∈ γ(q0) be the true initial configuration and pose. After each completed action prefix 
+
+wi, the support Ri accepted following a localizer refinement contains the true successor configuration: δ(q0, w i) ∈ Ri.The successor condition keeps every permitted endpoint inside the represented sets, including executions from alter-native hypotheses. Section V-C evaluates observation agree-ment on the warehouse regions.   
+
+> 1In contrast, for the expert reader familiar with the literature, a distin-guishing word identifies the initial configuration [11].
+
+C. Reaching a Goal 
+
+The warehouse robot’s target is a zone. Let T ⊆ Q
+
+contain its accepting configurations, including allowed head-ings. Goal containment requires δ(H, w ) ⊆ T ; synchronous arrival additionally requires |δ(H, w )| = 1 . A nonsingleton support already contained in T meets the first objective with 
+
+ε, but may not meet the second. After executing a homing word, the output trace iden-tifies the robot’s final configuration. A path to the goal can subsequently be selected from the configuration, if one exists. More formally, let w be a homing word for H. By definition, each attainable output trace o identifies a unique final configuration qo. If each such qo has a path vo into T ,then (w, {vo}o) is a contingent policy with a choice after w.Every branch of this policy ends in T , with worst-case action count |w| + max o |vo|. We note that a zone-only target can also be encoded as synchronous arrival. 2
+
+III. P LANNING TO RESOLVE AMBIGUITY 
+
+A fixed word must meet the requested ambiguity bound on every output branch using the same actions. The planner first tries words that resolve two hypotheses and checks their effect on the whole support. Such a word, called a 
+
+pair witness , either brings the two hypotheses together or produces different output traces from them. If no candidate succeeds, exact search restarts from H.
+
+A. Candidate Words from Pairs 
+
+Preprocessing stores pair witnesses for use in later plan-ning requests. The pair graph contains unordered pairs {p, q },including diagonal pairs with p = q, and edges 
+
+{p, q } a
+
+−→ { δ(p, a ), δ (q, a )}. (7) Reverse breadth-first search (BFS) from the diagonals con-structs a merging-witness table, recording a shortest merging witness for each mergeable pair [10], [12]. Observation can also resolve a pair when the two next outputs differ. 
+
+Definition 2 (Pair resolution). Action a resolves {p, q } if 
+
+δ(p, a ) = δ(q, a ) or η(p, a )̸ = η(q, a ). (8) A resolution-witness table uses Definition 2 to terminate at either a merge or different outputs. The pair graph has 
+
+|Q|(|Q| + 1) /2 nodes. Its construction and reverse searches require O(|A|| Q|2) time and space, storing first-action and successor-pair pointers. If a takes a pair to {u, v } with equal outputs and b emits different outputs from u, v , reverse search records the two-action resolving witness ab .For synchronization, a greedy routine evaluates merging witnesses on the entire active support. It chooses the smallest resulting support, breaking ties by word length and pair index, and repeats after updating the support. Restricted-action synchronization obtains its pair witnesses within Ac.If this phase stalls, exact forward BFS restarts from the                        
+
+> 2For a heading-independent goal zone zg, add an action agand choose
+> hgso that δ(( zg, h ), a g) = ( zg, h g)for every hadmitted by T. Then
+> δ(H, w )⊆Timplies |δ(H, wa g)|= 1 , if agsatisfies Assumption 1.
+
+original H and seeks a singleton motion image. The fallback keeps transitions that preserve current-support size—since a necessary move may not immediately merge any states. The restart lets exact search consider alternatives to the greedy choices. Our two-phase heuristic search is warranted since deciding whether a support has a synchronizing word is PSPACE-complete [14]. For disambiguation, the planner retrieves one resolution witness for each pair in the original H and replays the word from every state in H. It ranks candidates by increasing 
+
+UH (w), increasing length, decreasing number of distinct output traces, and finally pair index. The selected candidate must strictly reduce UH and meet the requested bound. If no candidate satisfies the requested ambiguity bound, the planner resorts to exact search. The stored table may cover a larger alphabet than the deployment permits. The planner first selects its best stored candidate, then rejects it if any letter is outside Ac, which leads directly to exact search from H.
+
+B. Exact Search over Possible Posterior Supports 
+
+The same action sequence can produce different output traces, depending on the initial configuration. Each trace defines a posterior support Hw,o . To construct a fixed word, the search tracks all possible posterior supports and extends them with the same action. For a support S, define its successor conditioned on one output by 
+
+S[a, o ] = {δ(q, a ) : q ∈ S, η (q, a ) = o}. (9) A search state is a family B of nonempty posterior supports, initially {H}. A common action has successor 
+
+Fa(B) = {S[a, o ] : S ∈ B , o ∈ Ω, S [a, o ]̸ = ∅}. (10) These supports can overlap in final configurations. For ex-ample, consider a word ab with the following traces and endpoints from five starting configurations: Initial configuration Complete trace Final configuration 
+
+h1, h 2 xz e1
+
+h3 xz e2
+
+h4 yz e2
+
+h5 yz e3
+
+Motion reduces five alternatives to three endpoints, 
+
+δ(H, ab ) = {e1, e 2, e 3}. Conditioning on the traces gives 
+
+B = {{ e1, e 2}, {e2, e 3}} and UH (ab ) = 2 . Endpoint e2 is compatible with both past traces. If a common action c takes 
+
+e1, e 2, e 3 to t with one output, both supports become {t}.Identical supports have identical futures under any com-mon suffix, so their multiplicity and history names do not matter. We implement supports as bitsets, remove duplicates, and sort them to compare families during search. Algorithm 1 gives the bounded search for Problem 1’s k-disambiguating objective. V ERIFY computes Equation (4) for every attainable trace and returns PLAN only if the requested bound holds. BFS chooses one common action at each level. Allowing a separate next action for each family member would synthesize an adaptive policy. Algorithm 1 Fixed-word disambiguation 
+
+Require: Model M, nonempty H, alphabet Ac, integers 
+
+1 ≤ k ≤ | H| and B ≥ 1 
+
+> 1:
+
+if |H| ≤ k then  
+
+> 2:
+
+return ALREADY_SATISFIED with ε 
+
+> 3:
+
+u ← BEST PAIR PROPOSAL (H) and e ← 0 
+
+> 4:
+
+if u exists, u ∈ A∗ 
+
+> c
+
+, and UH (u) < |H| then  
+
+> 5:
+
+e ← 1 
+
+> 6:
+
+if UH (u) ≤ k then  
+
+> 7:
+
+return VERIFY (H, u, k ) 
+
+> 8:
+
+queue {H}, mark it visited, and save word ε 
+
+> 9:
+
+while queue nonempty and e < B do  
+
+> 10:
+
+pop family B with saved word w; e ← e + 1  
+
+> 11:
+
+for all a ∈ Ac do  
+
+> 12:
+
+B′ ← CANONICALIZE (Fa(B))  
+
+> 13:
+
+if B′ has not been visited then  
+
+> 14:
+
+mark B′ visited and save word wa  
+
+> 15:
+
+if max S∈B ′ |S| ≤ k then  
+
+> 16:
+
+return VERIFY (H, wa, k ) 
+
+> 17:
+
+enqueue B′ 
+
+> 18:
+
+if queue empty then  
+
+> 19:
+
+return NO_PLAN  
+
+> 20:
+
+else  
+
+> 21:
+
+return RESOURCE_BOUND 
+
+C. Results, Budgets, and Correctness 
+
+The planner returns a word meeting the requested ob-jective with status PLAN , or the empty word with status 
+
+ALREADY_SATISFIED when H already meets it. It reports 
+
+NO_PLAN only after exhaustive search of the relevant finite support graph. It reports RESOURCE_BOUND when work remains after the expansion budget is exhausted. The two phases use a shared budget B. An improv-ing disambiguation proposal consumes one expansion even when it misses k and is discarded. Subsequent expansions count dequeued families. Synchronization similarly counts accepted greedy merges and fallback support expansions. The expansion counts exclude witness retrieval, candidate replay, pair searches, and preprocessing. Heuristic words need not be shortest. A successful BFS fallback uses the fewest symbolic actions for its fixed-word objective. 
+
+Proposition 1 (Word verification & execution). On a fi-nite deterministic model, acceptance by the verifier im-plies that |δ(H, w )| = 1 for a synchronization request, or 
+
+UH (w) ≤ k for a k-disambiguation request. Under Assump-tion 1, the same bound on final abstract configurations holds when the robot executes the word. Exhaustive family BFS proves absence of a fixed k-disambiguating word over Ac
+
+when it returns NO_PLAN .Proof: The verifier simulates w from each configu-ration in H. For each output trace o, it collects the dis-tinct final configurations of runs producing o. This gives the posterior support Hw,o in Equation (4), whose size the verifier counts. Under the execution assumption, induc-tion over action completions maps each concrete execution to that same abstract run and trace. Writing BH (w) =
+
+{Hw,o : o attainable from H}, we have BH (ε) = {H}
+
+and BH (wa ) = Fa(BH (w)) by Equation (10). Duplicate supports have identical successors and cannot affect the maximum cardinality after any suffix. BFS thus visits every relevant family if its frontier is exhausted, and a successful family exists precisely when some word meets the bound. The same argument applies to exhaustive motion-support BFS for synchronization and goal containment. IV. E XECUTING AND MONITORING PLANS 
+
+A mission supervisor connects the symbolic planner to the robot’s motion controller and localizer. The planner and mon-itor share the finite transition and output model constructed from the warehouse map. The supervisor sends the returned word to the controller one action at a time. The controller reports possible action boundaries and coarse outputs; the localizer supplies pose hypotheses. The supervisor accepts action completions, maintains the support and output history, and asks the monitor whether a localization update preserves the remaining word’s bound. It then continues execution, requests another word, or stops the robot. 
+
+A. Updating the Support 
+
+A plan retains its original support H, word w, and the model used to compute it. After prefix wi = a1 · · · ai, the motion image is Ei = δ(H, w i). The output trace prefix 
+
+oi = o1 · · · oi gives the more informative support 
+
+Ci = Hwi,oi ⊆ Ei,C0 = H, Ci = Ci−1[ai, o i]. (11) Mapping the localizer’s pose hypotheses gives the raw sup-port Li. The output history selects Ci; localizer reports provide additional pose constraints. Write Ri for the support submitted to the monitor. The monitor computes Ci from the complete output prefix, then compares it with Ri.If Ci is empty, the trace is incompatible and the monitor returns MODEL_VIOLATION . For nonempty Ci, it returns 
+
+CONTINUE when Ri = Ci, REPLAN when ∅̸ = Ri ⊊
+
+Ci, and MODEL_VIOLATION when Ri ⊈ Ci. An empty submitted support Ri also triggers replanning. All of these checks are meant to ensure a nonempty support before execution continues (and to confirm Assumption 1 holds). The supervisor handles localizer reports in two stages. First, a nonempty report that is a strict subset of the previ-ously confirmed support must appear again before the super-visor adopts it. Until then, it keeps the larger support. After accepting an action completion, it intersects the confirmed report with its current output-updated support. If the report contains the whole current support, the intersection leaves that support unchanged. A narrower or partially overlapping report reduces the support and triggers replanning. Any extra hypotheses in an overlapping report are discarded. If the supports are disjoint, the supervisor submits the confirmed report unchanged, and the monitor rejects it. Proposition 2 (Preserving the remaining bound). Let 
+
+w = wiv and let ∅̸ = Ri ⊆ Ci be an accepted refinement. For every suffix trace t,
+
+(Ri)v,t ⊆ Hw, oit, URi (v) ≤ UH (w). (12) 
+
+Proof: Every state in Ri is the endpoint of some source in H whose prefix trace is oi. A continuation producing t
+
+follows the same deterministic transitions from that endpoint. It therefore belongs to the full-word branch for oit. Taking cardinalities and then the largest attainable suffix branch proves the bound. For synchronization, the weaker inclusion Ri ⊆ Ei
+
+already gives δ(Ri, v ) ⊆ δ(H, w ). For homing or disam-biguation, Ri ⊆ Ci is sufficient to inherit the original bound without verifying the suffix again. Inclusion in Ei alone is insufficient in general. To see why, consider configurations 
+
+p and q that remain unchanged under both actions a and 
+
+b. Action a emits x from p and y from q; action b emits 
+
+z from both. The word ab homes them. After observing x,filtering only on the later z would incorrectly restore q as a possibility. The recursive update in Equation (11) retains constraints from the full output history. The supervisor requests a new word when a localizer refinement strictly reduces the output-conditioned support or the monitor returns REPLAN . It resets the saved support, output prefix, and completed count together, retaining the accepted localizer refinements. 
+
+B. Executing the Actions 
+
+The localizer and coarse classifier differ in scan constraints and may sample at different times. 
+
+Action boundaries. Nominally, forward moves to the next semantic boundary or safely reports blockage. A left or right turn changes the heading by 90 ◦ within the current zone. Cardinal directions henceforth follow the map frame in Figure 2(b), with north up and east right. The north-facing aisle hypotheses shown there advance to the cross-corridor. The controller must finish inside the modeled successor region. Travel parameters may depend on the current support, but must realize the modeled transition δ(q, a ) and output 
+
+η(q, a ) for every retained q, as required by Assumption 1. 
+
+Boundary confirmation. A candidate is a tentative bound-ary detection. The supervisor can accept it, resume the same action, or stop on a model violation. Resuming leaves the symbolic index and output prefix unchanged. Acceptance requires one action completion and a corresponding output. The plan advances only with aligned sensor and localizer evidence and monitor validation. Before accepting an action completion, the supervisor checks whether the localizer report confirms arrival in the predicted successor region. A localizer report can confirm the boundary when the candidate’s output is predicted from the current support and the entire report lies within the output-conditioned successor support. A report containing any hypothesis outside the union of the source and successor supports causes a model violation. 
+
+Observation timing. The supervisor requests a localizer report newer than the candidate. If the robot keeps moving while awaiting acceptance, the scan and report may describe different abstract boundaries. At each unresolved support, the supervisor first tries syn-chronization with 1,000 expansions, then homing at k = 1 
+
+with 100,000 expansions after the synchronization budget is exhausted. The supervisor uses the homing word if one is found; accepted localizer refinements can trigger replanning. After a singleton is obtained, the supervisor requests a fixed word for goal containment in the target zone and hands over to metric navigation. Each call has its own expansion budget. V. E VALUATION 
+
+We evaluate how actions resolve ambiguity during navi-gation, what fixed sequences cost relative to adaptive plans, and whether sensing and localization satisfy the execution as-sumptions. The experiments use a MiR200-sized differential-drive robot in a 36 × 56 m Gazebo warehouse under ROS 2 Jazzy. Its planar LiDAR provides 360 beams at 10 Hz with a 10 m range. The model assigns poses to zones and the nearest cardinal heading. These zones include bays , small regions in front of shelf compartments. The execution model has 319 zones, including the passage through a traversable doorway, and four heading classes per zone, giving 1,276 configurations. For the solvability comparison in Section V-B, we also consider a model in which that opening is replaced by a wall. This model omits the doorway zone, leaving 318 zones and 1,272 configurations. The permitted actions are 
+
+forward , turn_left , and turn_right .Figure 2 shows the warehouse geometry and an execution prefix that resolves six aisle hypotheses when the robot encounters a blocked path. We analyze eleven navigation trials and compare planners on the warehouse model with a traversable doorway. The Appendix gives the measurement and replay procedures. 
+
+A. Sources of Ambiguity Reduction 
+
+Figure 2 shows the first three actions of a selected seven-action synchronizing word. The first forward action and left turn both report a junction from every hypothesis. On the next forward action, the westernmost hypothesis stays at the wall and reports blockage. Its neighbor reaches the same intersection, and all five moving hypotheses report a junction. Motion therefore reduces six configurations to five endpoints. Blockage identifies one configuration, whereas a junction output leaves five, giving the displayed prefix u
+
+worst-case ambiguity UH (u) = 5 . After observing blockage, the supervisor requests a route to the goal. We count support decreases successively after motion merging, output filtering and localizer filtering, using Equation (4) and Section IV. Five runs start with ten hypotheses and continue to accept localizer updates. Six runs start with supplied supports: two from six aisle hypotheses and four from a symmetric pair, with localizer updates disabled. Table I reports the total support decreases for each mechanism over the actions in each group. (a) Gazebo warehouse 6 7 8 9 10 11                                     
+
+> 123
+> 6 m (b) Map detail: 6→5by motion, 5→1by blockage Fig. 2. The Gazebo screenshot (a) shows one of our test warehouses; (b) shows a detail of its abstract map, illustrating how a blocked path resolves six aisle hypotheses without localizer updates. The map shows modeled transitions between zone centers and defines the cardinal directions: north is up, and east is right. The action sequence is (1) forward, (2) turn left, (3) forward, shown in increasing blue darkness. Dots mark possible starts and circles identify intersection zones; curved arrows show turns in place. The last move merges six possibilities into five endpoints. Observed blockage identifies intersection 6 facing west (dark self-loop); a junction output leaves five alternatives along the dashed moves. TABLE I SEQUENTIAL SUPPORT REDUCTIONS DURING NAVIGATION .Total support decreases Support updates Runs Merging Coarse outputs Localizer Live localizer 50045 Supplied support 6212 Disabled TABLE II EQUIVALENCE CLASSES BY SIZE AND DOORWAY MODEL .Model |Q|Classes Size 1 Size 2 Size 4 Wall 1272 540 0444 96 Doorway 1276 1084 892 192 0
+
+All reductions in the live-localizer runs come from local-izer filtering. Coarse outputs and merging contribute to the supplied-support runs. For each trial, we take the sequence of executed actions and observed outputs from its log. We replay this sequence in the model without localizer refinements. This leaves eight hypotheses in every live-localizer run and one in every supplied-support run. Ground-truth replay finds the true configuration in all eleven initial supports and after all 43 ambiguity-resolution actions. Every run reaches its requested goal region. 
+
+B. Solvability and Planning Cost 
+
+Doorway geometry. Two configurations are behaviorally equivalent when every common word produces the same output trace from them. Table II compares the wall and traversable-doorway models under the same three actions and output names. Exhaustive search finds 828 unmergeable pairs among the wall model’s 444+6 ·96 = 1 ,020 equivalent unordered pairs. A support containing any such pair cannot be homed. The doorway model has 192 size-two equivalence classes (Table II). They pair corresponding bays on opposite aisle sides with the same heading: 48 bay-zone pairs across four headings. Each pair merges at a common intersection and heading within five actions. The common endpoint depends                                                       
+
+> TABLE III PLANNING SUCCESS ON TWENTY SAMPLED SUPPORTS PER SIZE .Homing Goal
+> |H|Sync Search Greedy HS Adaptive Fixed word Homing + route Adaptive 2520 20 20 20 20 20 3620 20 20 420 20 4020 20 20 020 20 6020 20 20 020 20 8018 20 20 018 20 12 013 20 20 013 20 16 0320 20 0320
+
+on the pair. For example, forward merges two south-facing bay hypotheses at intersection 0. The starting bay remains unknown, but the endpoint is known. Thus every pair in the doorway model can be merged or distinguished using the permitted actions. Appending witnesses for unresolved pairs yields a fixed homing word for every support [13]. We compare the pair-proposal planner with exact fixed-word search, iterative pair homing (Greedy-HS [13]), and adaptive planning on the traversable-doorway model, using the same supports, actions and unit action costs. The suite contains 158 requests: eighteen recorded homing requests over four supports and 140 sampled requests. We sample twenty supports at each size in {2, 3, 4, 6, 8, 12 , 16 }. Sampled supports also include bay hypotheses. Sampled goal requests target intersection 0, outside Figure 2(b); recorded requests retain their goal zones. Any heading is allowed. Fixed searches have a budget of 10 4 expansions per re-quest. The adaptive baseline computes minimax reachability over the reachable supports, choosing an action after each output [2]. Its terminal condition is |S| ≤ 1 for homing and 
+
+S ⊆ T for goal containment. Every reachable-support graph closes below its 50,000-support limit, and every returned pol-icy terminates on all output branches. We compare planning success and the worst-case action count of each returned plan. In Table III, Search uses exact homing search with or without pair proposals; homing-plus-route appends goal routes to the returned words. Adaptation. Adaptive homing solves all 158 requests. On the recorded supports its worst-case action count equals that of both homing searches. On 52 of the 114 jointly solved sampled supports it uses fewer actions; the adaptive-to-fixed ratio ranges from 0.54 to 1, with median 1. Table III shows that bounded fixed-word search increasingly reaches its budget as support size grows. Its synchronization col-umn tests the stronger objective that all endpoints coincide, regardless of observations. For synchronization, fifteen size-two supports have no solution by exhaustive search; every other unsuccessful fixed search in the table ends at the expansion limit. We fix each word returned by the two homing searches, then append shortest goal routes from its endpoints. This composition matches adaptive goal planning’s worst-case action count on the recorded supports. On the 114 sampled supports with a search solution, the adaptive-to-composed cost ratio ranges from 0.50 to 1, with a median of 0.83. Routing at the first singleton posterior, as in Figure 2, reduces the worst-case cost on 48 of these supports and raises the median ratio to 0.89. Fixed-word goal planning, which uses one word for every hypothesis, solves six recorded and 24 sampled requests. Adaptive goal planning solves every request and uses fewer actions on all thirty jointly solved requests, with median ratios of 0.59 and 0.58, respectively. 
+
+Pair construction. The exact-only variant suppresses pair proposals while retaining the same family BFS and final ver-ification. Both searches solve all eighteen recorded requests and 114 sampled requests, with equal word lengths; both exhaust their budget on the other 26. Restricting the pair table itself to the three permitted actions leaves these outcomes and lengths unchanged. Greedy-HS repeatedly appends a shortest witness for an unresolved pair and updates all remaining pairs. It homes all 158 supports, including the 26 requests where search reaches its budget. On the 114 sampled supports solved by both approaches, Greedy-HS words have a median length ratio of 1.22 relative to search, with ratios from 1 to 2.33. Thus, iterative pair construction resolves the larger supports, while exact search returns shorter words on many shared instances. 
+
+C. Observation Agreement, Model Sensitivity & Limitations 
+
+All eleven navigation trials reach their goals. We next vary poses and headings to examine when the output agreement required by Assumption 1 holds and how disagreements af-fect planning. The modeled classifier counts graph-neighbor bits; the live classifier tests four body-relative 20 ◦ scan sectors. A sector is open when at least 60% of its beams reach 4 m, and both classifiers require three open directions for a junction. Heading and position can change the scan-sector count while the graph-neighbor count stays fixed. 
+
+Heading and action regions. The heading study selects 31 aisle and corridor rectangles and all four cardinal headings, giving 124 zone-heading entries. Map-cast scans cover nine positions per rectangle and offsets 0◦, ±1◦, ±2◦, ±4.5◦,        
+
+> TABLE IV MODEL AGREEMENT ACROSS SAMPLED HEADING OFFSETS .Largest tested offset ( ◦)0±1±2±9
+> Matching zone–heading entries / 124 124 122 72 0
+
+and ±9◦. An entry agrees only when every sampled po-sition and heading produces its modeled output. Table IV accumulates both signs through each stated magnitude. All 124 entries agree at cardinal headings. Each has at least one disagreement among the sampled offsets through ±9◦, near the largest recorded stopping error. Actions end in more specific regions than the full drawn rectangles. The execution model extends intersection regions into unnamed corridor gaps. The endpoint study samples landing bands within these regions, including the turn posi-tions reached from them. Each entry is a state–action pair and agrees only when every sampled landing pose and heading gives its modeled output. With a 0.45 m boundary inset and sideways displacement limited to ±1.04 m, 2,997 of 3,198 scan-dependent state–action entries agree through the sampled ±9◦ offsets. Across the full inset width, 2,754 agree. The narrower band was selected from the 85 recorded end-points; 201 entries contain at least one output disagreement. 
+
+Planning impact. To measure the effect on homing, we remove entries with sampled output disagreements from the planning model. Each exclusion covers the entire region, including poses with agreeing outputs. Scan-free blocked self-loops remain available. An action is allowed only when its entry remains for every state in the current support. Under this restriction, adaptive homing solves 66 of 158 requests; exhaustive search finds no policy for the other 92, including all four recorded supports. 
+
+Wall-turn checks. After a wall stop at intersection 11, the model predicts a junction on turning, whereas the map-cast output is passage at a cardinal heading. The same output disagreement occurs at two other intersections. Scripted forward–left-turn commands using supplied supports repro-duce it at all three wall locations. Separate left-turn tests from the twelve witness poses also disagree with the model. These checks identify wall-turn poses where Assumption 1’s output agreement is not met. 
+
+Boundary checks. Two further trials record scans and localizer reports at action boundaries. Every output is repro-duced from its selected scan or blockage rule. The supplied-support run reaches its goal. The live-localizer run stops be-fore monitor validation because its boundary report includes unrelated configurations alongside the true successor. 
+
+Initial supports. A separate study restarts localization at fixed poses and checks the first fresh report. Of 512 held-out trials, 29 stop at pose reset. The remaining 483 produce a first localization report: 453 include the true zone and heading and 30 exclude it. Exclusions occur at some bay-strip, intersection, and threshold poses. VI. C ONCLUSION 
+
+In this work, we proposed a framework for planning to reach a goal or reduce uncertainty: Verified fixed words bound residual ambiguity for every output trace in the finite model. A monitor preserves the remaining bound under Proposition 2’s support refinements. Supplied-support runs resolve ambiguity through merging and coarse observations before reaching their goals. In our experiments, homing search followed by goal routing matches adaptive planning’s worst-case action count. Iterative pair homing solves the requests where bounded search stops, at the cost of longer words on many shared instances. Routing at the first sin-gleton reduces the worst-case action count to the goal on sampled supports. The additional checks identify where wall-turn observations disagree with the model and initial reports omit the true configuration. The architecture is promising. Our results demonstrate it does manage to resolve ambiguity and reaches goals in sim-ulation. We expect it to support sonar or camera localization with suitable classifiers and action/output models. ACKNOWLEDGMENT 
+
+OpenAI Codex assisted with writing and experiments. REFERENCES [1] A. Garcia, F. Martin, J. M. Guerrero, F. J. Rodriguez, and V. Matel-lan, “Portable multi-hypothesis Monte Carlo localization for mobile robots,” in Proceedings of the IEEE International Conference on Robotics and Automation (ICRA) , 2023, pp. 1933–1939. [2] B. Bonet, “Deterministic POMDPs revisited,” in Proceedings of the 25th Conference on Uncertainty in Artificial Intelligence (UAI) , 2009, pp. 59–66, preprint: arXiv:1205.2659. [3] N. Fijalkow, A. Ghosh, R. Kniazev, G. A. Pérez, and P. Vanden-hove, “Approximating the reachability value of posterior-deterministic POMDPs,” CoRR , vol. abs/2602.07473, 2026. [4] M. Merlin, S. Parr, N. Parikh, S. Orozco, V. Gupta, E. Rosen, and G. Konidaris, “Robot task planning under local observability,” in                                                     
+
+> Proceedings of the IEEE International Conference on Robotics and Automation (ICRA) , 2024, pp. 1362–1368. [5] Q. H. Ho, Z. N. Sunberg, and M. Lahijanian, “Planning with SiMBA: Motion planning under uncertainty for temporal goals using simplified belief guides,” in Proc. IEEE International Conference on Robotics and Automation (ICRA) , 2023, preprint: arXiv:2210.10202. [6] M. Shienman and V. Indelman, “D2A-BSP: Distilled data association belief space planning with performance guarantees under budget constraints,” in Proc. IEEE International Conference on Robotics and Automation (ICRA) , 2022, preprint: arXiv:2202.04954. [7] D. Fox, W. Burgard, and S. Thrun, “Active Markov localization for mobile robots,” Robotics and Autonomous Systems , vol. 25, no. 3–4, pp. 195–207, 1998. [8] M. Tzes, V. Vasilopoulos, Y. Kantaros, and G. J. Pappas, “Reactive informative planning for mobile manipulation tasks under sensing and environmental uncertainty,” in Proc. IEEE International Conference on Robotics and Automation (ICRA) , 2022, preprint: arXiv:2205.06301. [9] Y. Liang and H. Kurniawati, “Recurrent macro actions generator for POMDP planning,” in Proc. IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) , 2023. [10] D. Eppstein, “Reset sequences for monotonic automata,” SIAM Journal on Computing , vol. 19, no. 3, pp. 500–510, 1990. [11] D. Lee and M. Yannakakis, “Testing finite-state machines: State identification and verification,” IEEE Transactions on Computers ,vol. 43, no. 3, pp. 306–320, 1994. [12] M. V. Volkov, “Synchronizing automata and the ˇ Cerný conjecture,” in
+> Language and Automata Theory and Applications (LATA) , ser. Lecture Notes in Computer Science, vol. 5196. Springer, 2008, pp. 11–27. [13] B. Çiri¸ sci, M. Y. Emek, E. Sorguç, K. Kaya, and H. Yenigun, “Using synchronizing heuristics to construct homing sequences,” in
+> Proceedings of the 7th International Conference on Model-Driven Engineering and Software Development (MODELSWARD) , 2019. [14] V. Vorel, “Subset synchronization and careful synchronization of binary finite automata,” International Journal of Foundations of Com-puter Science , vol. 27, no. 5, pp. 557–578, 2016.
+
+APPENDIX 
+
+EXPERIMENTAL PROCEDURES 
+
+Planning comparisons. Adaptive values are computed backward from terminal supports, with each selected policy edge decreasing the value. Greedy-HS chooses a shortest re-solving witness among the current unresolved pairs, breaking ties by pair index, and discards merged or distinguished pairs after each appended witness. Its pair table uses the three permitted actions. All returned words and policy branches are independently replayed. Early goal routing follows each fixed word until its first singleton posterior, then takes a shortest path to the goal; costs maximize over all initial hypotheses. 
+
+Initialization. The initialization study uses 128 discovery poses and 512 held-out poses, equally allocated to sixteen strata: aisle, intersection, threshold and bay regions crossed with four cardinal headings. Positions are proposed uni-formly by area and heading errors uniformly within ±9◦, re-jecting chassis–obstacle intersections. Localization restarts at each pose with unchanged parameters and initial domain. We score the first complete fresh report after settling, allowing 30 wall-clock seconds after launch. Each published hypothesis centroid is assigned a map zone and the nearest cardinal heading; coverage requires the true zone and heading in that support. Bay strips map to aisle states. Availability and coverage are fractions of all assigned poses. 
+
+Execution checks. The navigation trials are checked by in-dependently replaying their plans and support updates against the finite model. For the two boundary tests, we reconstruct the observations and support filtering from the recorded scans and localizer reports. Wall approaches use supplied intersec-tion hypotheses {(5 , east) , (11 , east) , (6 , west) , (0 , east) }.The forward action blocks and removes intersection 0; each survivor then predicts a junction on the left turn, whereas the robot reads passage. 
+
+Fault response. Six injected faults cover missing/duplicate outputs, a corrupted prefix, database refusal, and miss-ing/duplicate responses, each repeated three times while coasting. All eighteen trials cancel the active motion com-mand, brake on the next controller update, and reach physical rest within five simulated seconds. Rest requires sampled speeds below 0.01 m/s and 0.01 rad/s for a nominal 0.3 s.

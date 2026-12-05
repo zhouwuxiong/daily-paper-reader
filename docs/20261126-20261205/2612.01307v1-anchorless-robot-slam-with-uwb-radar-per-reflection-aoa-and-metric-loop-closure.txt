@@ -1,0 +1,396 @@
+Title: Anchorless Robot SLAM with UWB Radar: Per-Reflection AoA and Metric Loop Closure
+
+URL Source: https://arxiv.org/pdf/2612.01307v1
+
+Published Time: Wed, 02 Dec 2026 03:11:48 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+# Anchorless Robot SLAM with UWB Radar: Per-Reflection AoA and Metric Loop Closure 
+
+Thomas Vreys , Anton Lambrecht , Adelina Giurea , Jono Vanhie-Van Gerwen ,Jeroen Hoebeke , and Eli De Poorter 
+
+Abstract — Robotic Simultaneous Localization and Mapping (SLAM) in visually degraded environments requires sensing that remains reliable when cameras and LiDAR may fail. Ultra Wideband (UWB) radar is a promising alternative, yet anchorless UWB radar SLAM struggles to estimate reflection bearings without custom antenna arrays or platform motion and lacks metric loop closure to bound accumulated odometry drift. We present an anchorless UWB radar SLAM system using five off-the-shelf Qorvo IEEE 802.15.4z transceivers on a mobile robot. Each receiver measures both the range and the Angle of Arrival (AoA) of individual reflections, which the front-end fuses into probabilistic occupancy submaps. The back-end aligns local maps via correlative grid matching, accepts revisits based on the score margin over the best competing alignment, and optimizes the resulting metric constraints in a pose graph. On a 454 s recording with Motion Capture (MoCap) ground truth and injected odometry noise, loop closure reduces the median Absolute Trajectory Error (ATE) from 1.562 m to 
+
+0.138 m at the highest noise level. Accepted loop closures reach 
+
+98 .4 % precision with relative-pose errors of 6.5 cm and 2.7◦,while per-reflection AoA yields more valid loop closures and more accurate maps than range-only fusion. 
+
+I. I NTRODUCTION 
+
+Autonomous mobile robots increasingly operate in envi-ronments where optical sensing is unreliable [1]. Cameras struggle in low-light conditions [2], while both cameras and LiDAR degrade in smoke, dust, and fog because air-borne particles scatter and attenuate visible and near-infrared light [3]. As a radio-frequency sensing modality, Ultra Wide-band (UWB) radar offers a compact alternative using off-the-shelf IEEE 802.15.4z hardware. Its wide bandwidth and sub-nanosecond pulses provide fine range resolution [4], [5], while its longer wavelength lets it propagate through airborne particles and common indoor materials [4]. This capability has enabled UWB radar to map indoor environments through dense smoke where optical sensors may fail [6]. Despite these advantages, anchorless UWB radar Simul-taneous Localization and Mapping (SLAM) remains under-explored compared to anchor-based localization. Existing anchorless systems can map local geometry but struggle to maintain global consistency. They either rely on dead reckoning or filtering without explicit global loop-closure optimization [7], [8], [6], [9], [10], [11], or recognize re-visited locations without recovering the relative pose needed for metric map alignment [12], [13].                                 
+
+> The imec Prospect project ORBIT is aresearch project driven by academic researchers and supported by industry partners. It is financed by imec. The authors are with the department of Information Technology, imec, IDLab Research Group, Ghent University, 9052 Ghent, Belgium (a) 1234
+> 1transmitter
+> 2receiver
+> 3absorber
+> 4MoCap marker estimate odometry only ground truth objects
+> −4 −2 02
+> x [m]
+> −4 −2 0246
+> y [m] (b)
+> Fig. 1. Anchorless UWB radar SLAM with off-the-shelf IEEE 802.15.4z transceivers. (a) TurtleBot4 equipped with five Qorvo QM33120W transceivers: one transmitter and four receivers. (b) Occupancy map and trajectory for a representative trial on the 454 s recording with injected odometry noise. Metric loop closure reduces the absolute trajectory error from 0.899 m (odometry only) to 0.088 m.
+
+A second limitation is bearing estimation, as a single antenna receiver measures range of a reflection but not its direction. Existing systems recover bearing using custom antenna arrays [7], [8], a synthetic aperture created by the robot’s motion [6], [11], or trilateration across radars with overlapping Fields of View (FOVs) [10], [9]. These approaches respectively require specialized hardware, depend on suitable motion relative to targets, or discard reflections outside the overlapping FOV regions. Recently Giurea et al. [14] showed that the off-the-shelf Qorvo QM33120W IEEE 802.15.4z transceiver [15] can operate as a radar for SLAM, using two antenna ports to esti-mate the Angle of Arrival (AoA) of each reflection from their phase difference. Building on this capability, we present the anchorless UWB radar SLAM system shown in Fig. 1. With range and bearing available for every detection, the front-end fuses measurements directly into probabilistic occupancy submaps. To bound odometry drift, the back-end aligns local submaps via correlative grid matching, validates revisits by their score margin over the best competing alignment, and optimizes the resulting metric constraints in a pose graph. Our contributions are:  
+
+> •
+
+To our knowledge, the first anchorless robotic SLAM system achieving metric loop closure using only on-arXiv:2612.01307v1 [cs.RO] 1 Dec 2026 TABLE I COMPARISON OF UWB RADAR SLAM SYSTEMS .                                                   
+
+> Paper Scope Estimator 802.15.4 Anchorless On-chip AoA Metric loop closure Loop-closure mechanism
+> Deißler et al. [7], [8] SLAM EKF & RBPF
+> ✗✓✗∼Landmark re-association Takeuchi et al. [13] Loc. Pose graph
+> ✗✓✗✗Waveform correlation (whole scene) Schouten et al. [12] Loc. Attractor network
+> ✗✓✗✗Spectrogram matching (whole scene) W. Chen et al. [6] Map. Dead reckoning
+> ✗✓✗✗✗
+> Premachandra and Tan [11] Map. Dead reckoning
+> ✗✓✗✗AKAZE/ORB matching of SAR images Premachandra et al. [10] SLAM EKF ✗✓✗∼Point-landmark re-association Premachandra et al. [18] SLAM EKF ✗✗✗∼Known AoA-tag identities K. Chen et al. [9] SLAM RBPF ✗✓✗∼Gmapping on a trilaterated grid
+> This work SLAM Pose graph
+> ✓✓✓✓Correlative alignment of AoA occupancy submaps, peak margin
+> Loc.: localization; Map.: mapping; EKF: Extended Kalman Filter; RBPF: Rao-Blackwellized Particle Filter. Metric loop closure: explicit loop closure with a recovered relative pose. ∼: implicit correction inside a filter or through deployed tags.
+
+board, off-the-shelf IEEE 802.15.4z UWB transceivers, without deployed anchors or custom radar hardware.  
+
+> •
+
+An experimental analysis showing that per-reflection AoA enables more reliable loop closure than range-only baselines, improving both trajectory and map accuracy.  
+
+> •
+
+A ground-truth evaluation characterizing system ro-bustness and failure modes under increasing wheel-odometry noise and Inertial Measurement Unit (IMU) drift, covering trajectory accuracy, map quality, loop-closure reliability, and search-window limitations. II. R ELATED WORK 
+
+Existing UWB-based robotic SLAM systems either require pre-installed anchors [16], [17], use a hybrid approach in which the robot drops active tags during operation [18], or operate entirely anchorless using onboard radar sensing alone. Pre-installed anchor systems require prior access to the environment, while the hybrid approach of [18] shows that without those tags the radar front-end cannot close loops. Table I compares the closest UWB radar systems by scope, estimator, hardware, and loop-closure mechanism. Among anchorless systems, several methods extract land-marks from the radar impulse response and track them in recursive filters [7], [8], [10]. However, wide antenna beams and multipath reflections generate ghost targets that hinder data association, and recursive filters marginalize past poses so accumulated drift cannot be globally redis-tributed upon revisit [19]. Grid-based and synthetic-aperture approaches avoid committing to a persistent landmark map, yet still lack explicit global trajectory correction. For in-stance, UWBMap [6] stitches contours and Premachandra and Tan [11] form Synthetic Aperture Radar (SAR) images solely by dead reckoning, while UWBMapping [9] relies on particle resampling, which corrects revisits only implicitly and is bounded by particle diversity. Additionally, these front-ends also estimate bearing indi-rectly. Deißler et al. [7], [8] use a fixed-baseline antenna array, whereas [9], [10] trilaterate reflectors detected simul-taneously by two radars with overlapping FOVs, discarding targets outside the overlap region and narrowing the usable FOV. UWBMap [6] and Premachandra and Tan [11] instead synthesize an aperture from platform motion, whose angular resolution degrades when the path is not parallel to the target or the trajectory drifts. In contrast, our system uses a transceiver with two antenna ports. The phase difference between ports assigns every detection its own bearing, al-lowing four receivers to provide omnidirectional coverage without overlapping FOVs. Furthermore, relying on an off-the-shelf IEEE 802.15.4z transceiver rather than a dedicated radar front-end allows communication, localization and radar sensing to share the same hardware. For loop closure, several UWB works match whole-scene signals, such as the spectrograms of Schouten et al. [12] or the full reflection waveforms of Takeuchi et al. [13]. Although both correct the trajectory, a whole-scene match asserts only that two poses coincide rather than recovering a relative transform. Consequently, Takeuchi et al. detect revisits only where the path crosses itself within centimeters, while Schouten et al. report false closures from distinct lo-cations with near-identical spectrograms. Premachandra and Tan [11] recover a relative transform by matching AKAZE and ORB features between SAR images of an outbound and a return pass, but they test the matching on its own and leave its use in SLAM to future work. To retain metric constraints, the closest anchorless SLAM system [10] asso-ciates discrete point landmarks via Mahalanobis distance, yet reports duplicate landmarks under noisy odometry and leaves signature-based identification to future work. By contrast, our system recovers the relative pose of each revisit by aligning occupancy submaps and adds it to the pose graph as a metric constraint. III. P ROPOSED SYSTEM 
+
+A. System Overview 
+
+Five Qorvo QM33120W transceivers [15] are mounted on the TurtleBot4 platform shown in Fig. 1a, following Giurea et al. [14]. The setup comprises one central transmitter and four directional receivers spaced at 90 ◦ intervals, separated by electromagnetic absorbers, which reduce direct TX–RX cou-pling and make environmental reflections more distinguish-able. The transceivers alternate between IEEE 802.15.4z UWB channels 5 and 9 at a combined rate of about 90 Hz per receiver. This frequency diversity helps reduce missed detections from single-channel destructive interference. Fig. 2 outlines the pipeline. It takes odometry from the wheel encoders, the onboard IMU, and an optical-flow sen-sor, together with calibrated radar detections (r, θ, ch , SNR) 
+
+from Section III-B. The front-end inserts these detections Detection (Sec. III-B) Output Back-End (Sec. III-D) Front-End (Sec. III-C) Odometry  
+
+> wheels, IMU, flow
+> UWB Radars
+> 1 TX, 4 RX
+> Detections
+> range + per-reflection AoA
+> Occupancy Submaps Loop Closure
+> map alignment, peak margin
+> Pose Graph
+> GTSAM
+> Map Trajectory
+> pose sealed submap metric edge anchor update Fig. 2. System overview. Detections with a per-reflection AoA are written into occupancy submaps. The back-end aligns sealed submaps to close loops and optimizes the pose graph, whose result moves the submap anchors along the dashed arrow.
+
+into the active occupancy submap, as detailed in Section III-C, and accumulates the odometry covariance until the next submap starts. Following Cartographer [20], submaps are sealed on a fixed schedule with an overlap window and anchored by odometry. Each sealed submap becomes a pose-graph node. When the back-end confirms a revisit, it adds a metric loop-closure constraint and updates the submap anchors as rigid bodies without re-rasterizing mapped cells. 
+
+B. Detection Pipeline 
+
+Each radar measurement yields three complex Channel Impulse Responses (CIRs) sampled at 1 ns: the preamble CIR on antenna port A for ranging, and the CIRs of the two Scrambled Timestamp Sequence (STS) segments on ports A and B for bearing [14], [21]. We rescale the preamble magnitude to [0 , 1] and estimate the noise floor an as the 16th percentile of all 50 CIR samples, rather than using only the four samples before the direct path as in [14]. The direct path from transmitter to receiver fixes the time origin, which the chip reports at 15 .65 ps resolution [15]. Peaks after the direct path correspond to environmental reflections and are isolated with SciPy’s find peaks algorithm. A candidate at delay ∆ti after the direct path is retained only if its prominence Pi, width Wi, and delay-weighted Signal-to-Noise Ratio (SNR) SNR i all exceed calibrated thresholds 
+
+Pmin , Wmin , and SNR min , with delay-weighted SNR: 
+
+SNR i = 20 log 10 
+
+ ai
+
+an
+
+
+
++ κd ∆ti, (1) With ai the magnitude of peak i and κd = 0 .20 dB/ns [14] compensating for the weaker returns of distant reflections. At each retained peak, the phase difference between the two STS CIRs, α = (( ϕB −ϕA +π) mod 2 π)−π ∈ [−π, π ),gives the angle of incidence at the receiver [14]: 
+
+θR = 1
+
+κa
+
+arcsin 
+
+ απ
+
+
+
+, (2) with scale factor κa = 0 .95 of [14]. Detections outside the 
+
+90 ◦ FOV are discarded. Because the transmitter at the robot origin and each receiver are separated by a baseline, the path length c0 ∆ti and the receiver’s incidence angle θR define a point on a bistatic ellipse. Using the laws of cosines and sines [14], we convert this to a robot-centered range r and angle θT relative to the receiver boresight, yielding the robot-frame bearing θ = θT + ψm via the receiver mounting yaw 
+
+ψm.We calibrate the detection thresholds and radar measure-ment uncertainties offline for each receiver–channel pair on a separate recording with Motion Capture (MoCap) ground truth. Two metal pedestals are placed 1.8 m in front of and behind the robot, which rotates in place five times so every receiver observes the targets across its full FOV. Bayesian optimization [22] selects the prominence, width and SNR thresholds that maximize the detection F1-score. We apply a linear fit to the raw AoA from (2) to correct systematic bias and scale errors, and take the 68.27th percentiles of the absolute range and bearing residuals as the 1σ uncertainty parameters σr and σθ . Across the eight pairs over a 90 ◦
+
+FOV, calibration yields F1-scores of 0.76 –0.88 , σr of 6.6–
+
+7.9 cm, and σθ of 5.1◦–8.1◦. Because calibration uses metal targets at a single range, the prominence and SNR thresholds may be optimistic for weaker reflectors such as wood and concrete [14]. Since bearing uncertainty grows toward the FOV edges, we model each pair’s angular standard deviation as a quadratic function σθ (θT ) of the angle |θT | up to 45 ◦.As shown in Fig. 3a, σθ (θT ) increases from 3.4◦–7.2◦ at 0◦
+
+to 6.7◦–11 .1◦ at 45 ◦.
+
+C. Probabilistic Occupancy Grid Mapping 
+
+Each radar measurement yields either the strongest peak after the direct path that passes the filters of Section III-B, or no detection if none passes. Retaining only the strongest peak suppresses later multipath ghosts and keeps the sensor model simple, and only detections within 5 m are used. The front-end runs in 0.5 s steps, buffering detections over each step and inserting them from the latest odometry pose into Cartographer-style submaps [20]. Each submap covers 
+
+15 × 15 m at 0.05 m resolution and spans 5 s with a 2 soverlap, creating a new submap node every 3 s. Each cell stores the log-odds l of being occupied, allowing evidence from successive detections to be accumulated by addition. To prevent overconfidence, the model clamps l to [−4, 4] , cor-responding to occupancy probabilities of 1.8 % and 98 .2 % .As illustrated in Fig. 3b, each measurement updates the grid in three ways: a detection increases the log-odds around the target and decreases them in the free-space cone between the receiver and the reflection arc using base strength locc ,whereas a measurement with no detection decreases them slightly across the entire radar FOV. Because the reflection position is uncertain, a detection at range r and bearing θ distributes positive evidence across an arc-shaped patch of cells. Each cell c in the arc receives a positive log-odds update shown in (3). 
+
+∆l+ 
+
+> c
+
+= κnorm cSNR locc wc. (3) Here, κnorm is a normalization factor defined in (5), cSNR =0 5 10 15 20 25 30 35 40 45                        
+
+> Angle from boresight | θT| [ ∘]
+> 04812
+> Bearing error [  ∘ ]
+> back, ch 9 right, ch 5
+> (a)
+> per 5 ∘bin fit
+> 012
+> x [m]
+> 01
+> y [m] (b)
+> θT= 0 ∘
+> σθ(θT) = 3.5 ∘
+> module
+> 012
+> x [m] (c)
+> θT= 40 ∘
+> σθ(θT) = 8.8 ∘
+> −0.03 0.00 0.03 0.05
+> Log-odds change Δ lFig. 3. Angle-dependent arc width. (a) Standard deviation of the bearing error per 5◦bin of the true angle, with the fitted uncertainty σθ(θT), for all eight (receiver, channel) pairs. Two are highlighted. (b), (c) Log-odds change caused by one detection at the same range, at 0◦and near the edge of the FOV. The wide arc carries the same total evidence as the narrow one and spreads it over more cells.
+
+min(1 , SNR /25) is a detection confidence factor that reduces the update for weaker reflections below 25 dB in (1), and 
+
+locc = 0 .035 sets the base update strength, to which per-formance is insensitive as shown in Section IV-E. Finally, the spatial weight wc ∈ ]0 , 1] assigns more evidence to cells close to the estimated reflection than to cells farther away: 
+
+wc = exp 
+
+
+
+− (rc − r)2
+
+2σ2
+
+> r
+
+− (θc − θ)2
+
+2σθ (θT )2
+
+
+
+, (4) where rc and θc are the range and bearing of cell c relative to the receiver, and σr and σθ (θT ) are the calibrated range and angle-dependent bearing uncertainties from Section III-B. Thus, cSNR reflects how likely a peak originates from a real object, whereas σr and σθ (θT ) capture spatial uncertainty and set the size of the arc rather than the strength of the evidence. To prevent wider uncertainty arcs from adding more total evidence simply because they cover more cells, the normalization factor κnorm scales (3) by 
+
+κnorm =
+
+P 
+
+> c
+
+wref 
+
+> c
+
+P 
+
+> c
+
+wc
+
+, (5) where wref  
+
+> c
+
+evaluates (4) using the constant per-pair standard deviation σθ . As illustrated in Fig. 3b,c, a detection therefore contributes the same total evidence at any bearing, with wider arcs spread over more cells. 
+
+D. Loop Closure 
+
+Each sealed submap becomes a pose-graph node that is tested for loop closures against older nodes. The process consists of four stages: selecting candidate pairs using pose-graph uncertainty, aggregating neighboring submaps into local maps, aligning the local maps via correlative search, and validating the alignment before adding a loop closure edge. 
+
+Candidate Selection: For the current node i, we consider every node j that is at least 15 nodes older. From the joint marginal covariance of the pose graph, we obtain the uncertainty of their relative pose and define a search window 
+
+Wij spanning three standard deviations in both position and heading, capped to bound computational cost. Node j is selected as a candidate only if its graph-estimated position lies within the translational extent of Wij . This temporal and spatial gating avoids testing distant nodes; however, drift exceeding the cap cannot be recovered (Section IV-E). 
+
+Local-Map Aggregation: A single 5 s submap contains too few detections to reliably constrain an alignment. Using longer submaps would provide more detections, but at the cost of fewer pose-graph nodes and greater internal odometry drift. Instead, for each candidate pair, we build a local map around both node i and node j by fusing each node’s submap with its four immediate neighbors on either side, using the current pose-graph estimates in the respective node frame. 
+
+Correlative Alignment: We adapt the correlative scan matching of Olson [23], which evaluates every pose in a search window by scoring query points against a precom-puted lookup table. Because individual UWB scans suffer from multipath ghosts and false detections, we instead match the two local maps of accumulated occupancy evidence. Each candidate relative pose T within Wij is scored by 
+
+s(T ) = 
+
+P 
+
+> c
+
+xA(c)2 xB (T c )
+
+P 
+
+> c
+
+xA(c)2 , x = 2 p − 1, (6) where xA and xB are the centered occupancies of the two local maps. Each cell of A is weighted by its evidence certainty x2
+
+> A
+
+, unknown cells ( p = 0 .5) contribute nothing, and free cells in B penalize the alignment. Following [23], we first evaluate Wij on a coarse max-pooled grid and then refine the five highest-scoring coarse poses at full resolution. 
+
+Validation and Graph Optimization: The peak score of (6) alone is an unreliable acceptance criterion. Parallel walls produce a ridge of nearly equal scores, whereas a true revisit yields a single isolated peak shown in Fig. 4. Moreover, the score is bounded by the maximum occupancy in B, so its magnitude depends on scene reflectivity as well as alignment quality. Because both effects influence rival alignments similarly, we require the best pose T ∗ to exceed the best competing pose outside a neighborhood N (T ∗) of 
+
+0.40 m and 20 ◦ by a minimum margin τ :
+
+∆s = s(T ∗) − max    
+
+> T / ∈N (T∗)
+
+s(T ) ≥ τ. (7) As a second check, the alignment must agree with the pose-graph heading estimate, since an incorrect rotation propagates to all subsequent nodes. A match is therefore rejected if its rotation deviates from the graph estimate by more than three standard deviations of the relative heading. Among all validated candidates for node i, only the one with the largest margin ∆s in (7) is added as a loop-closure edge. Its relative pose is taken from the fine search, and its −2 −1 0 1 2                                   
+
+> Δx[m]
+> −2 −1 012
+> Δy [m] (a)
+> Δs= 0.322
+> τ= 0.145
+> −2 −1 012
+> Δx[m] (b)
+> Δs= 0.034
+> τ= 0.145
+> 0.0 0.1 0.2 0.3 0.4 0.5 0.6
+> Score  s
+> best pose T*best rival neighborhood MoCap pose Fig. 4. Coarse score fields of two loop-closure candidates. (a) A true revisit gives one isolated peak and a large margin ∆s. (b) A wrong alignment: high scores spread along a ridge without a distinct peak, the best rival lies on the same ridge, and the small margin rejects the candidate. (a)
+> 111234567
+> −4 −2 02
+> x [m]
+> −4 −2 0246
+> y [m]
+> 11112234566677
+> (b)
+> 1metal pedestal
+> 5wooden box path on rect
+> 2metal plate
+> 6shelf start
+> 3metal box
+> 7wall end
+> 4concrete box path on big
+> Fig. 5. Test area. (a) Photograph. (b) Layout with the object outlines measured by MoCap and the MoCap paths of the robot on rect and big .The numbers mark the same object types in both panels.
+
+information matrix is derived from the spread of evaluated poses around T ∗. A Huber kernel (threshold 1.345 ) limits the influence of any remaining outliers, and GTSAM [24] re-optimizes the pose graph after each accepted closure. IV. E XPERIMENTS AND RESULTS 
+
+A. Experimental Setup 
+
+We evaluate the system on two recordings with MoCap ground truth: the 214 s recording rect and the 454 s record-ing big . Fig. 5 shows the indoor test area, containing metal pedestals, metal plates, metal, concrete, and wooden boxes, shelves, and walls for both trajectories. The TurtleBot4 base estimates odometry from wheel en-coders, an IMU, and an optical-flow sensor, whose scale we correct by a factor of 1.05 against MoCap. Because this odometry drifts little over our lab recordings and optical flow would itself degrade in smoke or low light, we inject noise into the recorded odometry using two noise models scaled by a severity k, where k = 0 denotes the unmodified odometry. White wheel noise adds zero-mean Gaussian noise with standard deviation 0.005 k p|∆d| to the travel ∆d
+
+(in meters) of each wheel, yielding heading and position standard deviations of 5.5◦ and 0.55 m after 10 m at k = 1 .IMU drift adds a heading-rate bias of 0.009 k ◦/s, with a random sign per seed, and a random walk of this bias of 0.003 k ◦/s/√s. Its error therefore grows with elapsed time rather than traveled distance. Both noise models are calibrated to produce the same mean maximum position drift on big (0.96 m at k = 1 over 30 seeds). We evaluate severities 1–6 using 15 seeds each and run severity 0 once. Because rect is much shorter, IMU drift reaches only 
+
+0.37 m at k = 1 , compared with 0.78 m for white wheel noise. This makes it a weaker test for loop closure. We therefore evaluate IMU drift only on big .To quantify the added value of per-reflection AoA, we compare the proposed placement with odometry only and with two range-only placements of the same detections. The 
+
+Boresight-point baseline places each detection at its mea-sured range along the receiver’s central axis, while the FOV-arc baseline distributes the reflection evidence across the receiver’s 90 ◦ FOV. As an optical reference, we also build a 2D LiDAR map with slam toolbox [25] at severity 0. We report the Absolute Trajectory Error (ATE) after rigid alignment, the map F1-score at 0.15 m for occupied cells with p ≥ 0.9, the Chamfer distance, and loop-closure precision. Both map metrics are evaluated against the Mo-Cap object outlines. A closure is counted as correct if its estimated relative pose is within 0.30 m and 15 ◦ of MoCap. A revisit occurs when MoCap places a node at least 15 
+
+nodes older within 1.0 m. Pose-graph odometry edges use the 
+
+0.5 s odometry error variances calibrated against MoCap for each run, summed over the six front-end steps spanning 3 sbetween consecutive nodes. Across seeds at a given severity, the resulting standard deviations vary by at most 1.1% in position and 3.4% in heading, capturing the nominal noise level rather than run-specific drift. The search window of Section III-D uses a default translational cap of 2.0 m on 
+
+big , covering 98 .9% of revisits at severity 3. On rect ,because all revisits occur in the final quarter after a long travel without loop closures, we increase the cap to 4.0 m to maintain comparable coverage. The peak-margin threshold in (7) is set to τ = 0 .145 .
+
+B. Odometry Noise Sweep 
+
+Fig. 6 shows the white wheel noise results at severities 0 to 6, with and without loop closure. On big , the median ATE of odometry only grows almost linearly with severity, from 0.061 m to 1.562 m. With loop closure, the median ATE rises only from 0.062 m to 0.138 m, and no run exceeds 1 m. Fig. 1b shows the median run at severity 3. Map quality follows the same trend: with loop closure, the F1-score stays between 0.61 and 0.64 across all severities, whereas without it, it drops from 0.63 to 0.29 . As the noise increases from severity 1 to 6, the matcher accepts fewer closures per run, dropping from 57 to 43 , and precision decreases from 100 % 
+
+to 94 .5 % . For comparison, the LiDAR reference reaches an 
+
+F1-score of 0.914 on big and 0.903 on rect . Even at severity 0, where the ATE is only 0.062 m, the radar maps 0 1 2 3 4 5 60.05 0.1 0.2 0.5 12                                               
+
+> (a) big: ATE [m]
+> 01234560.05 0.1 0.2 0.5 12
+> (b) rect: ATE [m]
+> 01234560.2 0.4 0.6
+> LiDAR ref.: F1= 0.914
+> (c) big: Map F1at 0.15 m
+> 01234560.2 0.4 0.6
+> LiDAR ref.: F1= 0.903
+> (d) rect: Map F1at 0.15 m
+> 0123456
+> Odometry noise severity
+> 020 40 60
+> (e) big: Loop closures / run
+> 0123456
+> Odometry noise severity
+> 0510
+> (f) rect: Loop closures / run
+> With AoA (proposed) Odometry only Boresight point (no AoA) FOV arc (no AoA) Fig. 6. Results over odometry noise severities 0 to 6 on big in the left column and rect in the right column, median and Interquartile Range (IQR) over 15 seeds: (a), (b) ATE, (c), (d) map F1at 0.15 m, (e), (f) mean number of accepted loop closures per run, for per-reflection AoA, the two range-only placements, and odometry only.
+
+remain well below this reference. This gap stems from radar sensing rather than trajectory error: 1 ns CIR sampling limits range accuracy, and the 5◦–8◦ AoA error spreads a detection at 3 m over about 0.3 m. On the shorter rect recording, loop closure lowers the median ATE at every severity, from 1.107 m to 0.209 m at severity 6. Precision remains at 100 % up to severity 3 and drops to 90 .1 % at severity 6. Only one run on rect exceeds 
+
+1 m, in which all four accepted closures are wrong. Overall, loop closure is less effective on rect than on big . Because each accepted closure removes part of the accumulated drift and leaves less error for subsequent matches, the back-end performs best when revisits occur frequently, as on big .On rect , revisits are both rare and late. Only 18 of its 71 
+
+nodes revisit an earlier location, compared to 63 of 150 on 
+
+big , and all occur in the final quarter of the recording. By that point, the accumulated odometry error between revisited nodes is larger, placing the true alignment further from the odometric estimate and making drift recovery harder. 
+
+C. Impact of Per-Reflection AoA 
+
+The two range-only baselines use the same total evidence per detection and the same acceptance threshold as per-reflection AoA. Without AoA, the FOV gate on the phase (a) LiDAR reference, severity 0 
+
+F1 0.91 (b) With AoA (proposed) ATE 0.12 m, F1 0.62, 48 loops 
+
+(c) Boresight-point (no AoA) ATE 0.46 m, F1 0.49, 7 loops (d) FOV-arc (no AoA) ATE 0.70 m, F1 0.28, 1 loop        
+
+> estimate odometry only ground truth
+> Fig. 7. Final occupancy maps on big at severity 5 in the MoCap frame, with the estimated trajectory, the odometry, and the ground truth. (a) LiDAR reference with slam toolbox at severity 0. (b) Per-reflection AoA. (c) Boresight-point. (d) FOV-arc. Orange: object outlines measured by MoCap.
+
+difference is skipped, allowing about 10 % more peaks to pass. Figs. 6 and 7 summarize the results. To separate the map quality from the trajectory, we first build the maps on the MoCap poses. On rect , AoA yields the most accurate map, with an F1-score of 0.642 and a Chamfer distance of 0.221 m, compared to 0.551 and 
+
+0.282 m for the Boresight-point and 0.404 and 0.577 m for the FOV-arc . On big , the boresight-point slightly outper-forms AoA, achieving an F1-score of 0.632 and a Chamfer distance of 0.191 m, versus 0.622 and 0.203 m for AoA and 
+
+0.496 and 0.324 m for the FOV-arc. On big , dense multi-view coverage lets free-space updates clear off-boresight errors in the global map, while boresight-point keeps 10 % 
+
+more detections without lateral AoA spread. In short lo-cal maps, however, these errors persist and break cross-directional alignment, so AoA’s gain on big comes from loop closure. In full SLAM on big , the matcher finds 4 to 40 times fewer closures without AoA, causing the trajectory errors to diverge as noise increases. At severity 6, AoA maintains a median ATE of 0.138 m with no run exceeding 1 m, whereas 0 5 10 15 20                             
+
+> Odometry noise severity
+> 0.05 0.1 0.2 0.5 125ATE > 1 m
+> (a) ATE [m]
+> 0123456789 10
+> Odometry noise severity
+> 050 100 (b) Revisits [%], white wheel noise
+> 1236810 12 15 20
+> Odometry noise severity
+> 050 100 (c) Revisits [%], IMU drift
+> 0510 15 20
+> Odometry noise severity
+> 0510 15
+> (d) Heading error in a local map [°]
+> White wheel noise, loop closure White wheel noise, odometry only IMU drift, loop closure IMU drift, odometry only Closed (TP) Closed, outside tolerance (FP) Rejected by the matcher (FN) True match outside window (FN) Not tested, gate (FN)
+
+Fig. 8. Failure modes on big under white wheel noise and IMU drift, with 15 seeds per severity. (a) Median ATE and IQR with and without loop closure. (b), (c) Outcome of each revisit. (d) Median heading error inside one local map. TABLE II METRIC VERSUS TOPOLOGICAL LOOP CLOSURE ON THE SAME ACCEPTED CLOSURES , AS MEDIAN AND IQR OVER SEVERITIES 0–6.                               
+
+> big rect
+> Evaluated closures 4209 862 Precision ∗[%] 98.4 98.1
+> Edge error
+> Metric, etrans [cm] 6.8 (4.2–10.8) 5.5 (3.8–7.6) Metric, erot [deg] 2.9 (1.3–5.3) 1.9 (0.9–4.3) Topological, etrans [cm] 52.2 (30.9–71.8) 40.5 (27.0–54.4) Topological, erot [deg] 11.6 (3.5–98.5) 1.5 (1.0–2.2)
+> ATE [m]
+> Odometry only 0.756 (0.411–1.191) 0.648 (0.366–0.977) Metric loop closure 0.090 (0.072–0.116) 0.140 (0.075–0.236) Topological loop closure 0.458 (0.348–0.696) 0.198 (0.135–0.334)
+> ∗
+
+Share of evaluated closures within 0.30 m and 15 ◦ of the ground truth. 
+
+the boresight-point reaches 0.848 m and the FOV-arc reaches 
+
+1.012 m, with 6 and 8 runs exceeding 1 m, respectively. Map F1-scores follow the same order: 0.61 , 0.40 , and 0.31 .Fig. 7 shows a representative run at severity 5: AoA accepts 
+
+48 closures with 100 % precision, compared to 7 for the boresight-point and 1 for the FOV-arc. On rect , AoA again achieves the highest map F1-score and the most closures, yet up to severity 3 the median ATE of the three methods differs by only a few centimeters. Because revisits on rect occur in the same direction, as shown in Section IV-D, range-only baselines introduce the same systematic error in both passes and local maps still align. On big , however, the robot frequently revisits areas from a different direction, and only AoA closes these loops: it accepts an average of 14 closures per run with a heading difference above 90 ◦, whereas the range-only baselines close none of them correctly. 
+
+D. Metric Versus Topological Loop Closure 
+
+Across all 5071 evaluated closures pooled over both recordings, loop-closure precision reaches 98 .4 % . The cor-relative matcher recovers the relative pose between revisits with a pooled median error of 6.5 cm and 2.7◦, close to the 5 cm grid resolution. Table II reports the per-recording breakdown. During a revisit, the two nodes rarely share the exact same pose. Their true positions are typically about 
+
+50 cm apart, and their headings can differ substantially when the robot approaches from a different direction. A topological loop closure [12], [13] only detects that a location has been revisited and constrains the two poses to coincide. Doing so pulls the nodes together across this spatial offset and forces their headings to match. To quantify the impact on trajectory accuracy, we re-optimize the pose graph of every run using the same accepted closures, replacing each metric edge with a topological constraint. Because topological closures provide no relative pose measurement, we set their standard deviations to the root-mean-square true offset measured by MoCap, namely 
+
+0.401 m and 75 .1◦. Holding the accepted closures fixed and using this ground truth covariance both favor the topological baseline, as a real system cannot know the true offset. Even so, Table II shows a clear degradation. On big ,the median ATE rises from 0.090 m to 0.458 m, with 12 
+
+runs exceeding 1 m compared to none for metric closures. If the metric edge covariance is used instead, the median ATE on big climbs to 1.233 m, worse than the 0.756 mof odometry only. On rect , the increase is smaller, from 
+
+0.140 m to 0.198 m, because revisits are traversed in the same direction. Recognizing a revisit is therefore insufficient. Loop closure must also recover the relative pose, particularly when revisiting locations from different directions. 
+
+E. Sensitivity, Limits, and Runtime 
+
+Sweeping τ from 0.06 to 0.20 on both recordings shows that performance remains stable between 0.12 and 0.16 ,which includes our chosen value of τ = 0 .145 . Only for 
+
+τ ≤ 0.08 do false loop closures cause runs to exceed 1 min ATE. The base occupancy increment locc is also stable between 0.023 and 0.045 . Across this range, the ATE varies by about 1.5 cm and the map F1-score by about 0.03 . Only below 0.015 are valid closures lost and false ones accepted. Fig. 8 extends the evaluation on big to white wheel noise up to severity 10 and IMU drift up to severity 20 to isolate the two back-end failure modes. Under white wheel noise, no run exceeds 1 m up to severity 6, but beyond that point the median ATE grows to 1.85 m at severity 10 and precision drops to 77 % . As shown in Fig. 8b,d, white wheel noise degrades the matcher first by distorting the trajectory inside each local map, preventing revisited local maps from alignment. The median heading error within a local map reaches 9.9◦ at severity 6 and 16 .4◦ at 10, where only 11 % 
+
+of the true matches inside the search window still pass the margin threshold. In contrast, Fig. 8d shows that IMU drift distorts the local maps far less, yielding 4.5◦ of internal heading error versus 
+
+9.9◦ at severity 6. Precision remains above 97 % across all severities, and the median ATE stays below 0.09 m up to severity 10. Instead, as shown in Fig. 8c, IMU drift fails at the search window first. Large heading offsets push the true revisit pose outside the capped window of Section III-D, leaving 64 % of revisits unclosed at severity 20. The system is implemented in Python, using Numba for the grid kernels and correlative search, and runs on a single AMD Ryzen 7 8845HS laptop CPU. Each 0.5 s front-end step takes about 65 ms, and the loop-closure check executed every 3 s averages 0.2 s on rect and 0.4 s on big . Overall, the pipeline processes recordings roughly three times faster than real time. V. C ONCLUSION 
+
+We presented an anchorless robotic SLAM system that achieves globally consistent mapping using only on-board, off-the-shelf IEEE 802.15.4z UWB transceivers. Per-reflection AoA supports probabilistic occupancy mapping, while correlative submap alignment provides metric loop-closure constraints for pose-graph optimization. Across multi-seed odometry noise sweeps evaluated against Mo-Cap, per-reflection AoA yields substantially more metric loop closures than range-only baselines, achieving a median relative-pose error of 6.5 cm and 2.7◦. These closures bound trajectory and map error where odometry only and range-only baselines drift, and consistently outperform topological closures on the same revisits. The main limitations are the capped search window under large unclosed drift, particularly when revisits are rare and late, and local map distortion under severe white wheel noise. In addition, the maps remain less sharp than LiDAR due to 
+
+1 ns CIR sampling and AoA uncertainty, and our evaluation is limited to one indoor MoCap space with synthetically degraded odometry. Despite these limitations, combining per-reflection AoA with metric loop closure enables glob-ally consistent anchorless SLAM with off-the-shelf UWB transceivers under substantial odometry drift. REFERENCES [1] K. Harlow, H. Jang, T. D. Barfoot, A. Kim, and C. Heckman, “A new wave in robotics: Survey on recent mmWave radar applications in robotics,” IEEE Trans. Robot. , vol. 40, pp. 4544–4560, 2024. [2] Y. Li, J. Moreau, and J. Ibanez-Guzman, “Emergent visual sensors for autonomous vehicles,” IEEE Trans. Intell. Transp. Syst. , vol. 24, no. 5, pp. 4716–4737, 2023. [3] H. Gupta, A. J. Lilienthal, and H. Andreasson, “Evaluating LiDAR perception algorithms for all-weather autonomy,” Sensors , vol. 25, no. 24, 2025. [4] M. Cheraghinia, A. Shahid, S. Luchie, G.-J. Gordebeke, O. Caytan, J. Fontaine, B. Van Herbruggen, S. Lemey, and E. De Poorter, “A comprehensive overview on UWB radar: Applications, standards, signal processing techniques, datasets, radio chips, trends and future research directions,” IEEE Commun. Surveys Tuts. , vol. 27, no. 4, pp. 2283–2324, 2025. [5] S. Gezici, Z. Tian, G. Giannakis, H. Kobayashi, A. Molisch, H. Poor, and Z. Sahinoglu, “Localization via ultra-wideband radios: a look at positioning aspects for future sensor networks,” IEEE Signal Process. Mag. , vol. 22, no. 4, pp. 70–84, 2005. [6] W. Chen, F. Zhang, T. Gu, K. Zhou, Z. Huo, and D. Zhang, “Con-structing floor plan through smoke using ultra wideband radar,” Proc. ACM Interact. Mob. Wearable Ubiquitous Technol. , vol. 5, no. 4, Dec. 2022. [7] T. Deißler and J. Thielecke, “Feature based indoor mapping using a bat-type UWB radar,” in Proc. IEEE Int. Conf. Ultra-Wideband (ICUWB) , 2009, pp. 475–479. [8] T. Deißler and J. Thielecke, “UWB SLAM with Rao-Blackwellized Monte Carlo data association,” in Proc. Int. Conf. Indoor Positioning Indoor Navigat. (IPIN) , 2010, pp. 1–5. [9] K. Chen, J. Li, Y. Zhang, J. Yao, and Y. Xiao, “UWBMapping: RBPF-based localization using UWB radar in indoor environments,” in Proc. Int. Conf. Intell. Percept. Pattern Recognit. (IPPR) , 2025, pp. 1–5. [10] C. Premachandra, R. Liu, C. Yuen, and U.-X. Tan, “UWB radar SLAM: An anchorless approach in vision denied indoor environ-ments,” IEEE Robot. Autom. Lett. , vol. 8, no. 9, pp. 5299–5306, 2023. [11] C. Premachandra and U.-X. Tan, “Novel UWB synthetic aperture radar imaging for mobile robot mapping,” in Proc. Int. Conf. Indoor Positioning Indoor Navigat. (IPIN) , 2025, pp. 1–6. [12] G. Schouten and J. Steckel, “RadarSLAM: Biomimetic SLAM using ultra-wideband pulse-echo radar,” in Proc. Int. Conf. Indoor Position-ing Indoor Navigat. (IPIN) , 2017, pp. 1–8. [13] E. Takeuchi, A. Elfes, and J. Roberts, “Localization and place recog-nition using an ultra-wide band (UWB) radar,” in Field and Service Robotics , L. Mejias, P. Corke, and J. Roberts, Eds. Cham: Springer International Publishing, 2015, pp. 275–288. [14] A. Giurea, S. Luchie, D. Coppens, J. Hoebeke, and E. De Poorter, “Integration of UWB radar on mobile robots for continuous obstacle and environment mapping,” IEEE Access , vol. 14, pp. 25 663–25 676, 2026. [15] Qorvo, “QM33120WDK1 development kit for QM33110W and QM33120W UWB transceivers,” https://www.qorvo.com/products/ek/ QM33120WDK1, accessed: Aug. 11, 2026. [16] S.-H. Bach and S.-Y. Yi, “Range and bearing estimations using trilateration ultrawideband tag for range-only simultaneous localization and mapping,” IEEE Trans. Ind. Electron. , vol. 72, no. 12, pp. 13 895– 13 904, 2025. [17] R. Wang, C. Xu, R. Li, S. Duan, and X. Zhang, “Cooperative localization and mapping based on UWB/IMU fusion using factor graphs,” IEEE Sensors J. , vol. 24, no. 14, pp. 21 931–21 940, 2024. [18] C. Premachandra, A. Athukorala, and U.-X. Tan, “All-UWB SLAM using UWB radar and UWB AoA,” IEEE Robot. Autom. Lett. , vol. 10, no. 8, pp. 8171–8178, 2025. [19] C. Cadena, L. Carlone, H. Carrillo, Y. Latif, D. Scaramuzza, J. Neira, I. Reid, and J. J. Leonard, “Past, present, and future of simultaneous localization and mapping: Toward the robust-perception age,” IEEE Trans. Robot. , vol. 32, no. 6, pp. 1309–1332, 2016. [20] W. Hess, D. Kohler, H. Rapp, and D. Andor, “Real-time loop closure in 2D LiDAR SLAM,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) ,2016, pp. 1271–1278. [21] B. Van Herbruggen, S. Luchie, R. Wilssens, and E. De Poorter, “Single anchor localization by combining UWB angle-of-arrival and two-way-ranging: an experimental evaluation of the DW3000,” in Proc. Int. Conf. Localization GNSS (ICL-GNSS) , 2024, pp. 1–7. [22] J. Moˇ ckus, “On Bayesian methods for seeking the extremum,” in Proc. IFIP Tech. Conf. Optim. Techn. Springer, 1974, pp. 400–404. [23] E. B. Olson, “Real-time correlative scan matching,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2009, pp. 4387–4393. [24] F. Dellaert, “Factor graphs and GTSAM: A hands-on introduction,” Georgia Institute of Technology, Tech. Rep. GT-RIM-CP&R-2012-002, 2012. [25] S. Macenski and I. Jambrecic, “SLAM Toolbox: SLAM for the dynamic world,” J. Open Source Softw. , vol. 6, no. 61, p. 2783, 2021.

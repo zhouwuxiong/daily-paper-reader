@@ -1,0 +1,4451 @@
+Title: Double-Bounce Multi-Type Landmarks Batch Radio SLAM via MCMC and Graph-Based Optimization
+
+URL Source: https://arxiv.org/pdf/2611.38662v1
+
+Published Time: Tue, 01 Dec 2026 02:02:41 GMT
+
+Number of Pages: 27
+
+Markdown Content:
+> 1
+
+# Double-Bounce Multi-Type Landmarks Batch Radio SLAM via MCMC and Graph-Based Optimization 
+
+Zhibo Duan, Jiancun Fan, Yulin Fu, Shiyu Zhai, and Jie Luo 
+
+Abstract —Radio simultaneous localization and mapping (SLAM) exploits multipath geometry to jointly estimate a mobile receiver’s trajectory and environment map. Most existing radio SLAM methods rely solely on line-of-sight (LoS) and single-bounce paths while discarding double-bounce reflections, losing geometric constraints and occluded-landmark sensing under deep occlusion. Although some snapshot and sequential filtering methods exploit double-bounce paths, they struggle to aggregate intermittent detections across scans and typically model only one reflector type. By contrast, batch SLAM jointly estimates the full trajectory and map to aggregate intermittent observations and exploit cross-scan correlations; however, incorporating double-bounce paths across planar walls and point scatterers introduces inter-landmark coupling, occluded-landmark identifiability issues, and cross-scan data association (DA) uncertainty. To address these challenges, we develop a double-bounce multi-type batch radio SLAM framework within random finite set (RFS) theory, formulating a unified multipath observation model and batch joint posterior, and deriving geometric identifiability conditions for occluded landmarks. To resolve cross-scan DA and type uncertainty under coupling, we design a pre-clustering-initialized two-stage Markov chain Monte Carlo (MCMC) sampler. Alternating with the sampler, a conditional graph-based SLAM (GraphSLAM) solver incorporating double-bounce constraints jointly optimizes the trajectory and coupled landmark states, and cross-sample marginalization outputs the global trajectory and multi-type Poisson multi-Bernoulli (PMB) map. Ray-tracing simulations and 60 GHz indoor channel measurements show that our method outperforms snapshot double-bounce, single-bounce batch, and sequential double-bounce filtering baselines, closely approaches the Cram´ er-Rao lower bound (CRLB) under deep occlusion, and recovers single-bounce-occluded landmarks. 
+
+Index Terms —Data association sampling, double-bounce prop-agation, graph-based optimization, radio SLAM, random finite set (RFS), virtual anchors and scatterers. 
+
+I. I NTRODUCTION 
+
+# RADIO simultaneous localization and mapping (radio SLAM) is an important research topic in integrated sensing and communications (ISAC) and digital twins, with valuable applications in indoor navigation, autonomous driving, and warehouse robotics [1]–[4]. Conventional radio localization primarily relies on the line-of-sight (LoS) path while treating non-line-of-sight (NLoS) multipath components as interfer-ence. With the development of wide-bandwidth millimeter-wave (mmWave) systems and multiple-input multiple-output (MIMO) antenna arrays, transceivers can extract high-resolution 
+
+Zhibo Duan, Jiancun Fan, Yulin Fu, Shiyu Zhai, and Jie Luo are with the School of Information and Communications Engineering, Xi’an Jiaotong University, Xi’an 710049, China (Corresponding author: Jiancun Fan, e-mail: fanjc0114@gmail.com). 
+
+geometric channel parameters such as time of arrival (ToA), angle of arrival (AoA), and angle of departure (AoD), providing a basis for multipath-assisted localization of the mobile receiver and mapping of its surrounding environment [5]–[9]. Existing radio SLAM methods fall into two main categories: 
+
+filtering-based and batch-based methods. Filtering-based meth-ods recursively estimate the sensor state and environment map from current and past observations, including probability hypothesis density (PHD), Poisson multi-Bernoulli mixture (PMBM), and related filters grounded in random finite set (RFS) theory [10]–[15], as well as belief propagation (BP-SLAM) filters running message passing on factor graphs [5], [16]. Because filtering-based methods use only information up to the current time step without leveraging future measurements to update past poses, early data association (DA) errors are difficult to correct retrospectively, and cross-time correlations between the sensor trajectory and map features are difficult to propagate. By contrast, batch-based methods, such as GraphSLAM [17], jointly estimate the entire trajectory and map over the full measurement sequence, combining geometric constraints across time to improve global consistency and better exploit trajectory-map correlations. Recently, [18] combined RFS modeling, Markov chain Monte Carlo (MCMC) DA sampling [19], and GraphSLAM into a batch Graph PMBM-SLAM method, reducing the reliance of conventional graph-based SLAM backends on heuristic DA gating. However, most existing radio SLAM methods, including [13], [16], [18], exploit only single-bounce (1-bounce) paths and discard double-bounce (2-bounce) and higher-order reflections as clutter. Indoor channel measurements show that 2-bounce reflections carry appreciable energy [20], [21]: exploiting them adds geometric constraints and enables sensing of 1-bounce-occluded landmarks. Existing 2-bounce studies fall into two categories. One line of work develops snapshot or iterative geometric localization and mapping methods [8], [22]–[24], which process single-epoch measurements independently and cannot fuse multi-scan motion priors under intermittent observa-tions and clutter. The other incorporates master virtual anchors (MVAs) or surface feature vectors into BP-SLAM filters, fusing 1-bounce and 2-bounce reflections via ray tracing [25] or multipath amplitude statistics [26], [27], though mostly modeling planar walls (virtual anchors, VAs). Meanwhile, multi-type radio SLAM that jointly models planar walls (VAs) and point scatterers (reflection points, RPs, e.g., pillars or edges) has also been studied [11], [28]–[30], yet remains largely confined to 1-bounce paths and sequential filtering. Batch radio SLAM jointly handling 2-bounce paths and multi-type landmarks remains largely unexplored. arXiv:2611.38662v1 [eess.SP] 28 Nov 2026 2
+
+However, integrating 2-bounce paths and multi-type land-marks into a batch framework is not a straightforward extension of existing single-bounce batch or double-bounce filtering methods, as it requires addressing two key challenges:  
+
+> •
+
+Inter-landmark coupling and identifiability: In a single-bounce batch model, each landmark generates only its own 1-bounce measurement cluster, so landmark clusters are con-ditionally independent given the trajectory and their marginal likelihoods integrate separately per cluster. In a double-bounce multi-type setting, however, a landmark can participate in both its 1-bounce path and 2-bounce paths formed with other landmarks (VA-VA, VA-RP, and RP-VA), coupling landmark positions and reflection types across clusters, breaking cluster-wise conditional independence given the trajectory, and raising landmark identifiability questions under 2-bounce observations.  
+
+> •
+
+Cross-scan association of sparse, intermittent 2-bounce paths: Owing to finite reflector dimensions and dual-reflection loss, 2-bounce paths often appear sparsely and intermittently over time. Whereas sequential filters tend to prematurely prune low-existence candidates from isolated detections after consec-utive missed-detection updates, retaining the full measurement sequence in batch processing still requires capturing cross-scan correlations to reliably aggregate distant, fragmented 2-bounce detections and distinguish them from clutter. To address these challenges, this paper develops a double-bounce multi-type batch radio SLAM algorithm within the RFS framework that alternates double-bounce DA and landmark type sampling with conditional graph-based optimization to jointly estimate the full trajectory and environment map. The main contributions are summarized as follows: 1) Double-bounce multi-type batch SLAM modeling and identifiability analysis: We formulate a multi-type radio measurement model covering LoS, 1-bounce, and 2-bounce paths, analyze geometric identifiability conditions for 2-bounce landmark pairs when 1-bounce observations are absent, and derive the batch joint posterior distribution of the sensor trajectory and multi-type map within the RFS framework. 2) Double-bounce data association and landmark type sampling: To resolve DA uncertainty across coupled 1-bounce and 2-bounce paths, we design a Gibbs and split-merge DA and type sampler under marginal likelihood approximations, using trajectory-based pre-clustering to speed convergence. 3) Conditional double-bounce GraphSLAM and cross-sample fusion: Conditioned on sampled DAs and landmark types, we formulate a GraphSLAM solver incorporating 2-bounce geometric constraints to jointly estimate the sensor trajectory and multi-type landmark states, together with a post-processing fusion method producing the trajectory posterior and multi-type PMB map across samples. Evaluations on ray-tracing simulations and 60 GHz indoor measurements show that the proposed method exploits 2-bounce paths to improve localization and mapping accuracy and recover 1-bounce-occluded landmarks. In the remainder of this paper, Section II presents the system and double-bounce measurement models; Section III formulates the batch joint posterior and alternating framework; Section IV details DA weight computation, MCMC and type sampling, and pre-Region 1                                                    
+
+> Region 2
+> Region 3
+> Wall 1(Ivis )Wall 2(Iocc )
+> s0sK
+> BS pBS
+> RP x3(Ivis )
+> RP x4(Iocc )
+> BS RX s0: KWall ( Ivis )RP (Ivis )Wall ( Iocc )RP (Iocc )
+> R1 : LoS visible R2 :≥1-B visible (no LoS) R3 :≥2-B visible (no LoS/ 1-B)
+> (a) Multi-type multi-bounce indoor layout
+> 1) LoS
+> BS RX 2) 1-B VA
+> xu
+> BS RX 3) 1-B RP
+> xu
+> BS RX 4) 2-B (VA ,VA)
+> xu
+> xvx(2)
+> uv
+> BS RX 5) 2-B (VA ,RP)
+> xu
+> xv
+> BS RX 6) 2-B (RP ,VA)
+> xu
+> xvx(2)
+> uv
+> BS RX
+> (b) Six propagation path types considered in this work
+> Fig. 1. Multi-type double-bounce indoor radio SLAM scenario and propagation path models. (a) Indoor layout comprising a fixed BS, mobile RX, 1-bounce visible landmarks ( Ivis ), 1-bounce-occluded landmarks ( Iocc ), and three regions partitioned by minimum visible path order (R1: LoS visible; R2: No LoS, 1-bounce & above visible; R3: No LoS, 2-bounce & above visible). (b) Six propagation path geometries considered in this work: 0-bounce LoS, two 1-bounce paths (VA, RP), and three 2-bounce paths (VA-VA, VA-RP, RP-VA), where x(2)
+> uv =M(xu;xv)is the second-order virtual anchor across wall v.
+
+clustering; Section V presents conditional GraphSLAM and cross-sample PMB fusion; Section VI provides simulation and experimental results; and Section VII concludes the paper. 
+
+Notations: Scalars are denoted by italic letters ( x), column vectors by lowercase boldface ( x), matrices by uppercase boldface ( X), and sets by calligraphic letters ( X ). |X | denotes set cardinality, and U denotes disjoint set union. (·)T, ∥·∥ , tr( ·),and |X| denote transpose, Euclidean norm, trace, and determi-nant, respectively. [x]i denotes the i-th entry of x, I(·) is the indicator function, wrap( α) ≜ atan2(sin α, cos α) ∈ (−π, π ]
+
+denotes angle wrapping, and N (x; μ, Σ) denotes a multivariate Gaussian density with mean μ and covariance Σ.II. S YSTEM MODEL AND DOUBLE -B OUNCE RADIO 
+
+MEASUREMENT MODEL 
+
+This section presents the sensor motion model, multi-type RFS map prior, six-path observation models, and de-tection/clutter models. 
+
+A. System Configuration and Sensor Motion Model 
+
+Consider the indoor bistatic mmWave MIMO scenario in Fig. 1(a), where a fixed base station (BS) at known position 
+
+pBS ∈ R2 and orientation αBS ∈ (−π, π ] transmits wireless signals, and a mobile receiver (RX) receives multipath signals reflected and scattered by the indoor environment [16], [24], [27]. We assume that the BS and RX are located at the same 3
+
+height, with wireless signals propagating in the 2D horizontal plane. At discrete time steps k ∈ { 0, 1, . . . , K }, the RX state is sk = [ pT 
+
+> k
+
+, α k]T = [ xk, y k, α k]T ∈ R2 × (−π, π ], comprising 2D position and heading. The initial state follows a Gaussian prior f (s0) = N (s0; ϵ0,prior , P0,prior ), and consecutive states evolve via a first-order Markov transition density: 
+
+f (sk|sk−1) = N (sk; v(sk−1, uk−1), Qk−1) , (1) where v(sk−1, uk−1) denotes the known state tran-sition function driven by odometry input uk−1 =[∆ xk−1, ∆yk−1, ∆αk−1]T (explicit form and Jacobian in Ap-pendix A of the Supplementary Material, hereafter Appen-dices A–E), and Qk−1 is the process noise covariance. Both BS and RX use antenna arrays for AoA/AoD estimation with synchronized clocks (clock offsets can be jointly tracked as in [13], [31], [32]). At scan k ≥ 1, a channel estimator [8], [26] extracts Mk multipath measurements Zk = {z1
+
+> k
+
+, . . . , zMk 
+
+> k
+
+},where each zmk = [dmk , θ mk , ϕ mk ]T comprises propagation distance dmk , RX local AoA θmk , and BS local AoD ϕmk .
+
+B. Multi-Type Landmark and RFS Map Modeling 
+
+Static indoor environments typically contain both planar reflectors (e.g., walls and cabinets) and small point scatterers (e.g., pillars and edges) [11], [28], [29], [33]. Each landmark 
+
+i is represented as an augmented state ˜xi = ( xi, ψ i) with position parameter xi ∈ R2 and type label ψi ∈ { VA , RP }.For a point scatterer ( ψi = RP ), xi directly represents its 2D physical coordinate. For a planar wall ( ψi = VA ), following the image-source model [2], the wall is parameterized by the first-order mirror image (virtual anchor) xi of pBS across the wall line. The mirror reflection of a point a ∈ R2 across wall 
+
+xi is then given by the Householder reflection operator 
+
+M(a; xi) = xi + H(di)( a − pBS ), (2) where H(di) ≜ I2 − 2ninT 
+
+> i
+
+, di ≜ xi − pBS , and ni ≜
+
+di/∥di∥ is the unit wall normal. Since both the number and states of landmarks are unknown, the static map is modeled as an RFS X = { ˜x1, . . . , ˜xn} =
+
+XU
+
+U XD, partitioned over the batch horizon into undetected landmarks XU and landmarks detected at least once XD. The map prior follows a marked Poisson point process (PPP) with intensities λVA (x) ≥ 0 and λRP (x) ≥ 0 [10], [18], [28]: 
+
+fP(X ) = e− P   
+
+> ψ∈{ VA ,RP }
+> R
+> R2λψ(x) d x
+
+Y
+
+> (x,ψ )∈X
+
+λψ (x). (3) In the RFS framework, the detected map is a disjoint union of potential landmark subsets XD = UNi=1 Yi (|Y i| ≤ 1), where each independent Yi is a Bernoulli RFS component with existence probability ri ∈ [0 , 1] (Yi = ∅ with probability 
+
+1 − ri, or { ˜xi} with density rifi( ˜ xi)), forming a PMBM/PMB map with the undetected PPP XU [10], [18]. 
+
+C. Geometric Measurement Models for Six Path Types 
+
+We model propagation paths up to second order. Owing to curved-wavefront divergence at small scatterers, double point scattering (RP-RP) incurs large signal attenuation [2], [20], with echo power typically falling below the detection threshold, and is therefore omitted in this work. Accordingly, we define the 1-bounce and 2-bounce path type sets as 
+
+T1 ≜ {VA , RP } and T2 ≜ {(VA , VA) , (VA , RP) , (RP , VA) },forming six propagation path types H ≜ {LoS }∪T 1 ∪T 2 across bounce orders 0, 1, 2 (Fig. 1(b)). For each path type η ∈ H , let 
+
+hη (·) ∈ R3 denote the measurement function [18], [24], [27]. Under zero-mean additive Gaussian measurement noise with covariance Rη , the measurement likelihood functions (LHFs) are expressed by bounce order as follows. 1) LHF for 0-Bounce LoS Paths ( η = LoS ): 
+
+f0(zmk |sk) = N (zmk ; hLoS (sk), RLoS ) . (4) 2) LHF for 1-Bounce Paths ( η = ψi ∈ T 1): 
+
+f1(zmk | ˜xi, sk) = N (zmk ; hψi (xi, sk), Rψi ) . (5) 3) LHF for 2-Bounce Paths ( η = ( ψu, ψ v ) ∈ T 2): 
+
+f2(zmk | ˜xu, ˜xv , sk) = N (zmk ; hη (xu, xv , sk), Rη ) . (6) Using (2), all three 2-bounce measurement functions hψu,ψ v
+
+can be expressed directly in terms of (xu, xv ) so that 1-bounce and 2-bounce paths share the same landmark state parameters; explicit observation formulas and Jacobians for all six path types are given in Appendix A. 
+
+D. Double-Bounce Detection and Clutter Statistical Model 
+
+Due to path loss, blockage, thermal noise, and estimation errors, each scan Zk may contain missed detections and clutter. Under the point-target model, given (sk, X ), each valid path generates at most one measurement per scan: the 0-bounce LoS detection probability is pD,0(sk); the 1-bounce detection probability of ˜xi ∈ X is pD,1( ˜ xi, sk); the 2-bounce detection probability of an ordered pair ( ˜ xu, ˜xv ) with (ψu, ψ v ) ∈ T 2
+
+is pD,2( ˜ xu, ˜xv , sk); clutter follows an independent PPP with intensity c(z) ≥ 0. Thus, a landmark may generate 1-bounce and multiple 2-bounce measurements, and landmarks with blocked 1-bounce paths remain observable via 2-bounce paths. III. P ROBLEM FORMULATION AND DOUBLE -B OUNCE 
+
+BATCH SLAM F RAMEWORK 
+
+This section derives the batch joint posterior distribution of the sensor trajectory and multi-type map and outlines the alternating MCMC-GraphSLAM framework. 
+
+A. Joint Posterior Formulation 1) Trajectory and Multi-Type Map Posterior: Let Z1: K =(Z1, . . . , ZK ) denote the measurement batch and s0: K =[sT 
+
+> 0
+
+, . . . , sT 
+
+> K
+
+]T the trajectory. By Bayes’ rule, (1), and con-ditional scan independence, the joint posterior density (with map prior f (X ) = fP(X ) in (3)) is 
+
+f (s0: K , X |Z 1: K ) = 1
+
+f (Z1: K ) f (s0)f (X )
+
+×
+
+> K
+
+Y
+
+> k=1
+
+f (sk|sk−1)g(Z1: K |s1: K , X ), (7) where g(Z1: K |s1: K , X ) = QKk=1 g(Zk|sk, X ) is the batch RFS likelihood and f (Z1: K ) the normalizing constant. Under double-bounce propagation, 1-bounce and 2-bounce clusters share landmarks, and 2-bounce paths depend on 4LoS Vis. 1 Vis. 2 Vis. 3 Occ. 4                     
+
+> k= 1
+> k= 2
+> 12
+> 0
+> 12
+> 1
+> 1
+> 2
+> 12
+> (3 ,2)
+> 2nd
+> 1st
+> 12
+> 3
+> 12
+> (3 ,4)
+> 1st 2nd LoS 1-bounce Vis. 2-bounce Occ. 2-bounce
+> Fig. 2. Cluster box representation ( K= 2 scans) for LoS, Vis .1–3∈ I vis ,and Occ .4∈ I occ . Rows denote scans k= 1 ,2(“ −” = miss); border styles indicate cluster classes; ball colors identify landmarks, with bicolor balls denoting 1st- (left) and 2nd-bounce (right) landmarks.
+
+the reflection sequence between landmarks. Under global DA hypothesis j ∈ J, we assign candidate landmarks an index set Ij = Ij
+
+> vis
+
+U Ij
+
+> occ
+
+, where Ij 
+
+> vis
+
+≜ {1, . . . , N j
+
+> vis
+
+}
+
+and Ij 
+
+> occ
+
+≜ {N j 
+
+> vis
+
++ 1 , . . . , N j } (N j = N j 
+
+> vis
+
++ N j
+
+> occ
+
+) are each indexed internally by the global index of their earliest measurement (ordered by scan k and then within-scan index 
+
+m) to remove label symmetry: Ij 
+
+> vis
+
+indexes visible candidate landmarks with non-empty 1-bounce clusters, whereas Ij
+
+> occ
+
+indexes occluded candidate landmarks with empty 1-bounce clusters ( Zj, (1)  
+
+> v
+
+= ∅), observed solely via 2-bounce paths. Given Ij , a global DA hypothesis Aj ∈ J parti-tions each scan Zk (k = 1, . . . , K ) by bounce order 
+
+0, 1, 2 into disjoint subsets Zk = Zj
+
+> 0,k
+
+U(U
+
+> i∈I j
+> vis
+
+Zj, (1)  
+
+> i,k
+
+)
+
+U(U 
+
+> u̸=v∈I j
+
+Zj, (2)  
+
+> uv,k
+
+), forming across time the 0-bounce LoS cluster Zj 
+
+> 0
+
+= ( Zj
+
+> 0,1
+
+, . . . , Zj 
+
+> 0,K
+
+), 1-bounce clusters Zj, (1)  
+
+> i
+
+=(Zj, (1)  
+
+> i, 1
+
+, . . . , Zj, (1)  
+
+> i,K
+
+), and ordered 2-bounce clusters Zj, (2)  
+
+> uv
+
+=(Zj, (2)  
+
+> uv, 1
+
+, . . . , Zj, (2)  
+
+> uv,K
+
+). Non-empty 2-bounce clusters are divided by endpoint visibility into visible 2-bounce clusters (both endpoints in Ij
+
+> vis
+
+) and occluded 2-bounce clusters (one endpoint in Ij 
+
+> vis
+
+and the other in Ij
+
+> occ
+
+; see Fig. 2). A valid global DA Aj ∈ J satisfies three con-straints: (i) at most one measurement per cluster per scan, 
+
+|Z j
+
+> 0,k
+
+|, |Z j, (1)  
+
+> i,k
+
+|, |Z j, (2)  
+
+> uv,k
+
+| ≤ 1; (ii) for tractable marginal likeli-hood factorization, each occluded candidate v ∈ I j 
+
+> occ
+
+associates with one non-empty occluded 2-bounce cluster (multi-anchor paths from the same object are merged in Section V-B); and (iii) every Zj, (2) 
+
+> uv
+
+̸ = ∅ has at least one endpoint in Ij
+
+> vis
+
+.Constraint (iii) stems from geometric identifiability: without 1-bounce observations at either endpoint, 2-bounce measurements suffer Jacobian rank deficiency for wall-wall paths and bounce-order/mirror ambiguity for wall-point paths; conversely, when at least one endpoint has 1-bounce observations, the other endpoint’s position and type are uniquely identifiable across two or more non-collinear scans (proof in Appendix D). For a path of bounce order b ∈ { 0, 1, 2}, combining pD,b (·)
+
+with fb(z|· ) in (4)–(6), define the single-scan factor 
+
+ℓb(Z|· ) ≜
+
+
+
+1 − pD,b (·), Z = ∅,
+
+pD,b (·) fb(z|· ), Z = {z},
+
+0, otherwise. 
+
+(8) Partitioning XD = Yj
+
+> 1
+
+U · · · U YjN j (|Y ji | ≤ 1) with singletons 
+
+Yji = { ˜xi} ( ˜xi = ( xi, ψ i), ηuv ≜ (ψu, ψ v )), the 0-bounce factor is L0(Zj 
+
+> 0
+
+|s1: K ) ≜ QKk=1 ℓ0(Zj
+
+> 0,k
+
+|sk), and the 1- and 2-bounce factors (under Constraints (ii)–(iii)) are 
+
+L1(Zj, (1)  
+
+> i
+
+|s1: K , Yji )=
+
+
+
+c(z), |Z j, (1)      
+
+> i|= 1 ,Yji=∅,
+
+QKk=1 ℓ1(Zj, (1)  
+
+> i,k
+
+| ˜xi, sk), Yji = { ˜xi},
+
+0, otherwise, 
+
+(9) 
+
+L2(Zj, (2)  
+
+> uv
+
+|s1: K , Yju, Yjv )=
+
+QKk=1 ℓ2(Zj, (2) 
+
+> uv,k
+
+| ˜xu, ˜xv ,sk), |Y ju| = |Y jv | = 1 ,η uv ∈ T 2,
+
+1, other (Yju,Yjv ), Zj, (2)   
+
+> uv =∅,
+
+0, otherwise. 
+
+(10) Clutter is modeled via singleton 1-bounce clusters in (9) (|Z j, (1)  
+
+> i
+
+| = 1, Yji = ∅) avoiding double counting (clutter misassigned to a 2-bounce singleton yields low ˆrm and is rejected by ϑdet in Section V-B), while |Z j, (2)  
+
+> uv,k
+
+| ≤ 1 follows from (8). Undetected landmarks XU generate no measurements over scans 1 : K and thus enter the batch likelihood expansion solely through their 1-bounce missed-detection factors 1 − pD,1
+
+and pairwise 2-bounce missed-detection factors 1 − pD,2 with other landmarks. Since the 2-bounce detection probability pD,2
+
+involving weak undetected landmarks in XU is very small (1 − pD,2 ≈ 1), approximating the 2-bounce missed-detection factors involving XU as 1 decouples XU from XD and preserves a marked PPP posterior form for XU, yielding Theorem 1 (Appendix B). 
+
+Theorem 1 (Batch Double-Bounce Multi-Type Joint Posterior) .
+
+Under the above DA constraints and approximation, the joint posterior density (7) is given by 
+
+f (s0: K , X |Z 1: K ) = e− P    
+
+> ψ∈T 1
+> Rλψ(x) d x−KRc(z) d z
+
+f (Z1: K )
+
+× f (s0)
+
+> K
+
+Y
+
+> k=1
+
+f (sk|sk−1) X
+
+> j∈J
+
+L0(Zj 
+
+> 0
+
+|s1: K )
+
+× X    
+
+> XU
+> UYj
+> 1
+> U··· UYjN j=X
+
+Y
+
+> ˜x∈X U
+
+pU( ˜ x, s1: K )λψ (x)
+
+× 
+
+> Nj
+
+Y
+
+> i=1
+
+L1(Zj, (1)  
+
+> i
+
+|s1: K , Yji )λ(Yji )
+
+× 
+
+> Nj
+
+Y
+
+> u̸=v
+
+L2(Zj, (2)  
+
+> uv
+
+|s1: K , Yju, Yjv ), (11) 
+
+where ˜x = ( x, ψ ), pU( ˜ x, s1: K ) ≜ QKk=1 (1 − pD,1( ˜ x, sk)) ,and λ(∅) = 1 , λ({ ˜xi}) = λψi (xi) (zero otherwise). 
+
+In (11), the 2-bounce factor L2 depends jointly on pairwise sets (Yju, Yjv ), so potential landmark components Yji are no longer conditionally independent given global hypothesis j;only when 2-bounce paths are absent ( L2 ≡ 1) does (11) reduce to a product of independent multi-type Bernoulli components (a standard multi-type PMBM posterior). 
+
+2) Joint Posterior With Augmented Data Association: To distinguish clutter from landmarks of different types, introduce a ternary variable ψji ∈ { 0, VA , RP } for each i ∈ I j , where 
+
+ψji = 0 denotes clutter ( Yji = ∅) and ψji ∈ T 1 denotes a landmark ˜xji ≜ (xi, ψ ji ) (Yji = { ˜xji }). With ηjuv ≜ (ψju, ψ jv ),the 1- and 2-bounce factors in (11) rewrite as 5
+
+˜L1(Zj, (1)  
+
+> i
+
+, Yji |s1: K , ψ ji )
+
+≜
+
+
+
+c(z), ψji = 0 , Yji = ∅,  
+
+> |Z j, (1)
+> i|= 1 ,
+
+λψji
+
+(xi)QKk=1 ℓ1(Zj, (1)  
+
+> i,k
+
+| ˜xji ,sk), ψji ∈ T 1, Yji = { ˜xji },
+
+0, otherwise, 
+
+(12) 
+
+˜L2(Zj, (2)  
+
+> uv
+
+|s1: K , Yju, Yjv ; ηjuv )
+
+≜
+
+QKk=1 ℓ2(Zj, (2) 
+
+> uv,k
+
+| ˜xju, ˜xjv ,sk), |Y ju| = |Y jv | = 1 ,η juv ∈ T 2,
+
+1, other states, Zj, (2)   
+
+> uv =∅,
+
+0, otherwise. 
+
+(13) With ψj ≜ [ψj
+
+> 1
+
+, . . . , ψ jN j ]T and augmented DA ˜A ≜
+
+(Aj , ψj ), (12)–(13) in (11) yield the augmented posterior (summing over valid ˜A recovers (11)): 
+
+f (s0: K , X , ˜A|Z 1: K ) = e− P    
+
+> ψ∈T 1
+> Rλψ(x) d x−KRc(z) d z
+
+f (Z1: K )
+
+× f (s0)
+
+> K
+
+Y
+
+> k=1
+
+f (sk|sk−1)
+
+| {z }
+
+> trajectory motion prior
+
+L0(Zj 
+
+> 0
+
+|s1: K )
+
+| {z }
+
+> 0-bounce LoS
+
+× X    
+
+> XU
+> UYj
+> 1
+> U··· UYjN j=X
+
+Y
+
+> ˜x∈X U
+
+pU( ˜ x, s1: K )λψ (x)
+
+| {z }
+
+> undetected landmarks
+
+× 
+
+> Nj
+
+Y
+
+> i=1
+
+˜L1(Zj, (1)  
+
+> i
+
+, Yji |s1: K , ψ ji )
+
+| {z }
+
+> 1-bounce clusters & clutter
+
+× 
+
+> Nj
+
+Y
+
+> u̸=v
+
+˜L2(Zj, (2)  
+
+> uv
+
+|s1: K , Yju, Yjv ; ηjuv )
+
+| {z }
+
+> 2-bounce clusters
+
+. (14) 
+
+B. Overall Alternating Batch Framework 
+
+Targeting (14), we adopt a modified collapsed Gibbs sam-pling scheme [18] alternating between discrete association sampling and continuous GraphSLAM optimization (Fig. 3), where “collapsed” indicates integrating out the unknown map X
+
+when sampling ˜A, and “modified” indicates replacing random trajectory sampling with GraphSLAM maximum a posteriori (MAP) estimation conditioned on ˜A. Following the section order below, the overall method comprises four modules: 1) Two-Stage Double-Bounce DA and Type Sampling (Sec-tions IV-A–IV-C): Conditioned on the current trajectory esti-mate s0: K , sequentially sample the cluster partition A and landmark state vector ψ from the collapsed marginal posterior. 2) Warm-Start Pre-Clustering (Section IV-D): Prior to it-eration 1, perform preliminary geometric clustering on the measurement batch using the dead-reckoning trajectory to construct an initial partition A(0) and shorten burn-in. 3) Conditional Double-Bounce GraphSLAM (Section V-A): 
+
+Fixing ˜A = ( A, ψ) and discarding clutter, solve nonlinear least squares (LS) to estimate the sensor trajectory and detected landmarks and recover the posterior covariance. 4) Marginalization Over Samples (Section V-B): Alternate DA sampling and GraphSLAM optimization, fuse post-burn-in trajectory and multi-type PMB map samples, and update the undetected landmark intensity. IV. D OUBLE -B OUNCE DATA ASSOCIATION SAMPLING AND 
+
+WARM -S TART PRE -C LUSTERING 
+
+Fixing s0: K and taking the set integral of (14) over X
+
+gives the collapsed marginal posterior p( ˜A| s0: K , Z1: K ) ∝R f (s0: K , X , ˜A|Z 1: K ) δX , which factorizes into two sequential sampling steps [18], [19] (omitting superscript j hereafter): 
+
+p(A,ψ|s0: K ,Z1: K) = p(A| s0: K ,Z1: K)p(ψ|A ,s0: K ,Z1: K). (15) 
+
+A. Double-Bounce Data Association Weight Calculation 
+
+Summing p( ˜A| s0: K , Z1: K ) over ψ recovers the A-term of (11). Because XU decouples from Y1, . . . , YN , its set integral depends only on s1: K (Appendix C) and is absorbed into the proportionality constant, yielding the partition marginal posterior p(A| s0: K , Z1: K ) ∝ w(A), where the unnormalized association weight w(A) is defined as 
+
+w(A) ≜ L0(Z0)
+
+Z
+
+· · · 
+
+Z NY
+
+> i=1
+
+ L1(Z(1)  
+
+> i
+
+|s1: K , Yi)λ(Yi)
+
+×
+
+> N
+
+Y
+
+> u̸=v
+
+L2(Z(2)  
+
+> uv
+
+|s1: K , Yu, Yv ) δY1 · · · δYN , (16) with L0(Z0) ≜ L0(Z0|s1: K ). Because L2 couples 
+
+(Yu, Yv ), (16) cannot split directly into N independent set integrals. Define the 1-bounce marginal likelihood and 1-bounce posterior of candidate i ∈ I :
+
+L1(Z(1)  
+
+> i
+
+) ≜
+
+Z
+
+L1(Z(1)  
+
+> i
+
+|s1: K , Yi)λ(Yi) δYi,p(Yi|Z (1)  
+
+> i
+
+, s1: K ) ≜ L1(Z(1)  
+
+> i
+
+|s1: K , Yi)λ(Yi)
+
+L1(Z(1)  
+
+> i
+
+) . (17) Rewriting (17) as L1(Z(1)  
+
+> i
+
+|s1: K , Yi)λ(Yi) = L1(Z(1)  
+
+> i
+
+)
+
+p(Yi|Z (1)  
+
+> i
+
+, s1: K ) and substituting it into (16) incorporates each candidate’s 1-bounce posterior p(Yi|Z (1)  
+
+> i
+
+, s1: K ) directly into the 2-bounce integral. Under 3D joint measurements, the 1-bounce posterior of a visible candidate is sharply concentrated around the true landmark position and decays rapidly; combined with the fact that each occluded candidate participates in only a single non-empty 2-bounce cluster, we approximate (16) as a product of pairwise conditional marginal likelihoods (details in Appendix C): 
+
+w(A) ≈ ˆw(A) ≜ L0(Z0)
+
+> N
+
+Y
+
+> i=1
+
+L1(Z(1)  
+
+> i
+
+)
+
+×
+
+> N
+
+Y
+
+> u̸=v
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+), (18) with pairwise conditional 2-bounce marginal likelihood 
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+) ≜
+
+Z Z 
+
+L2(Z(2)  
+
+> uv
+
+|s1: K , Yu, Yv )
+
+× p(Yu|Z (1)  
+
+> u
+
+, s1: K ) p(Yv |Z (1)  
+
+> v
+
+, s1: K ) δYuδYv . (19) The three factor classes in (18) are evaluated via Laplace approximation (closed-form expressions in Appendix C): 1) 0-bounce LoS factor L0(Z0): Computed as QKk=1 ℓ0(Z0,k |sk).6Modified Collapsed Gibbs Sampling 
+
+Inputs   
+
+> 1. Meas. Z1: K
+> 2. Odometry u0: K−1
+
+Geometry-Consistency Warm-Start 
+
+> 1. Dead-reckoning pose 2. Geometric clustering
+
+MCMC DA Sampling 
+
+> 1. Single-meas. Gibbs 2. Cluster-relabel Gibbs 3. Merge & split MH
+
+Existence & Type Sampling 
+
+> 1. Uncoupled (indep.) 2. Coupled (joint)
+
+Multi-Bounce GraphSLAM    
+
+> 1. 0/1/2-bounce LS 2. Covariance recovery
+> s(0) 0: K
+> A(0)
+> A˜A
+> Updated trajectory ϵ0: K
+
+Marginalization Over Samples 
+
+> 1. Trajectory averaging 2. Map pruning/merging 3. Undetected PPP
+
+Outputs 
+
+> 1. Sensor trajectory 2. Multi-type map
+> Post-burn-in
+> samples
+
+Fig. 3. Overall flowchart of the proposed double-bounce multi-type batch radio SLAM algorithm. Starting from measurement batch Z1: K and odometry 
+
+u0: K−1, warm-start pre-clustering generates initial trajectory s(0) 0: K and partition A(0) . Within the modified collapsed Gibbs loop, it alternates MCMC DA sampling of A, landmark existence and type sampling to obtain ˜A, and double-bounce GraphSLAM optimization with covariance recovery, feeding updated 
+
+ϵ0: K back to the sampler. Finally, post-burn-in samples are marginalized to yield the trajectory and multi-type map. 
+
+2) 1-bounce factor L1(Z(1)  
+
+> i
+
+): By cluster cardinality, 
+
+L1(Z(1)  
+
+> i
+
+)=
+
+
+
+c(z) + P 
+
+> ψ∈T 1
+
+L1(Z(1)  
+
+> i
+
+; ψ), |Z (1)  
+
+> i
+
+| = 1 ,
+
+P 
+
+> ψ∈T 1
+
+L1(Z(1)  
+
+> i
+
+; ψ), |Z (1)  
+
+> i
+
+| > 1,
+
+P
+
+> ψ∈T 1
+
+R pU( ˜ xi, s1: K )λψ (xi) d xi, Z(1)  
+
+> i
+
+= ∅,
+
+(20) where L1(Z(1)  
+
+> i
+
+; ψ) ≜ R λψ (xi) QKk=1 ℓ1(Z(1)  
+
+> i,k
+
+| ˜xi, sk) d xi.3) Conditional 2-bounce factor L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+): Ap-proximating (17) as Gaussian with πi, 0 ≜ I(|Z (1)  
+
+> i
+
+| = 1) c(z)/
+
+L1(Z(1)  
+
+> i
+
+) and πi,ψ ≜ L1(Z(1)  
+
+> i
+
+; ψ)/L1(Z(1)  
+
+> i
+
+) (i ∈ I vis ) gives 
+
+p(Yi|Z (1)  
+
+> i
+
+, s1: K )
+
+≈
+
+
+
+πi, 0, Z(1) 
+
+> i
+
+̸ = ∅, Yi = ∅,
+
+πi,ψ N (xi; ˆ xi,ψ , ˆΣi,ψ ), Z(1) 
+
+> i
+
+̸ = ∅, Yi = { ˜xi},
+
+pU( ˜ xi, s1: K )λψ (xi)/L1(∅), Z(1)  
+
+> i
+
+= ∅, Yi = { ˜xi},
+
+0, otherwise. 
+
+(21) Substituting (21) into (19) yields three cases according to cluster emptiness and endpoint visibility: (a) Empty 2-bounce pair (Z(2)  
+
+> uv
+
+= ∅, u, v ∈ I vis ): With 
+
+ˆ˜xu,ψ u ≜ ( ˆ xu,ψ u , ψ u),
+
+L2(∅|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+) ≈ 1 − X 
+
+> ηuv ∈T 2
+
+πu,ψ u πv,ψ v
+
+×
+
+"
+
+1 −
+
+> K
+
+Y
+
+> k=1
+
+ 1 − pD,2(ˆ˜xu,ψ u , ˆ˜xv,ψ v , sk)#
+
+. (22) (b) Non-empty visible 2-bounce pair (Z(2) 
+
+> uv
+
+̸ = ∅, u, v ∈ I vis ): 
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+)
+
+≈ X 
+
+> ηuv ∈T 2
+
+πu,ψ u πv,ψ v L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+; ηuv ). (23) (c) Non-empty occluded 2-bounce pair (Z(2) 
+
+> uv
+
+̸ = ∅, u ∈Ivis , v ∈ Iocc ; symmetric for (v, u )): Using the third branch of (21) in (19) and factoring out 1/L1(∅) gives 
+
+L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+) ≜ L1(∅) L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, ∅):
+
+L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+) ≈ X 
+
+> ηuv ∈T 2
+
+πu,ψ u L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+;ηuv ), (24) where L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+; ηuv ) is the type-conditioned occluded 2-bounce integral approximated in Appendix C. Substituting (20) and (22)–(24) into (18), the empty 1-bounce factor L1(∅) for each v ∈ Iocc cancels against the denominator L1(∅) in L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, ∅) =
+
+L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+)/L1(∅). Using L2,occ (v; A) as shorthand for the factor (24) uniquely associated with candidate v under partition A, the approximated DA weight simplifies to 
+
+ˆw(A) = L0(Z0)
+
+" Y
+
+> i∈I vis
+
+L1(Z(1)  
+
+> i
+
+)
+
+#| {z }
+
+> visible 1-bounce terms
+
+" Y
+
+> v∈I occ
+
+L2,occ (v; A)
+
+#| {z }
+
+> occluded 2-bounce terms
+
+×
+
+ Y
+
+> u,v ∈I vis , u ̸=v
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+)
+
+| {z }
+
+> visible 2-bounce terms
+
+. (25) 
+
+B. Double-Bounce MCMC Data Association Sampling 
+
+Direct enumeration of (25) over J is computationally infeasi-ble. Combining Gibbs and split-merge sampling [18], [19], [34], we construct a three-step MCMC sampler comprising single-measurement Gibbs, cluster-relabeling Gibbs, and merge-and-split Metropolis-Hastings (MH) updates (Fig. 4; pseudocode in Appendix E): all three steps run during burn-in to accelerate clustering, whereas only Steps 1 and 2 satisfying detailed balance are executed after burn-in. To cancel invariant factors in local weight ratios, group terms involving u ∈ I vis as (Cu ≡ Z (1)  
+
+> u
+
+, occluded set Bu ⊆ I occ ): 
+
+Φu(Cu) ≜ L1(Cu) Y
+
+> w∈B u
+
+L2,occ (w; Cu)
+
+× Y
+
+> v∈I vis \{ u}
+
+L2(Cuv |Cu, C v ) L2(Cvu |Cv , C u). (26) Local weight ratio formulas for each transition are detailed in Appendix C. 
+
+1) Step 1: Single-Measurement Gibbs Sampling: When visiting a scan-k measurement m ∈ Cβ , because single-point moves and same-scan swaps have distinct forward and reverse candidate sets (Appendix C), we execute them sequentially as two conditional Gibbs sub-steps:  
+
+> •
+
+Single-point move: Fixing all other measurements, form the candidate move set Mmove (m; A(ι)) comprising: (i) remaining in Cβ ; (ii) moving into an existing cluster whose scan-k slot is empty; (iii) creating a new 1-bounce singleton {m}; and (iv) creating an occluded 2-bounce singleton (u, v new ) or (vnew , u )
+
+anchored to u ∈ I vis (identical resulting partitions are counted 7(a) Step 1: Single-Measurement Gibbs           
+
+> 1) Move ( k= 1 empty slot):
+> 2
+> 0
+> 12
+> 1
+> move 12
+> 0
+> 2
+> 1
+> 2) Same-scan swap ( k= 2 ):
+> 12
+> 1
+> 12
+> 2
+> swap 12
+> 1
+> 12
+> 2
+> (b) Step 2: Cluster Relabeling
+> Whole-cluster ID update:
+> 12
+> 3
+> relabel 12
+> (1 ,2)
+> (c) Step 3: Cluster Merge & Split MH
+> 1) 1-bounce:
+> 1
+> a
+> 2
+> b
+> merge
+> split
+> 12
+> 1
+> 2) Occluded 2-bounce:
+> 1
+> a
+> 2
+> b
+> merge
+> split
+> 12
+> (1 ,4)
+> (d) Forbidden Association Operations
+> 1) Same-scan conflict:
+> 1
+> a
+> 1
+> b
+
+× 1 1  
+
+> a
+> 2) Active 2-bounce anchor:
+> 2
+> 1
+> 1
+> (1 ,2)
+
+×                  
+
+> 1
+> 1
+> (1 ,2)
+> Fig. 4. Transition operators and forbidden operations of the double-bounce MCMC DA sampler (box styles as in Fig. 2). (a) Step 1 (single-measurement Gibbs): move shifts a measurement into an existing or new cluster with an empty scan-kslot, while swap exchanges two same-scan measurements between clusters. (b) Step 2 (cluster-relabeling Gibbs): updates the category and index of an entire cluster ( relabel , e.g., from 1-bounce cluster 3to visible 2-bounce cluster (1 ,2) ) without altering its measurements. (c) Step 3 (cluster merge & split MH): merges scan-disjoint clusters a, b into a 1-bounce or occluded 2-bounce cluster and reverses via splitting. (d) Forbidden operations: 1) same-scan conflict, preventing two scan-1measurements inside one slot; 2) active 2-bounce anchor constraint, preventing anchor cluster 1from being emptied or relabeled while linked to non-empty 2-bounce cluster (1 ,2) .
+
+once; if Cβ is a singleton 1-bounce cluster with non-empty 2-bounce children, only operation (i) is permitted). Sample proportional to ρ(ι) 
+
+> β→γ
+
+(m) ≜ ˆw(A(ι) 
+
+> β→γ
+
+(m)) / ˆw(A(ι)):
+
+Pmove (A(ι) 
+
+> β→γ
+
+(m)|A (ι), s0: K , Z1: K )= ρ(ι) 
+
+> β→γ
+
+(m)
+
+P 
+
+> γ′∈M move
+
+ρ(ι) 
+
+> β→γ′
+
+(m) . (27)  
+
+> •
+
+Same-scan swap: For each scan-k measurement m′ ∈ Cγ
+
+in another cluster, accept the swap with probability 
+
+Pswap (Aβ↔γ (m)|A , s0: K , Z1: K ) = ρβ↔γ (m)1 + ρβ↔γ (m) , (28) where ρβ↔γ (m) ≜ ˆw(Aβ↔γ (m)) / ˆw(A).
+
+Example 1. Let K = 2 with C1 = {z11 , z12 }, C2 = {z21 , z22 },and C12 = ∅. For z12 ∈ C1, move evaluates staying in C1,moving into empty scan-2 slots C12 or C21 , forming a 1-bounce singleton {z12 }, or forming (1 , v new ) = {z12 }; swap evaluates exchanging z12 ∈ C1 with z22 ∈ C2 to obtain C′ 
+
+> 1
+
+= {z11 , z22 }
+
+and C′ 
+
+> 2
+
+= {z21 , z12 }.2) Step 2: Cluster-Relabeling Gibbs Sampling: When a multi-scan cluster is assigned an incorrect bounce order or reflection direction, single-measurement moves must pass through low-likelihood intermediate states to reassign the cluster. Step 2 keeps the measurements inside each non-empty cluster C(l) unchanged (skipping 1-bounce clusters associated with non-empty 2-bounce children) and updates its label over candidate set Kl with relative weight ˜w(γ) ≜ ˆw(Aγ )/ ˆw(A−l):
+
+Prelabel (Aγ |A −l, s0: K , Z1: K ) = ˜w(γ)
+
+P 
+
+> γ′∈K l
+
+˜w(γ′) , (29) where Kl comprises: (i) LoS cluster C0 (if currently empty); (ii) standalone 1-bounce cluster unew ; (iii) currently empty visible 2-bounce clusters (u, v ) (u̸ = v ∈ I vis ); and (iv) occluded 2-bounce clusters (u, v new ) or (vnew , u ) anchored to u ∈ I vis .
+
+Example 2. Given 1-bounce clusters C1, C 2 (C12 = C21 = ∅)and a two-scan cluster C(l) = {z31 , z32 } labeled as C3, Step 2 compares the weights of C3, C12 , C21 , (1 , v new ), (vnew , 1) ,
+
+(2 , v new ), and (vnew , 2) without splitting {z31 , z32 }.3) Step 3: Cluster Merge & Split MH Sampling: During burn-in, two merge-and-split proposals accelerate clustering convergence: (i) merging two scan-disjoint clusters into Cβ ∪Cγ ,paired with a k-means++ split operator; and (ii) merging two scan-disjoint 1-bounce clusters Cb, C g with nearby inverted positions under anchor u ∈ I vis into an occluded 2-bounce cluster (u, v new ) = Cb ∪ Cg (or (vnew , u )), paired with reverse splitting. Following [18], we refer to this step as merge-and-split MH sampling, where proposals are accepted with simplified probability min[1 , ˆw(A′)/ ˆw(A)] and turned off after burn-in. 
+
+Example 3. When an occluded scatterer observed via wall 1
+
+(C1) across two scans initially forms two 1-bounce singletons 
+
+C3 = {z31 } and C4 = {z32 } whose single-scan likelihoods each lie below c(z), Step 3 can directly merge them into 
+
+(1 , v new ) = {z31 , z32 }.
+
+The post-burn-in transition kernel K formed by Steps 1 and 2 satisfies Theorem 2 [19] (proved in Appendix D). 
+
+Theorem 2 (Ergodic Convergence of the Double-Bounce DA Sampler) . Assume finite total measurements, clutter intensity 
+
+c(z) > 0, prior intensity λψ (x) > 0 over the active region, and valid path detection probabilities in (0 , 1) . On the finite valid partition space J, K is stationary, irreducible, and aperiodic, converging asymptotically from any initial partition 
+
+A(0) ∈ J to the approximated marginal posterior distribution 
+
+ˆp(A| s0: K , Z1: K ) ∝ ˆw(A).C. Conditional Sampling of Landmark Existence and Type 
+
+Given partition sample A, taking the set integral of (14) over X yields the second conditional distribution in (15): 
+
+p(ψ|A , s0: K , Z1: K ) ∝
+
+Z
+
+· · · 
+
+Z NY
+
+> i=1
+
+˜L1(Z(1)  
+
+> i
+
+, Yi|s1: K , ψ i)
+
+×
+
+> N
+
+Y
+
+> u̸=v
+
+˜L2(Z(2)  
+
+> uv
+
+|s1: K , Yu, Yv ; ηuv ) δY1: N , (30) where δY1: N ≜ δY1 · · · δYN . Owing to finite wall lengths and interior blockage unmodeled by infinite-line VAs, many landmark pairs generate no 2-bounce paths even within the nominal half-plane FoV; moreover, retaining ˜L2(∅|· ) on all 8
+
+empty pairs would couple all Nvis visible candidates into a complete graph ( 3Nvis states) and over-penalize VA existence (ψi̸ = 0 ). We thus set ˜L2(∅|· ) ≈ 1 during type sampling and retain only active links Evis ≜ {(u, v ) : u̸ = v ∈ I vis , Z(2) 
+
+> uv
+
+̸ =
+
+∅} :
+
+p(ψ|A , s0: K , Z1: K ) ∝ Y
+
+> i∈I vis
+
+L1(Z(1)  
+
+> i
+
+; ψi) Y
+
+> v∈I occ
+
+L2,occ (v; ψ)
+
+× Y
+
+> (u,v )∈E vis
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+; ηuv ), (31) where L1(Z(1)  
+
+> i
+
+; 0) = I(|Z (1)  
+
+> i
+
+| = 1) c(z), terms with ηuv /∈ T 2
+
+take value 0, and all evaluations reuse the results computed in Section IV-A. In (31), candidates not participating in any non-empty 2-bounce cluster are conditionally independent and sampled directly from their 1-bounce posterior probabilities (πi, 0, π i, VA ,πi, RP ), whereas candidates linked through non-empty 2-bounce clusters naturally partition into mutually uncoupled subsets G1,. . . , GM . For each coupled subset Gm, ψGm is sampled over its compatible state combinations Ψ( Gm) proportional to the joint subset weight WGm (ψGm ):
+
+P (ψGm |A , s0: K , Z1: K ) = WGm (ψGm )
+
+P  
+
+> ψ′Gm∈Ψ( Gm)
+
+WGm (ψ′Gm ) . (32) Moreover, because each occluded candidate v ∈ I occ associates with only a single visible candidate u ∈ I vis , ψv can be summed out beforehand when evaluating (32) to reduce subset dimension and then sampled conditionally given ψu (fast elimination details in Appendix D). 
+
+D. Warm-Start Pre-Clustering 
+
+Prior to iteration 1, we perform preliminary geometric clustering on Z1: K using the dead-reckoning trajectory s(0) 0: K
+
+propagated from odometry to construct A(0) (pseudocode in Appendix E). Specifically, LoS measurements are first gated per scan, and each remaining measurement [d, θ, ϕ ]T is tested against 1-bounce reflection geometry: under initial pose 
+
+s(0)  
+
+> k
+
+= [( p(0)  
+
+> k
+
+)T, α (0)  
+
+> k
+
+]T, with baseline bk = p(0)  
+
+> k
+
+− pBS and RX direction unit vector eRX = [cos( α(0)  
+
+> k
+
++θ), sin( α(0)  
+
+> k
+
++θ)] T,1-bounce geometry yields the candidate reflection point pref 
+
+and AoD residual ( ∠v ≜ atan2([ v]2, [v]1)): 
+
+r2 = d2 − ∥ bk∥2
+
+2( d + bT 
+
+> k
+
+eRX ) , pref = p(0)  
+
+> k
+
++ r2eRX ,eϕ, SB ≜ wrap  ϕ − (∠(pref − pBS ) − αBS ) . (33) Measurements satisfying eϕ, SB < τ ϕ, SB are spatially clustered into initial 1-bounce visible clusters; measurements inconsistent with 1-bounce geometry are subsequently matched against the resulting visible clusters to form initial 2-bounce clusters (Appendix C), while any remaining unmatched measurements are initialized as 1-bounce singletons. V. C ONDITIONAL DOUBLE -B OUNCE GRAPH SLAM AND 
+
+SAMPLE MARGINALIZATION 
+
+A. Conditional Double-Bounce GraphSLAM 
+
+Fixing an augmented DA sample ˜A = ( A, ψ) in (14), the conditional posterior f (s0: K , X |Z 1: K , ˜A) factorizes into the conditional marked PPP density of undetected landmarks XU,
+
+f (XU|s0: K , Z1: K ) = exp 
+
+
+
+− X
+
+> ψ∈T 1
+
+Z
+
+pU( ˜ x, s1: K )λψ (x) d x
+
+
+
+× Y
+
+> ˜x∈X U
+
+pU( ˜ x, s1: K )λψ (x), (34) and the conditional posterior of the trajectory and confirmed landmarks. Removing clutter ( ψi = 0 ) and reindexing the 
+
+κ ≜ PNi=1 I(ψi̸ = 0) confirmed landmarks as {1, . . . , κ } (with confirmed visible subset I+vis ) yields [18] 
+
+f (s0: K , x1, . . . , xκ|Z 1: K , ˜A) ∝ f (s0)L0(Z0|s1: K )
+
+×
+
+> K
+
+Y
+
+> k=1
+
+f (sk|sk−1)
+
+> κ
+
+Y
+
+> i=1
+
+λψi (xi)
+
+> K
+
+Y
+
+> k=1
+
+ℓ1(Z(1)  
+
+> i,k
+
+| ˜xi, sk)
+
+×
+
+> κ
+
+Y
+
+> u̸=vK
+
+Y
+
+> k=1
+
+ℓ2(Z(2) 
+
+> uv,k
+
+| ˜xu, ˜xv , sk). (35) Following [17], [18], we perform MAP estimation on (35) (updating (34) in Section V-B), approximate active in-FoV detection probabilities as locally constant, and replace λψi (xi)
+
+with a Gaussian prior fprior (xi) = N (xi; μi, prior , Ci, prior )
+
+centered at the earliest-detection inversion with large co-variance Ci, prior . Stacking all continuous states into q ≜
+
+[sT 
+
+> 0
+
+, . . . , sT 
+
+> K
+
+, xT 
+
+> 1
+
+, . . . , xT 
+
+> κ
+
+]T ∈ R3( K+1)+2 κ and denoting the set of non-empty 2-bounce pairs by E2, maximizing (35) reduces to nonlinear LS ˆq = arg min q E(q), where 
+
+E(q) = ( s0 − ϵ0,prior )TP −10,prior (s0 − ϵ0,prior )+
+
+> K
+
+X
+
+> k=1
+
+rT
+
+> mot ,k
+
+Q−1
+
+> k−1
+
+rmot ,k + X  
+
+> k:z0,k ∈Z 0,k
+
+rT
+
+> 0,k
+
+R−1LoS r0,k 
+
++
+
+> κ
+
+X
+
+> i=1
+
+(xi − μi, prior )TC−1
+
+> i, prior
+
+(xi − μi, prior )+ X
+
+> i∈I +vis
+
+X  
+
+> k:zk∈Z (1)
+> i,k
+
+rT
+
+> 1,i,k
+
+R−1 
+
+> ψi
+
+r1,i,k 
+
++ X
+
+> (u,v )∈E 2
+
+X  
+
+> k:zk∈Z (2)
+> uv,k
+
+rT
+
+> 2,uv,k
+
+R−1 
+
+> ψu,ψ v
+
+r2,uv,k , (36) with residuals rmot ,k ≜ sk − v(sk−1, uk−1), r0,k ≜ z0,k −
+
+hLoS (sk), r1,i,k ≜ zk − hψi (xi, sk), and r2,uv,k ≜ zk −
+
+hψu,ψ v (xu, xv , sk) (wrapping angular residuals into (−π, π ]). Linearizing (36) with the Jacobians in Appendix A and solving via Levenberg-Marquardt (LM) yields the state estimate 
+
+ˆq and the joint information matrix Ω. Partitioning Ω into trajectory and landmark blocks gives the trajectory block 
+
+Ωss ∈ R3( K+1) ×3( K+1) , the landmark block Ωxx ∈ R2κ×2κ,and the trajectory-landmark cross-information block Ωsx ∈
+
+R3( K+1) ×2κ. Because 2-bounce factors couple only landmark pairs (u, v ) ∈ E 2, ordering confirmed landmarks by their 2-bounce coupled subsets G+1 , . . . , G+ 
+
+> M+
+
+renders the landmark block block-diagonal, i.e., Ωxx = blkdiag( Ω(1) xx , . . . , Ω(M+)xx )
+
+(Appendix D), reducing the inversion cost of Ωxx from 
+
+O(κ3) to O(PM+ 
+
+> m=1
+
+|G +
+
+> m
+
+|3). Using the Schur complement 
+
+˜Ωss ≜ Ωss − Ωsx Ω−1xx ΩT
+
+> sx
+
+, we recover the trajectory mean 
+
+ϵ0: K = [ ˆ q]1:3( K+1) and covariance P0: K = ˜Ω−1ss , and from 
+
+μmap = [ ˆ q]3( K+1)+1:end and Cmap = Ω−1xx + Ω−1xx ΩT
+
+> sx
+
+P0: K
+
+Ωsx Ω−1xx we extract each landmark’s marginal mean μi =9
+
+[μmap ]2i−1:2 i and covariance Ci = [Cmap ]2i−1:2 i, 2i−1:2 i
+
+(i = 1 , . . . , κ ). The updated trajectory mean ϵ0: K is fed back to Section IV for the next iteration. 
+
+B. Sample Marginalization and Multi-Type PMB Fusion 
+
+After burn-in, the conditional posterior estimates from the final Γ iterations { ˜At}Γ 
+
+> t=1
+
+are averaged to marginalize out the augmented DA [18]: 
+
+f (s0: K |Z 1: K ) ≈ 1Γ
+
+> Γ
+
+X
+
+> t=1
+
+f (s0: K |Z 1: K , ˜At),f (XD|Z 1: K ) ≈ 1Γ
+
+> Γ
+
+X
+
+> t=1
+
+f (XD|Z 1: K , ˜At). (37) From (37), with per-sample pose mean ϵtk = [( ptk)T, α tk]T, the fused trajectory mean and covariance are given by 
+
+pk = 1Γ
+
+> Γ
+
+X
+
+> t=1
+
+ptk, αk = atan2 
+
+> Γ
+
+X
+
+> t=1
+
+sin αtk,
+
+> Γ
+
+X
+
+> t=1
+
+cos αtk
+
+!
+
+,
+
+P0: K = 1Γ
+
+> Γ
+
+X
+
+> t=1
+
+
+
+P t 
+
+> 0: K
+
++ ∆ ϵt 
+
+> 0: K
+
+(∆ ϵt 
+
+> 0: K
+
+)T
+
+, (38) where ∆ϵtk = [( ptk − pk)T, wrap( αtk − αk)] T.For the detected map, since VA/RP coordinates and 2-bounce reflection-order roles differ geometrically, they cannot be averaged across types. We thus assign each confirmed landmark i ∈ { 1, . . . , κ t} in sample t a key combining bounce order, reflection role, type, and earliest index mfir :
+
+σti =
+
+
+
+(1 ,ψ ti ,m ti, fir ), i ∈ I t, +vis ,
+
+(2 ,1,ψ ti ,ψ tu,m ti, fir ,m tu, fir ), i ∈ I t 
+
+> occ , 1st in (i,u ),
+
+(2 ,2,ψ tu,ψ ti ,m tu, fir ,m ti, fir ), i ∈ I t 
+
+> occ , 2nd in (u,i ).
+
+(39) Let Σall = {¯σ1, . . . , ¯σ|I|} collect all unique keys across the 
+
+Γ samples. To form the MB approximation in Section II-B [18], each ¯σi defines a Bernoulli component with indicator 
+
+˜σt(i) ∈ { 0, 1}, existence ri = 1Γ
+
+PΓ 
+
+> t=1
+
+˜σt(i), mean μi =
+
+> 1Γri
+
+P 
+
+> t: ˜ σt(i)=1
+
+μti, and covariance Ci = 1Γri
+
+P
+
+> t: ˜ σt(i)=1
+
+ Cti +(μti − μi)( μti − μi)T. After pruning ri < ϑ prune , follow-ing [10], [18] to merge nearby same-type components across samples or distinct anchors, we iteratively pick the highest-existence unmerged component i⋆ and merge same-type compo-nents within gate γmerge as Imerge via ¯wi = ri/ P 
+
+> i′∈I merge
+
+ri′ ,yielding ˆψm = ψi⋆ , ˆrm = 1Γ
+
+PΓ 
+
+> t=1
+
+max i∈I merge ˜σt(i),
+
+ˆμm = P 
+
+> i∈I merge
+
+¯wiμi, and ˆCm = P 
+
+> i∈I merge
+
+¯wi
+
+ Ci +(μi − ˆμm)( μi − ˆμm)T. Averaging (34) gives the undetected intensity ˇλψ (x) ≈   1Γ
+
+PΓ 
+
+> t=1
+
+pU( ˜ x, ϵt 
+
+> 1: K
+
+)λψ (x), forming the 
+
+ˆM -component multi-type PMB posterior: 
+
+ˆf (X |Z 1: K ) = X     
+
+> XU
+> UX1
+> U··· UXˆM=X
+
+ˆfP(XU)
+
+> ˆM
+
+Y
+
+> m=1
+
+ˆfB,m (Xm),
+
+ˆfB,m (Xm) = 
+
+
+
+1 − ˆrm, Xm = ∅,
+
+ˆrmN (x; ˆ μm, ˆCm), Xm = {(x, ˆψm)},
+
+0, otherwise, 
+
+(40) where ˆfP(XU) is the marked PPP density with intensity 
+
+ˇλψ (x), and a point map estimate can be extracted using an existence threshold ˆrm ≥ ϑdet . The complete batch radio SLAM pseudocode is summarized in Appendix E. VI. S IMULATION AND EXPERIMENTAL RESULTS 
+
+This section evaluates the proposed algorithm in an indoor ray-tracing (RT) scenario (Sections VI-A–VI-C) and on real 60 GHz indoor measurements (Section VI-D). 
+
+A. Evaluation Setup, Baselines, and Metrics 
+
+We first consider an indoor bistatic RT scenario containing a static BS at pBS = [3 .5, −7.0] T m (αBS = 0 rad ) and 12 identifiable landmarks: nine planar walls (VAs 1–9) and three cylindrical point scatterers (RPs 1–3), as shown in Fig. 5. Five landmarks are directly observable via 1-bounce paths, whereas seven (VAs 1–3, 7–9 and RP 3) have no 1-bounce visibility along the trajectory and are observable only through 2-bounce reflections. The RT simulator operates at 60 GHz with transmit power 20 dBm , unit-gain antennas ( 0 dBi ), and a maximum reflection order of 3, retaining multipath components above a minimum received-power threshold of −120 dBm and within a 99 .5% cumulative multipath energy threshold. As the mobile RX moves over K = 45 steps around an interior partition, visibility transitions across three stages: Stage R1 (k = 1 –8,LoS available), Stage R2 (k = 9 –31 , obstructed LoS with 1-bounce and higher-order paths), and Stage R3 (k = 32 –45 ,deep NLoS where LoS and 1-bounce paths are blocked and only 2-bounce and higher-order paths remain). Over the 45 scans, the RT simulator produces 228 paths up to second order (8 LoS, 88 1-bounce, and 132 2-bounce) and 22 third-order (3-bounce) reflections; independent Poisson clutter is added with a mean rate of 0.8 measurements per scan. x (m)                                    
+
+> -10 -5 0510 15 20 25
+> y (m)
+> -20 -15 -10 -5 05
+> BS R1|R2 R2|R3
+> R1 R2 R3
+> Start (k=1) End (k=45) Proposed: RMSE = 0.047 m (Occ 7/7, Fls = 0) Odometry Prior: RMSE = 0.835 m (end 1.34 m) Ground-Truth Odometry Prior Proposed BS Floorplan Wall (1st-Bounce) Wall (Occ.) 95% Conf. Ellipse VA (1st-Bounce) VA (Occ.) RP (1st-Bounce) RP (Occ.)
+> Fig. 5. Indoor RT simulation scenario and representative localization and mapping results of the proposed method under regime G1, showing the dead-reckoning odometry prior, three visibility stages (R1–R3), 95% landmark confidence ellipses, and seven occluded landmarks observable via 2-bounce paths. 10
+> (a) Snapshot DB-SLAM ( k= 1 –16 )x (m)
+> 0510 15
+> y (m)
+> -15 -10 -5 0
+> Diverged / Unobservable (k 6617 omitted)
+> R1+R2a: 0.18m | Full: 12.5m
+> Snapshot DB-SLAM RP (b) 1-b Batch SLAM x (m)
+> 0510 15
+> y (m)
+> -15 -10 -5 0
+> RMSE=0.233m (R3: 0.402m)
+> 1-b Batch SLAM RP
+> R3 End Zoom (2.0 ##)0.66 m 0.5 m (c) 2-b BP-SLAM x (m)
+> -10 010 20
+> y (m)
+> -20 -15 -10 -5 05
+
+? 
+
+> VA 5
+
+?     
+
+> VA 8
+> RMSE=0.124m | Occ 6/7 Miss: VA 5, VA 8
+> 2-b BP-SLAM
+> ?Missed
+> Fig. 6. Representative localization and mapping results of the three baselines in the indoor RT scenario under regime G1: (a) Snapshot DB-SLAM (local view over k= 1 –16 prior to rank deficiency); (b) 1-b Batch SLAM; and (c) 2-b BP-SLAM. Shared map and ground-truth symbols follow Fig. 5.
+
+Four noise regimes are evaluated over 50 Monte Carlo (MC) runs each: G1 (R, Q), G2 (4R, Q), G3 (R, 4Q), and G4 
+
+(4R, 4Q), with nominal R = diag(0 .05 2 m2, (0 .8◦)2, (0 .8◦)2),
+
+Q = diag(0 .05 2 m2, 0.05 2 m2, (0 .9◦)2), and scan-1 prior 
+
+P1,prior = diag(0 .025 2 m2, 0.025 2 m2, (0 .5◦)2). In-FoV (48 /68 m for 1-/2-bounce, valid half-plane) detection probabil-ities are (pD,0, p D,1, p D,2) = (0 .62 , 0.42 , 0.04) (10 −3 outside); over the 2912 m 2 region, (λVA , λ RP ) = (6 , 3) /2912 m −2 and 
+
+c(z) = 1 .4/(55 · 4π2). We set Nburn = Γ = 10 , Tsweep = 1 ,
+
+ϑprune = 0 .1, ϑdet = 0 .5, and γmerge as squared Mahalanobis distance < 9.0 (or 0.5 m ). We compare the proposed method against three baselines: (i) Snapshot DB-SLAM [24], which estimates single-scan RX pose and interaction points from up to 2-bounce paths without motion priors; (ii) 1-b Batch SLAM [18], which performs batch MCMC DA sampling and GraphSLAM under a single-bounce RP model; and (iii) 2-b BP-SLAM , a sequential particle-based belief propagation (BP) filter with 10 ,000 particles built on the double-bounce BP framework of [25] and extended with multi-type (VA and RP) modeling and 2-bounce occluded-landmark birth following [29]. Localization accuracy is evaluated via RX position and heading RMSEs, and mapping accuracy via the generalized optimal subpattern assignment (GOSPA) distance [35] ( c = 2 m ,
+
+p = 2 , α = 2 ). We also report each method’s associated mea-surement count (and ratio), measuring how many measurements are associated with LoS or landmark hypotheses rather than rejected as clutter: batch methods weight each measurement by its post-burn-in assignment frequency to LoS or confirmed landmarks ( ˆrm ≥ ϑdet ), 2-b BP-SLAM by its online marginal association probability, and Snapshot DB-SLAM by LoS/1-bounce/2-bounce inlier classification. Associated measurements are stratified into five physical RT path categories. Hence, counts in unmodeled categories (e.g., 3-bounce/clutter, or 2-bounce returns under 1-b Batch SLAM) indicate false absorption (mis-association to modeled landmarks) rather than true physical modeling. Finally, inverting the parametric joint-SLAM Fisher information matrix (FIM) around the fixed RT ground-truth trajectory and map under clutter-free known data association with zero landmark priors [18], [36], [37] yields the 
+
+1-b Batch , 2-b Filtering (causal prefix), and 2-b Batch CRLBs 
+
+(Appendix D). 
+
+B. Ray-Tracing Results: Localization, Mapping, and Bounds 
+
+Figs. 5 and 6 show a representative MC run under regime G1. As shown in Fig. 5, the proposed method reduces the trajectory position RMSE from the odometry prior of 0.835 m (final drift 1.34 m ) to 0.047 m , reconstructing all 12 landmarks (including 7/7 occluded landmarks) with zero false alarms. Compared with Snapshot DB-SLAM in Fig. 6(a), which achieves a position RMSE of 0.18 m during R1 and early R2 (k ≤ 16 ) where sufficient LoS and 1-bounce rays are present but encounters single-scan observability rank deficiency in deep occlusion ( k ≥ 17 ) due to fewer 1-bounce paths, more higher-order reflections, and the absence of motion priors, the proposed method maintains continuous localization across all stages. Compared with 1-b Batch SLAM in Fig. 6(b), which considers only 1-bounce paths and treats planar walls as point scatterers (RPs), thereby increasing RP false alarms and drifting in R3 once 1-bounce paths disappear (with a terminal position error of 0.66 m ), the proposed method jointly models VAs and RPs and constrains R3 via 2-bounce observations. Compared with 2-b BP-SLAM in Fig. 6(c), which maintains R3 tracking via occluded-landmark birth (RMSE 0.124 m )but misses VA 5 (whose existence weight decays under R3 occlusion) and VA 8 (observed only at k = 9 , 10 without accumulating sufficient existence probability), the proposed batch formulation jointly exploits observations across all scans to avoid both missed detections, thereby improving localization and mapping accuracy. Fig. 7 reports the 50-MC statistical localization results under regime G1. For RX localization in Figs. 7(a)–(c), the proposed method stays close to the 2-b Batch CRLB across all stages, with stage-wise position RMSEs of 0.035 , 0.049 , and 0.070 m 
+
+in R1, R2, and R3 (overall full-trajectory position RMSE 
+
+0.055 m vs. the bound of 0.050 m , and heading RMSE 0.43 ◦
+
+vs. 0.40 ◦). Comparing the error curves with the theoretical bounds yields two observations. Compared with 1-b Batch SLAM, when 1-bounce paths vanish in R3, both 1-b Batch SLAM and the 1-b Batch CRLB increase above 0.22 m ,whereas exploiting 2-bounce constraints lowers the R3 position RMSE by 71% to 0.070 m . Compared with 2-b BP-SLAM, because batch inference conditions on the full measurement sequence Z1: K across all K scans rather than only causal measurements Z1: k up to scan k, the 2-b Batch CRLB lies 11 R3 ( 662B) R2 ( 661B) R1 (LoS) 
+
+Time Step k                 
+
+> 510 15 20 25 30 35 40 45
+> Position RMSE (m)
+> 00.05 0.1 0.15 0.2 Log Full (m)
+> 120 45 0.05 0.2 1520 Snapshot DB-SLAM 1-b Batch SLAM 2-b BP-SLAM Proposed 1-b Batch CRLB 2-b Filtering CRLB 2-b Batch CRLB
+
+(a) R1(LoS) R2( 61B) R3( 62B)  
+
+> Stage Pos. RMSE (m)
+> 00.1 0.2
+> 0.061
+> 8.23 18.8
+> 0.050 0.068
+> 0.241
+> 0.043 0.079 0.138 0.035 0.049 0.070
+> Snapshot DB-SLAM 1-b Batch SLAM 2-b BP-SLAM Proposed
+
+(b) R1(LoS) R2( 61B) R3( 62B)   
+
+> Stage Heading RMSE (°)
+> 00.5 1
+> 0.91  64.5 143
+> 0.90 0.66
+> 2.45
+> 0.64 0.51 0.74 0.44 0.37 0.51
+
+(c) Position Error (m) 
+
+0 0.05 0.1 0.15 0.2 0.25 0.3 0.35 0.4 
+
+> Empirical CDF
+
+00.5 1  
+
+> Snapshot (off-scale): Full P50=4.95m, R3=20.0m
+> R1: LoS (N=400) R2: 61B (N=1150) R3: 62B (N=700)
+
+(d) 
+
+Fig. 7. Localization statistics under regime G1: (a) per-scan position RMSE vs. CRLBs (inset: full log scale); (b) stage-wise position RMSE; (c) stage-wise heading RMSE; and (d) stage-wise position error CDFs. 
+
+below the 2-b Filtering CRLB ( 0.050 m vs. 0.059 m overall); moreover, due to particle degeneracy and accumulated filtering errors, 2-b BP-SLAM exhibits an additional gap relative to the filtering bound in R3 ( 0.138 m vs. 0.076 m ). The stage-wise empirical CDFs in Fig. 7(d) further show that the proposed method achieves lower position errors than the baselines across all quantiles. For mapping, because Snapshot DB-SLAM and 1-b Batch SLAM model landmarks as single-type RPs, we compare the 50-MC heterogeneous (VA and RP) map GOSPA decomposition (localization/missed/false) of 2-b BP-SLAM and the proposed method. Both attain low RP GOSPA: 
+
+0.25 m (0.19 /0.00 /0.06 m ) for 2-b BP-SLAM versus 0.13 m 
+
+(0.11 /0.00 /0.03 m ) for the proposed method. For VAs, 2-b BP-SLAM incurs a GOSPA of 2.29 m (0.08 /1.96 /0.25 m , 5.74 /7
+
+occluded landmarks detected), mainly from missed detections, whereas the proposed method reduces VA GOSPA to 0.27 m 
+
+(0.24 /0.03 /0.00 m , 6.98 /7 detected), cutting total map GOSPA by 84% (2.54 to 0.40 m ). 
+
+C. Robustness Across Noise Regimes and Path Association 
+
+Figs. 8(a)–(b) and Table I evaluate robustness across noise regimes G1–G4. Across all four regimes, the proposed method achieves the lowest localization and mapping errors and closely Snapshot DB-SLAM 1-b Batch SLAM 2-b BP-SLAM Proposed          
+
+> '1 SE CRLB (in-bar) CRLB > cap G1 G2 G3 G4
+> RX Pos. RMSE (m)
+> 00.05 0.1 0.15 0.2 12.04 11.65 12.0 11.7 0.25 0.70 0.27 0.72
+
+(a) G1 G2 G3 G4      
+
+> RX Heading RMSE (°)
+> 00.6 1.2 1.8 92.2° 89.6° 92° 90° 2.8° 6.4° 2.9° 6.2°
+
+(b) 
+
+Fig. 8. Localization performance across noise regimes G1–G4: (a) full-trajectory position RMSE and (b) full-trajectory heading RMSE. Bar heights denote overall RMSEs (capped flush at the upper axis limit when overflowing), black vertical bars indicate ±1 SE , horizontal gold ticks denote in-bar theoretical CRLBs, and gold triangles (with numeric bound values) indicate CRLBs exceeding the axis ceiling. 
+
+follows the 2-b Batch CRLB. Under the highest-noise regime G4 ( 4R, 4Q), the proposed method attains an overall position RMSE of 0.153 m (2-b Batch CRLB 0.100 m ), compared with 
+
+0.193 m for 2-b BP-SLAM, 0.721 m for 1-b Batch SLAM, and 
+
+11 .65 m for Snapshot DB-SLAM; its overall heading RMSE is 0.93 ◦ (2-b Batch CRLB 0.80 ◦) versus 1.24 ◦ for 2-b BP-SLAM and 6.23 ◦ for 1-b Batch SLAM, and its mean total map GOSPA is 1.13 m versus 3.52 m for 2-b BP-SLAM. Fig. 9 shows the mean associated measurement counts per batch across G1–G4. Out of the 228 valid ( ≤ 2-bounce) RT paths, 1-b Batch SLAM associates only 88 –95 measure-ments (rejecting most 2-bounce returns as clutter while mis-associating a few as spurious 1-bounce RPs under higher noise), Snapshot DB-SLAM associates 123 –136 measurements while falsely absorbing 9–10 3-bounce/clutter returns, 2-b BP-SLAM associates 214 –216 paths, and the proposed method associates 227 –228 valid paths while rejecting almost all 3-bounce reflections and clutter. In MATLAB, the average runtimes per 45-scan batch over G1–G4 are 0.31 s for Snapshot DB-SLAM, 14 .9 s for 1-b Batch SLAM, 41 .4 s for 2-b BP-
+
+TABLE I HETEROGENEOUS MAP GOSPA (M EAN ± 1 SE, M) A CROSS G1–G4 
+
+Method G1 (m) G2 (m) G3 (m) G4 (m) 2-b BP-SLAM 2.54 ± 0.06 3.32 ± 0.10 2.76 ± 0.11 3.52 ± 0.10 
+
+Proposed 0.40 ± 0.05 0.97 ± 0.09 0.43 ± 0.06 1.13 ± 0.11 G1 G2 G3 G4     
+
+> Associated Meas.
+> 0100 200 300
+> 228 GT 123.4 Sn 88.7 1b 214.4 BP 227.8 Pr 135.7 Sn 95.1 1b 215.8 BP 227.0 Pr 123.4 Sn 87.7 1b 214.1 BP 227.1 Pr 135.7 Sn 93.7 1b 215.8 BP 226.7 Pr
+> LoS 1st-SB 2nd-DB Vis. 2nd-DB Occ. 3B / Clutter
+
+Fig. 9. Mean associated measurements per batch across G1–G4 (Sn , 1b , BP , Pr : Snapshot, 1-b Batch, 2-b BP, Proposed) by RT path category (228 ≤ 2-bounce; 286 expected total with 22 3-bounce and 36 clutter). 12 x (m) 
+
+-6 -4 -2 0 2 4 6 8 10 
+
+> y (m)
+
+-8 -6 -4 -2 02        
+
+> Start (k=1) End (k=45) BS Wall 1 Wall 2 Wall 3 (Occ.) RP 1 RP 2 RP 3 RP 4 RP 5 (Occ.) RP 6 RP 7 RP 8 Ground-Truth Odometry Prior Proposed BS Floorplan Wall (1st-Bounce) Wall (Occ.) RP (1st-Bounce) RP (Occ.)
+
+Fig. 10. Localization and mapping results of the proposed method on the Tampere 60 GHz dataset, showing the ground-truth trajectory, odometry prior, estimated trajectory, visible features (Walls 1–2 from estimated VAs, and RPs 1–4, 6–8), and occluded features recovered via 2-bounce paths (Wall 3 and RP 5). 
+
+SLAM, and 116 .4 s for the proposed method; higher runtime than snapshot and sequential filtering methods is an inherent trade-off of joint full-batch double-bounce inference. 
+
+D. Real-World 60 GHz Experimental Validation 
+
+We further validate the proposed method on real 60 GHz indoor mmWave MIMO measurements from the Tampere University Kampusareena hallway dataset [8], [24]. Select-ing the 99 .99% multipath energy subset yields 362 clock-synchronized measurements z = [d, θ, ϕ ]T over K =45 scans along a closed-loop trajectory (Fig. 10). Over 
+
+50 MC runs, odometry inputs are synthesized with per-step covariance Q = diag(0 .15 2 m2, 0.15 2 m2, (2 .8◦)2)
+
+(overall dead-reckoning position RMSE 1.41 m ), and mea-surement covariances are diag(0 .16 2 m2, (2 .2◦)2, (2 .2◦)2)
+
+for LoS, diag(0 .18 2 m2, (2 .5◦)2, (2 .5◦)2) for 1-bounce, and diag(0 .28 2 m2, (3 .2◦)2, (3 .2◦)2) for 2-bounce paths. In-FoV (32 /45 m ) parameters are (pD,0, p D,1, p D,2) =(0 .84 , 0.42 , 0.02) , λVA = λRP = 8 /2100 m −2, and c(z) = 3.0/(45 · 2π2) (other settings as in Section VI-A). Fig. 10 shows the estimated trajectory and environment map obtained by the proposed method on the 60 GHz dataset. Along the closed-loop trajectory, the proposed method corrects the dead-reckoning drift and estimates both the directly visible structures (Walls 1–2 and RPs 1–4, 6–8) and the two occluded 
+
+TABLE II 60 GH Z INDOOR DATASET PERFORMANCE (M EAN ± SD) AND RUNTIME                                    
+
+> Method Pos. RMSE (m) Head. ( ◦)Assoc. (/362) Time (s) Snapshot DB-SLAM 0.2555 ±0.0000 2.82 ±0.00 275.0 (76.0%) 0.69 1-b Batch SLAM 0.1255 ±0.0055 2.32 ±0.12 232.9 (64.3%) 17.2 2-b BP-SLAM 0.1435 ±0.0180 2.36 ±0.28 284.4 (78.6%) 132.7
+> Proposed 0.1142 ±0.0042 2 .15 ±0.06 328.7 (90.8%) 359.0
+
+Scan Index k            
+
+> 510 15 20 25 30 35 40 45
+> Pos. RMSE (m)
+> 00.1 0.2 0.3 0.4 0.5 k=1–5 (Full)
+> 13500.5 1
+> (a)
+
+Scan Index k             
+
+> 510 15 20 25 30 35 40 45
+> Heading RMSE (°)
+> 0246810 12 NLoS Scans Snapshot DB-SLAM 1-b Batch SLAM 2-b BP-SLAM Proposed
+> (b)
+
+Fig. 11. Per-scan localization RMSEs on the 60 GHz dataset (shaded vertical bands indicate NLoS scans): (a) 2D position RMSE (inset: full-scale scans 
+
+k = 1 –5) and (b) heading RMSE. 
+
+features observed through 2-bounce paths, namely the right-hand inclined wall (Wall 3) and the left-side pillar (RP 5), in agreement with the hallway floorplan geometry. Figs. 11, 12 and Table II summarize the 50-MC localization, association, and runtime results. Owing to the absence of ray-interaction and landmark ground truth, the LoS, 1-bounce, and 2-bounce categories in Fig. 12 are inferred offline from the floorplan, reference trajectory, and major structural reflectors (Walls 1–3 and RPs 1–8), whereas “3B / Other” comprises 3-bounce returns, clutter, and unmodeled minor scatterers absent from the floorplan. Snapshot DB-SLAM (deterministic without odometry) incurs larger NLoS errors ( 0.2555 m ), outputs unassociated single-scan points, and fails to detect the occluded Wall 3 and RP 5. 1-b Batch SLAM achieves 0.1255 ±0.0055 m 
+
+position RMSE by associating 64 .3% (232 .9/362 ) of mea-surements via 1-bounce smoothing, yet cannot detect Wall 3 or RP 5. 2-b BP-SLAM attains 0.1435 ± 0.0180 m position RMSE, associates 78 .6% (284 .4/362 ) of measurements, and detects Wall 3 in 12 /50 (24% ) and RP 5 in 36 /50 (72% ) of Snapshot DB-SLAM 1-b Batch SLAM 2-b BP-SLAM Proposed       
+
+> Associated Meas. (/362)
+> 0100 200 300 400
+> 37.0 224.0
+> 1.0 1.0 12.0
+> 275.0 (76.0%) 38.0 187.1
+> 7.7
+> 232.9 (64.3%) 38.0 188.4 32.8 16.6 8.7
+> 284.4 (78.6%) 38.0 213.0 26.1 43.2 8.4
+> 328.7 (90.8%)
+> LoS 1st-SB 2nd-DB Vis. 2nd-DB Occ. 3B / Other
+
+Fig. 12. Mean associated 60 GHz measurements (out of 362) by propagation category (“3B / Other” comprises 3-bounce returns, clutter, and unmodeled minor scatterers absent from the floorplan). 13 
+
+runs. The proposed method achieves the lowest mean position RMSE ( 0.1142 ± 0.0042 m , reducing error by 55 .3% , 20 .4% ,and 9.0% over Snapshot DB-SLAM, 2-b BP-SLAM, and 1-b Batch SLAM, respectively) and heading RMSE ( 2.15 ± 0.06 ◦), associates 90 .8% of all measurements ( 328 .7/362 ), and detects both occluded Wall 3 and RP 5 in 50 /50 (100% ) of runs. VII. C ONCLUSION 
+
+This paper proposed a double-bounce batch radio SLAM algorithm combining double-bounce MCMC data association sampling with conditional GraphSLAM for environments with multi-type reflectors and severe occlusion. Formulated within the RFS framework across LoS, 1-bounce, and 2-bounce paths, the algorithm alternates warm-start pre-clustering, two-stage data association and landmark type sampling, conditional graph-based optimization, and cross-sample multi-type PMB map fusion to jointly estimate the sensor trajectory and heterogeneous map over the full batch. Ray-tracing simulations and real indoor measurements demonstrate that the proposed method outperforms snapshot double-bounce, single-bounce batch, and sequential 2-bounce filtering baselines in localization and mapping accuracy, reliably recovers occluded landmarks, and closely approaches the theoretical performance bound even under deep occlusion. Future work includes computational complexity reduction, extended-target modeling, multimodal sensor fusion, and dynamic environments with moving targets. REFERENCES [1] R. Di Taranto et al. , “Location-aware communications for 5G networks: How location information can improve scalability, latency, and robustness of 5G,” IEEE Signal Process. Mag. , vol. 31, no. 6, pp. 102–112, Nov. 2014. [2] K. Witrisal et al. , “High-accuracy localization for assisted living: 5G systems will turn multipath channels from foe to friend,” IEEE Signal Process. Mag. , vol. 33, no. 2, pp. 59–70, Mar. 2016. [3] Y. Ge et al. , “MmWave mapping and SLAM for 5G and beyond,” in 
+
+Integrated Sensing and Communications , F. Liu, C. Masouros, and Y. C. Eldar, Eds. Singapore: Springer, 2023, pp. 445–475. [4] Y. Ge et al. , “Sensing with mobile devices through radio SLAM: Models, methods, opportunities, and challenges,” IEEE Commun. Mag. , vol. 63, no. 12, pp. 80–87, Dec. 2025. [5] R. Mendrzik et al. , “Enabling situational awareness in millimeter wave massive MIMO systems,” IEEE J. Sel. Topics Signal Process. , vol. 13, no. 5, pp. 1196–1211, Sep. 2019. [6] X. Li et al. , “Massive MIMO-based localization and mapping exploiting phase information of multipath components,” IEEE Trans. Wireless Commun. , vol. 18, no. 9, pp. 4254–4267, Sep. 2019. [7] Y. Ge et al. , “Experimental validation of single BS 5G mmWave positioning and mapping for intelligent transport,” IEEE Trans. Veh. Technol. , vol. 73, no. 11, pp. 16 744–16 757, Nov. 2024. [8] E. Rastorgueva-Foi et al. , “Millimeter-wave radio SLAM: End-to-end processing methods and experimental validation,” IEEE J. Sel. Areas Commun. , vol. 42, no. 9, pp. 2550–2567, Sep. 2024. [9] M. Liang, E. Leitinger, and F. Meyer, “Direct multipath-based SLAM,” 
+
+IEEE Trans. Signal Process. , vol. 73, pp. 2336–2352, Mar. 2025. [10] ´A. F. Garc´ ıa-Fern´ andez et al. , “Poisson multi-Bernoulli mixture filter: Direct derivation and implementation,” IEEE Trans. Aerosp. Electron. Syst. , vol. 54, no. 4, pp. 1883–1901, Aug. 2018. [11] H. Kim et al. , “5G mmWave cooperative positioning and mapping using multi-model PHD filter and map fusion,” IEEE Trans. Wireless Commun. ,vol. 19, no. 6, pp. 3782–3795, Jun. 2020. [12] Y. Ge et al. , “5G SLAM using the clustering and assignment approach with diffuse multipath,” Sensors , vol. 20, no. 16, p. 4656, Aug. 2020. [13] Y. Ge et al. , “A computationally efficient EK-PMBM filter for bistatic mmWave radio SLAM,” IEEE J. Sel. Areas Commun. , vol. 40, no. 7, pp. 2179–2192, Jul. 2022. [14] O. Kaltiokallio et al. , “A multi-hypotheses importance density for SLAM in cluttered scenarios,” IEEE Trans. Robot. , vol. 40, pp. 1019–1035, 2024. [15] H. Kim et al. , “Set-type belief propagation with applications to Poisson multi-Bernoulli SLAM,” IEEE Trans. Signal Process. , vol. 72, pp. 1989– 2005, 2024. [16] E. Leitinger et al. , “A belief propagation algorithm for multipath-based SLAM,” IEEE Trans. Wireless Commun. , vol. 18, no. 12, pp. 5613–5629, Dec. 2019. [17] S. Thrun and M. Montemerlo, “The GraphSLAM algorithm with applications to large-scale mapping of urban structures,” Int. J. Robot. Res. , vol. 25, no. 5–6, pp. 403–429, May 2006. [18] Y. Ge et al. , “Batch SLAM with PMBM data association sampling and graph-based optimization,” IEEE Trans. Signal Process. , vol. 73, pp. 2139–2153, May 2025. [19] Y. Xia, ´ A. F. Garc´ ıa-Fern´ andez, and L. Svensson, “Markov chain Monte Carlo multiscan data association for sets of trajectories,” IEEE Trans. Aerosp. Electron. Syst. , vol. 60, no. 6, pp. 7804–7819, Dec. 2024. [20] G. Steinb¨ ock et al. , “Hybrid model for reverberant indoor radio channels using rays and graphs,” IEEE Trans. Antennas Propag. , vol. 64, no. 9, pp. 4036–4048, Sep. 2016. [21] Y. Xu et al. , “Experimental analysis of multipath characteristics in indoor distributed massive MIMO channels,” IEEE Antennas Wireless Propag. Lett. , vol. 24, no. 11, pp. 3866–3870, Nov. 2025. [22] M. A. Nazari et al. , “MmWave 6D radio localization with a snapshot observation from a single BS,” IEEE Trans. Veh. Technol. , vol. 72, no. 7, pp. 8914–8928, Jul. 2023. [23] Z. Li et al. , “An iterative 5G positioning and synchronization algorithm in NLOS environments with multi-bounce paths,” IEEE Wireless Commun. Lett. , vol. 12, no. 5, pp. 804–808, May 2023. [24] X. Zhang et al. , “Exploiting double-bounce paths in snapshot radio SLAM: Bounds, algorithms, and experiments,” IEEE Trans. Wireless Commun. , vol. 25, pp. 20 836–20 851, 2026. [25] E. Leitinger et al. , “Data fusion for multipath-based SLAM: Combining information from multiple propagation paths,” IEEE Trans. Signal Process. , vol. 71, pp. 4011–4028, Sep. 2023. [26] X. Li et al. , “Sequential detection and estimation of multipath channel parameters using belief propagation,” IEEE Trans. Wireless Commun. ,vol. 21, no. 10, pp. 8385–8402, Oct. 2022. [27] X. Li et al. , “Adaptive multipath-based SLAM for distributed MIMO systems,” IEEE Trans. Wireless Commun. , vol. 25, pp. 16 931–16 946, 2026. [28] H. Kim et al. , “PMBM-based SLAM filters in 5G mmWave vehicular networks,” IEEE Trans. Veh. Technol. , vol. 71, no. 8, pp. 8646–8661, Aug. 2022. [29] X. Li et al. , “A belief propagation algorithm for multipath-based SLAM with multiple map features: A mmWave MIMO application,” in Proc. IEEE Int. Conf. Commun. Workshops (ICC Workshops) , Aug. 2024, pp. 269–275. [30] S. Zhai et al. , “Multipath-based SLAM exploiting extended object estimation and classification,” IEEE Trans. Wireless Commun. , vol. 24, no. 8, pp. 7029–7045, Aug. 2025. [31] A. Venus et al. , “Graph-based simultaneous localization and bias tracking,” 
+
+IEEE Trans. Wireless Commun. , vol. 23, no. 10, pp. 13 141–13 158, Oct. 2024. [32] A. Fascista et al. , “Joint localization, synchronization and mapping via phase-coherent distributed arrays,” IEEE J. Sel. Topics Signal Process. ,vol. 19, no. 2, pp. 412–429, Mar. 2025. [33] F. Wen et al. , “5G positioning and mapping with diffuse multipath,” 
+
+IEEE Trans. Wireless Commun. , vol. 20, no. 2, pp. 1164–1174, Feb. 2021. [34] M. Fatemi et al. , “Poisson multi-Bernoulli mapping using Gibbs sampling,” IEEE Trans. Signal Process. , vol. 65, no. 11, pp. 2814–2827, Jun. 2017. [35] A. S. Rahmathullah, ´ A. F. Garc´ ıa-Fern´ andez, and L. Svensson, “Gener-alized optimal sub-pattern assignment metric,” in Proc. 20th Int. Conf. Inf. Fusion (FUSION) , Jul. 2017, pp. 1–8. [36] S. M. Kay, Fundamentals of Statistical Signal Processing: Estimation Theory . Englewood Cliffs, NJ, USA: Prentice Hall, 1993. [37] B. J. B. Deutschmann et al. , “Posterior Cram´ er-Rao bounds on localiza-tion and mapping errors in distributed MIMO SLAM,” in Proc. Asilomar Conf. Signals, Syst., Comput. , Pacific Grove, CA, USA, Oct. 2025, pp. 1–5. Double-Bounce Multi-Type Landmarks Batch Radio SLAM via MCMC and Graph-Based Optimization: Supplementary Material 
+
+Zhibo Duan, Jiancun Fan, Yulin Fu, Shiyu Zhai, and Jie Luo 
+
+This supporting document provides derivations, proofs, closed-form expressions, and algorithm pseudocode omitted from “Double-Bounce Multi-Type Landmarks Batch Radio SLAM via MCMC and Graph-Based Optimization” [S1]: motion and six-path observation models with analytical Jacobians (Appendix A), derivation of Theorem 1 (Appendix B), marginal likelihood approximations, MCMC weight ratios, and warm-start 2-bounce pre-clustering (Appendix C), geometric identifiability analysis, sampler convergence justification, fast coupled inference, and Cram´ er-Rao lower bounds (Appendix D), and algorithm pseudocode summaries (Appendix E, Algorithms S1–S3). 
+
+APPENDIX AMOTION AND MEASUREMENT MODELS AND ANALYTICAL JACOBIANS 
+
+This appendix corresponds to Sections II and V-A of [S1], providing the explicit odometry motion transition function and its Jacobian, the Householder mirror-reflection operator, derivations and a summary table for the six multipath observation functions, and analytical Jacobians for nonlinear least-squares (LS) optimization and Fisher information matrix (FIM) evaluation. 
+
+A. Sensor Motion Transition Function and Jacobian 
+
+At discrete time k ∈ { 1, . . . , K }, let sk−1 = [ pT
+
+> k−1
+
+, α k−1]T = [ xk−1, y k−1, α k−1]T ∈ R2 × (−π, π ] be the receiver (RX) state and uk−1 = [∆ xk−1, ∆yk−1, ∆αk−1]T the odometry displacement expressed in the body frame at scan k − 1. Rotating 
+
+uk−1 into the global coordinate frame gives the explicit transition function v(sk−1, uk−1) in [S1, Eq. (1)]: 
+
+v(sk−1, uk−1) = 
+
+
+
+xk−1 + cos αk−1 ∆xk−1 − sin αk−1 ∆yk−1
+
+yk−1 + sin αk−1 ∆xk−1 + cos αk−1 ∆yk−1
+
+wrap( αk−1 + ∆ αk−1)
+
+ . (S1) Differentiating (S1) with respect to sk−1 yields the motion Jacobian 
+
+Fk−1 ≜ ∂v(sk−1, uk−1)
+
+∂sk−1
+
+=
+
+
+
+1 0 − sin αk−1 ∆xk−1 − cos αk−1 ∆yk−1
+
+0 1 cos αk−1 ∆xk−1 − sin αk−1 ∆yk−1
+
+0 0 1
+
+ ∈ R3×3. (S2) 
+
+B. Mirror-Reflection Operator and Six-Path Geometric Observation Models 
+
+Let the fixed base station (BS) be at pBS ∈ R2 with array orientation αBS ∈ (−π, π ]. A planar wall i (ψi = VA ) is parameterized by the first-order virtual anchor xi ∈ R2 \ { pBS } of pBS across the wall line, with displacement di ≜ xi − pBS ,unit wall normal ni ≜ di/∥di∥, wall foot midpoint mi ≜ 12 (pBS + xi), and Householder matrix H(di) ≜ I2 − 2ninT 
+
+> i
+
+.For a 2D point a ∈ R2, reflecting across the wall flips its normal offset relative to mi while preserving its tangential offset. Substituting H(di)di = −di and mi − pBS = 12 di yields the mirror-reflection operator in [S1, Eq. (2)]: 
+
+M(a; xi) = mi +  I2 − 2ninT
+
+> i
+
+(a − mi) = xi + H(di)( a − pBS ). (S3) In [S1, Eqs. (4)–(6)], for each propagation path type η ∈ H = {LoS } ∪ { VA , RP } ∪ { (VA , VA) , (VA , RP) , (RP , VA) }, the noiseless 3D measurement vector [d, θ, ϕ ]T is assembled from propagation distance hd,η , RX-side incoming vector dRX ,η 
+
+1TABLE S-I CLOSED -F ORM GEOMETRIC QUANTITIES ACROSS THE SIX PROPAGATION PATH TYPES (x(2)                                                                                                               
+
+> uv ≜M(xu;xv))Bounce Path Type ηActive States Propagation Distance hd,η RX Vector dRX ,η BS Vector dTX ,η
+> 0LoS sk∥pBS −pk∥pBS −pkpk−pBS
+> 1VA xi,sk∥xi−pk∥xi−pkH(di)( pk−xi)1RP xi,sk∥xi−pBS ∥+∥xi−pk∥xi−pkxi−pBS
+> 2(VA ,VA) xu,xv,sk∥x(2)
+> uv −pk∥x(2)
+> uv −pk−H(du)H(dv)dRX
+> 2(VA ,RP) xu,xv,sk∥xv−xu∥+∥xv−pk∥xv−pkH(du)( xv−xu)2(RP ,VA) xu,xv,sk∥xu−pBS ∥+∥x(2)
+> uv −pk∥x(2)
+> uv −pkxu−pBS
+
+(pointing from RX position pk toward the last interaction point or unfolded virtual source), and BS-side departure vector dTX ,η 
+
+(pointing from pBS toward the first interaction point or unfolded virtual RX) as 
+
+hη (·) ≜
+
+
+
+hd,η 
+
+wrap  ∠dRX ,η − αk
+
+
+
+wrap  ∠dTX ,η − αBS 
+
+ ∈ R3, (S4) where ∠v ≜ atan2([ v]2, [v]1). Using image-source unfolding [S4], [S5] (dropping subscript η below and summarizing all six path types in Table S-I): 1) 0-bounce LoS path ( LoS ): Direct path BS → RX gives hd = ∥pBS − pk∥, dRX = pBS − pk, and dTX = pk − pBS .2) 1-bounce wall path ( VA ): For BS → wall i → RX , unfolding the BS leg across wall i yields hd = ∥xi − pk∥ and 
+
+dRX = xi − pk, while unfolding the RX leg places the virtual RX at M(pk; xi); since H(di)di = −di,
+
+dTX = M(pk; xi) − pBS = di + H(di)( pk − pBS ) = H(di)( pk − xi). (S5) 3) 1-bounce point scatterer ( RP ): For BS → scatterer i → RX at fixed coordinate xi, hd = ∥xi − pBS ∥ + ∥xi − pk∥,
+
+dRX = xi − pk, and dTX = xi − pBS .4) 2-bounce wall–wall path ( (VA , VA) ): For BS → wall u → wall v → RX , defining the second-order virtual anchor 
+
+x(2)  
+
+> uv
+
+≜ M(xu; xv ), unfolding across walls u and v gives hd = ∥x(2)  
+
+> uv
+
+− pk∥ and dRX = x(2)  
+
+> uv
+
+− pk; reflecting the final unit arrival direction back across wall v then wall u gives 
+
+dTX = H(du)H(dv )( −dRX ) = −H(du)H(dv )dRX . (S6) 5) 2-bounce wall–point path ( (VA , RP) ): For BS → wall u → scatterer v → RX , unfolding the first bounce across wall u
+
+yields leg length ∥xv − xu∥ and dTX = M(xv ; xu) − pBS = H(du)( xv − xu), while the second leg is direct from xv
+
+to pk, giving hd = ∥xv − xu∥ + ∥xv − pk∥ and dRX = xv − pk.6) 2-bounce point–wall path ( (RP , VA) ): For BS → scatterer u → wall v → RX , the first leg gives dTX = xu − pBS ;unfolding the second bounce across wall v defines x(2)  
+
+> uv
+
+≜ M(xu; xv ), giving dRX = x(2)  
+
+> uv
+
+− pk and hd = ∥xu − pBS ∥ +
+
+∥x(2)  
+
+> uv
+
+− pk∥.Under the infinite-line VA and point-scattering parameterization of [S1, Sec. II] (which requires no finite wall-endpoint coordinates), a geometrically valid reflection path requires transceiver and scatterer endpoints to lie on the reflecting half-plane of each wall without penetration and each propagation leg length to be positive. 
+
+C. Derivative Identities and Analytical Observation Jacobians 
+
+Let J⊥ ≜
+
+"
+
+0 −11 0
+
+#
+
+denote 90 ◦ counterclockwise rotation. For a nonzero 2D vector d ∈ R2 \ { 0},
+
+e(d) ≜ d
+
+∥d∥ , g(d) ≜ J⊥d
+
+∥d∥2 , ∂∥d∥
+
+∂d = e(d)T, ∂(∠d)
+
+∂d = g(d)T. (S7) 2For a wall virtual anchor xu ∈ R2 \ { pBS } (du = xu − pBS ), fixed vector b ∈ R2, and 2D point a ∈ R2, differentiating 
+
+H(du)b and M(a; xu) gives 
+
+∂ H(du)b
+
+∂xu b fixed 
+
+= 2  J⊥H(du)bg(du)T, (S8) 
+
+∂M(a; xu)
+
+∂a = H(du), Mx(a; xu) ≜ ∂M(a; xu)
+
+∂xu
+
+= I2 + 2  J⊥H(du)( a − pBS )g(du)T. (S9) Moreover, for a nonzero vector w ∈ R2, specular reflection shifts direction angles according to 
+
+∠ H(du)w ≡ π + 2 ∠du − ∠w (mod 2 π), ∠  − H(du)H(dv )w ≡ π + 2 ∠du − 2∠dv + ∠w (mod 2 π). (S10) Applying the chain rule with (S7)–(S10) yields the observation Jacobians for the six path types: 1) 0-bounce LoS ( dRX = pBS − pk): 
+
+H0,k ≜ ∂hLoS (sk)
+
+∂sk
+
+=
+
+
+
+−e(dRX )T 0
+
+−g(dRX )T −1
+
+−g(dRX )T 0
+
+ ∈ R3×3. (S11) 2) 1-bounce VA ( di = xi − pBS , dRX = xi − pk): 
+
+H(VA) 1,i,k, S ≜ ∂hVA 
+
+∂sk
+
+=
+
+
+
+−e(dRX )T 0
+
+−g(dRX )T −1
+
+g(dRX )T 0
+
+ , H(VA) 1,i,k, L ≜ ∂hVA 
+
+∂xi
+
+=
+
+
+
+e(dRX )T
+
+g(dRX )T
+
+2g(di)T − g(dRX )T
+
+ . (S12) 3) 1-bounce RP ( dRX = xi − pk, dTX = xi − pBS ): 
+
+H(RP) 1,i,k, S ≜ ∂hRP 
+
+∂sk
+
+=
+
+
+
+−e(dRX )T 0
+
+−g(dRX )T −1
+
+01×2 0
+
+ , H(RP) 1,i,k, L ≜ ∂hRP 
+
+∂xi
+
+=
+
+
+
+e(dTX )T + e(dRX )T
+
+g(dRX )T
+
+g(dTX )T
+
+ . (S13) 4) 2-bounce (VA , VA) (du = xu − pBS , dv = xv − pBS , x(2)  
+
+> uv
+
+= M(xu; xv ), dRX = x(2)  
+
+> uv
+
+− pk): 
+
+H(VA ,VA) 2,uv,k, S =
+
+
+
+−e(dRX )T 0
+
+−g(dRX )T −1
+
+−g(dRX )T 0
+
+ , H(VA ,VA) 2,uv,k,u =
+
+
+
+e(dRX )TH(dv )
+
+g(dRX )TH(dv )2g(du)T + g(dRX )TH(dv )
+
+ ,
+
+H(VA ,VA) 2,uv,k,v =
+
+
+
+e(dRX )TMx(xu; xv )
+
+g(dRX )TMx(xu; xv )
+
+−2g(dv )T + g(dRX )TMx(xu; xv )
+
+ . (S14) 5) 2-bounce (VA , RP) (du = xu − pBS , duv ≜ xv − xu, dRX = xv − pk): 
+
+H(VA ,RP) 2,uv,k, S =
+
+
+
+−e(dRX )T 0
+
+−g(dRX )T −1
+
+01×2 0
+
+ , H(VA ,RP) 2,uv,k,u =
+
+
+
+−e(duv )T
+
+01×2
+
+2g(du)T + g(duv )T
+
+ , H(VA ,RP) 2,uv,k,v =
+
+
+
+e(duv )T + e(dRX )T
+
+g(dRX )T
+
+−g(duv )T
+
+ .
+
+(S15) 6) 2-bounce (RP , VA) (dv = xv − pBS , x(2)  
+
+> uv
+
+= M(xu; xv ), dRX = x(2)  
+
+> uv
+
+− pk, dTX = xu − pBS ): 
+
+H(RP ,VA) 2,uv,k, S =
+
+
+
+−e(dRX )T 0
+
+−g(dRX )T −1
+
+01×2 0
+
+ , H(RP ,VA) 2,uv,k,u =
+
+
+
+e(dTX )T + e(dRX )TH(dv )
+
+g(dRX )TH(dv )
+
+g(dTX )T
+
+ ,
+
+H(RP ,VA) 2,uv,k,v =
+
+
+
+e(dRX )TMx(xu; xv )
+
+g(dRX )TMx(xu; xv )
+
+01×2
+
+ . (S16) 3For brevity in later sections, given ψi and ηuv = ( ψu, ψ v ) ∈ T 2, we denote H1,i,k, L ≜ H(ψi)1,i,k, L ∈ R3×2 and define the stacked 2-bounce landmark Jacobian 
+
+H2,uv,k, L ≜
+
+h
+
+H(ψu,ψ v )2,uv,k,u H(ψu,ψ v )2,uv,k,v 
+
+i
+
+∈ R3×4. (S17) APPENDIX BDERIVATION OF THE BATCH JOINT POSTERIOR DISTRIBUTION (P ROOF OF THEOREM 1) This appendix corresponds to Section III-A of [S1] and derives the batch double-bounce multi-type joint posterior representation in [S1, Theorem 1, Eq. (11)] under the data association constraints and decoupling approximation stated therein. 
+
+A. Single-Scan Multipath RFS Likelihood and Batch Expansion 
+
+Given RX pose sk and landmark map X = { ˜x1, . . . , ˜xn} with ˜xi = ( xi, ψ i), under the point-target and Poisson point process (PPP) clutter assumptions in [S1, Sec. II-D], each scan Zk is partitioned into disjoint subsets assigned to clutter Zc
+
+> k
+
+,0-bounce LoS Z0,k , 1-bounce paths Z(1)  
+
+> i,k
+
+, and ordered 2-bounce paths Z(2) 
+
+> uv,k
+
+:
+
+Zk = Zc
+
+> k
+
+] Z0,k 
+
+] n]
+
+> i=1
+
+Z(1) 
+
+> i,k
+
+! ]
+
+> n
+
+]
+
+> u,v =1
+> u̸=v
+
+Z(2) 
+
+> uv,k
+
+ . (S18) Let P(Zk) denote the set of valid single-scan assignments satisfying (S18) with at most one measurement per path. Using the single-scan likelihood factors ℓb(Z|· ) in [S1, Eq. (8)] (setting ℓ2(∅|· ) = 1 and ℓ2({z}|· ) = 0 whenever (ψu, ψ v ) /∈ T 2), the single-scan RFS likelihood [S2] reads 
+
+g(Zk|sk, X ) = e− R c(z) d z X 
+
+> P(Zk)
+
+ Y
+
+> z∈Z c
+> k
+
+c(z)
+
+ ℓ0(Z0,k |sk)
+
+" nY
+
+> i=1
+
+ℓ1(Z(1)  
+
+> i,k
+
+| ˜xi, sk)
+
+# 
+
+> n
+
+Y
+
+> u,v =1
+> u̸=v
+
+ℓ2(Z(2) 
+
+> uv,k
+
+| ˜xu, ˜xv , sk)
+
+ . (S19) Multiplying (S19) over k = 1 , . . . , K , letting P(Z1: K ) ≜ P(Z1) × · · · × P (ZK ) denote the joint set of batch assignments, and grouping time products per physical path yields 
+
+> K
+
+Y
+
+> k=1
+
+g(Zk|sk, X ) = e−K R c(z) d z X 
+
+> P(Z1: K)
+
+ Y
+
+> z∈Z c1: K
+
+c(z)
+
+" KY
+
+> k=1
+
+ℓ0(Z0,k |sk)
+
+#
+
+×
+
+" nY
+
+> i=1
+> K
+
+Y
+
+> k=1
+
+ℓ1(Z(1)  
+
+> i,k
+
+| ˜xi, sk)
+
+# 
+
+> n
+
+Y
+
+> u,v =1
+> u̸=vK
+
+Y
+
+> k=1
+
+ℓ2(Z(2) 
+
+> uv,k
+
+| ˜xu, ˜xv , sk)
+
+ . (S20) 
+
+B. Detected/Undetected Partition and Decoupling Approximation 
+
+For a given batch assignment in (S20), partition X = XD
+
+U XU, where XD comprises landmarks generating at least one measurement (1-bounce or 2-bounce) across 1 : K and XU comprises landmarks generating no measurements over 1 : K. With 
+
+pU( ˜ x, s1: K ) ≜ QKk=1 (1 − pD,1( ˜ x, sk)) , the 1-bounce product splits as 
+
+> n
+
+Y
+
+> i=1
+> K
+
+Y
+
+> k=1
+
+ℓ1(Z(1)  
+
+> i,k
+
+| ˜xi, sk) = 
+
+" Y
+
+> ˜xi∈X D
+> K
+
+Y
+
+> k=1
+
+ℓ1(Z(1)  
+
+> i,k
+
+| ˜xi, sk)
+
+#| {z }  
+
+> detected landmarks (incl. Iocc 1-B misses)
+
+" Y
+
+> ˜x∈X U
+
+pU( ˜ x, s1: K )
+
+#| {z }
+
+> undetected landmarks
+
+, (S21) whereas the 2-bounce product decomposes according to endpoint membership into four factors: 
+
+> n
+
+Y
+
+> u,v =1
+> u̸=vK
+
+Y
+
+> k=1
+
+ℓ2(Z(2) 
+
+> uv,k
+
+| ˜xu, ˜xv , sk) = 
+
+Y  
+
+> ˜xu,˜xv∈X D
+> u̸=vK
+
+Y
+
+> k=1
+
+ℓ2(Z(2) 
+
+> uv,k
+
+| ˜xu, ˜xv , sk)
+
+| {z } 
+
+> retained (2-B factors on XD)
+
+ Y  
+
+> ˜xu∈X D,˜xv∈X U
+> K
+
+Y
+
+> k=1
+
+ 1 − pD,2( ˜ xu, ˜xv , sk)| {z } 
+
+> ≈1(neglected)
+
+4×
+
+ Y  
+
+> ˜xu∈X U,˜xv∈X D
+> K
+
+Y
+
+> k=1
+
+ 1 − pD,2( ˜ xu, ˜xv , sk)| {z } 
+
+> ≈1(neglected)
+
+Y  
+
+> ˜xu,˜xv∈X U
+> u̸=vK
+
+Y
+
+> k=1
+
+ 1 − pD,2( ˜ xu, ˜xv , sk)| {z } 
+
+> ≈1(neglected)
+
+.
+
+(S22) Following the modeling assumption in [S1, Sec. III-A], when landmarks in XU (which generate no measurements over 1: K)have small effective 2-bounce detection probability ( 1 − pD,2 ≈ 1), approximating the trailing three products in (S22) by 1
+
+decouples XU from XD and retains a tractable marked PPP form for XU. In the XD factor, [S1, Constraints (ii)–(iii)] restrict the 2-bounce product to admissible identifiable pairs. 
+
+C. Association Correspondence and Derivation of Theorem 1 
+
+Substituting (S21) and the decoupled approximation of (S22) into (S20), and following the subset-reindexing step of [S2, Theorem 1], the approximated batch RFS likelihood can be rewritten as 
+
+> K
+
+Y
+
+> k=1
+
+g(Zk|sk, X ) = e−K R c(z) d z X
+
+> j∈J
+
+L0(Zj 
+
+> 0
+
+|s1: K )
+
+× X    
+
+> XU
+> UYj
+> 1
+> U··· UYjN j=X
+
+" Y
+
+> ˜x∈X U
+
+pU( ˜ x, s1: K )
+
+# N j
+
+Y
+
+> i=1
+
+L1(Zj, (1)  
+
+> i
+
+|s1: K , Yji ) 
+
+> Nj
+
+Y
+
+> u̸=v
+
+L2(Zj, (2)  
+
+> uv
+
+|s1: K , Yju, Yjv ). (S23) For a given static map X = { ˜x1, . . . , ˜xn}, the nonzero batch assignments in (S20) (after Appendix B-B) and the nonzero summands in (S23) stand in one-to-one correspondence with identical factor values:  
+
+> •
+
+Forward map: Each nonzero batch assignment in (S20) specifies the LoS sequence Z0, nc clutter singletons, mvis detected landmarks with non-empty 1-bounce sequences, mocc detected occluded landmarks observed solely via a single 2-bounce cluster, and XU = X \ X D. Sorting the N j 
+
+> vis
+
+= mvis + nc non-empty 1-bounce clusters and N j 
+
+> occ
+
+= mocc non-empty occluded 2-bounce clusters by the global index of their earliest measurement (ordered by scan k and then within-scan index m) defines Ij = Ij
+
+> vis
+
+U Ij
+
+> occ
+
+, a corresponding global DA j ∈ J, and—by assigning Yji = { ˜x} to detected landmarks and Yji = ∅ to clutter—a corresponding partition XU
+
+U Yj
+
+> 1
+
+U · · · U YjN j = X . 
+
+> •
+
+Inverse map: In the double sum of (S23), by [S1, Eqs. (9)–(10)], a subset partition with |Y ji | ≥ 2, with Yji = ∅ on a cluster of cardinality |Z j, (1)  
+
+> i
+
+|̸ = 1 , or violating constraints (i)–(iii) evaluates to zero, whereas each remaining nonzero summand maps back to its corresponding valid batch assignment in (S20) with matching factor values. Factorizing the marked PPP prior [S1, Eq. (3)] over the same disjoint partition (with λ(∅) = 1 , λ({ ˜xi}) = λψi (xi), and 0
+
+otherwise) gives 
+
+fP(X ) = e− P  
+
+> ψ∈T 1
+> Rλψ(x) d x
+
+" Y
+
+> ˜x∈X U
+
+λψ (x)
+
+# N j
+
+Y
+
+> i=1
+
+λ(Yji ). (S24) Substituting (S23) and (S24) into Bayes’ rule [S1, Eq. (7)] yields [S1, Theorem 1, Eq. (11)]. ■
+
+APPENDIX CMARGINAL LIKELIHOOD APPROXIMATIONS , MCMC W EIGHT RATIOS , AND WARM -S TART PRE -C LUSTERING 
+
+This appendix corresponds to Section IV of [S1], detailing the pairwise expectation factorization, Laplace marginal likelihood approximations, local MCMC weight ratios, and the warm-start 2-bounce matching and geometric inversion procedure (Algorithm S2, Steps 4–5). 
+
+A. Pairwise Expectation Factorization of the DA Weight 
+
+When integrating the A-term of [S1, Eq. (11)] over X = XU
+
+U Y1
+
+U · · · U YN , XU is decoupled from Y1: N , so its set integral depends only on s1: K and enters the proportionality constant of [S1, Eq. (16)]. Substituting L1(Z(1)  
+
+> i
+
+|s1: K , Yi)λ(Yi) = 
+
+5L1(Z(1)  
+
+> i
+
+) p(Yi|Z (1)  
+
+> i
+
+, s1: K ) from [S1, Eq. (17)] into [S1, Eq. (16)] and defining q(Y1: N ) ≜ QNi=1 p(Yi|Z (1)  
+
+> i
+
+, s1: K ) yields 
+
+w(A) = L0(Z0)
+
+" NY
+
+> i=1
+
+L1(Z(1)  
+
+> i
+
+)
+
+#
+
+Eq
+
+
+
+> N
+
+Y
+
+> u,v =1
+> u̸=v
+
+L2(Z(2)  
+
+> uv
+
+|s1: K , Yu, Yv )
+
+ . (S25) In (S25), by [S1, Constraint (ii)], each v ∈ I occ enters only a single non-empty occluded 2-bounce cluster while all other L2
+
+terms involving v equal 1, so integration over Yv acts on a single factor. When a visible candidate u ∈ I vis receives informative 3D range–angle measurements, p(Yu|Z (1)  
+
+> u
+
+, s1: K ) is typically concentrated around ˆxu,ψ u , so coupling across distinct 2-bounce factors sharing u remains modest. For computational tractability, approximating the expectation of the product by the product of pairwise expectations, 
+
+Eq
+
+ Y
+
+> u̸=v
+
+L2(Z(2)  
+
+> uv
+
+|s1: K , Yu, Yv )
+
+ ≈ Y
+
+> u̸=v
+
+Epupv
+
+h
+
+L2(Z(2)  
+
+> uv
+
+|s1: K , Yu, Yv )
+
+i
+
+= Y
+
+> u̸=v
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+), (S26) gives [S1, Eqs. (18)–(19)]. 
+
+B. Laplace Marginal Likelihood Approximations and Regularization 
+
+Let Kdet ,i (Mi = |K det ,i | ≥ 1) and Kdet ,uv (Muv = |K det ,uv | ≥ 1) denote the active detection scan sets of a 1-bounce cluster and a 2-bounce cluster, respectively. 1) 1-bounce marginal likelihood L1(Z(1)  
+
+> i
+
+; ψ) ([S1, Eqs. (20)–(21)]): For ψ ∈ T 1, define the weighted LS objective 
+
+S1,ψ (xi) ≜ X
+
+> k∈K det ,i
+
+ zk − hψ (xi, sk)TR−1
+
+> ψ
+
+ zk − hψ (xi, sk). (S27) Minimizing (S27) via damped Gauss-Newton yields ˆxi,ψ and the local landmark information matrix Ωi,ψ ∈ R2×2 given by Ωi,ψ = P 
+
+> k∈K det ,i
+
+HT
+
+> 1,i,k, L
+
+R−1 
+
+> ψ
+
+H1,i,k, L ( ˆΣi,ψ = Ω−1 
+
+> i,ψ
+
+). Approximating the integral around ˆxi,ψ yields 
+
+L1(Z(1)  
+
+> i
+
+; ψ) ≈ λψ ( ˆ xi,ψ )
+
+ Y
+
+> k / ∈K det ,i
+
+ 1 − pD,1( ˆ xi,ψ , ψ, sk) Y
+
+> k∈K det ,i
+
+pD,1( ˆ xi,ψ , ψ, sk)
+
+
+
+× (2 π) 2−3Mi 
+
+> 2
+
+|Rψ |− Mi 
+
+> 2
+
+|Ωi,ψ |− 12 exp 
+
+
+
+− 12 S1,ψ ( ˆ xi,ψ )
+
+
+
+. (S28) 2) Non-empty visible 2-bounce factor L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+; ηuv ) ([S1, Eq. (23)]): For u, v ∈ I vis and ηuv = ( ψu, ψ v ) ∈ T 2,stack xuv ≜ [xT 
+
+> u
+
+, xT 
+
+> v
+
+]T ∈ R4 and form the 4D objective using the 1-bounce Gaussian posteriors ( ˆxuv, 0 = [ ˆ xT 
+
+> u,ψ u
+
+, ˆxT 
+
+> v,ψ v
+
+]T,
+
+Ωuv, 0 = blkdiag( Ωu,ψ u , Ωv,ψ v )): 
+
+S2(xuv ) ≜ (xuv − ˆxuv, 0)TΩuv, 0(xuv − ˆxuv, 0) + X
+
+> k∈K det ,uv
+
+ zk − hηuv (xu, xv , sk)TR−1
+
+> ηuv
+
+ zk − hηuv (xu, xv , sk).
+
+(S29) Minimizing (S29) from ˆxuv, 0 gives ˆxuv = [ ˆ xT 
+
+> u
+
+, ˆxT 
+
+> v
+
+]T and Ωuv = Ωuv, 0 + P 
+
+> k∈K det ,uv
+
+HT
+
+> 2,uv,k, L
+
+R−1 
+
+> ηuv
+
+H2,uv,k, L us-ing (S17); integrating around ˆxuv gives 
+
+L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+; ηuv ) ≈
+
+ Y
+
+> k / ∈K det ,uv
+
+ 1 − pD,2( ˆ xu, ψ u, ˆxv , ψ v , sk) Y
+
+> k∈K det ,uv
+
+pD,2( ˆ xu, ψ u, ˆxv , ψ v , sk)
+
+
+
+× (2 π)− 3Muv  
+
+> 2
+
+|Rηuv |− Muv 
+
+> 2
+
+|Ωuv, 0|1/2
+
+|Ωuv |1/2 exp 
+
+
+
+− 12 S2( ˆ xuv )
+
+
+
+. (S30) 3) Non-empty occluded 2-bounce factor L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+; ηuv ) ([S1, Eq. (24)]): For u ∈ I vis , v ∈ I occ (when u is the 2nd bounce in cluster (v, u ), the factor is denoted L2,occ (Z(2)  
+
+> vu
+
+|Z (1)  
+
+> u
+
+; ηvu ) with (xv , ψ v ) and (xu, ψ u) swapped), define 
+
+S2,occ (xuv ) ≜ (xu − ˆxu,ψ u )TΩu,ψ u (xu − ˆxu,ψ u ) + X
+
+> k∈K det ,uv
+
+ zk − hηuv (xu, xv , sk)TR−1
+
+> ηuv
+
+ zk − hηuv (xu, xv , sk).
+
+(S31) 6Initializing xv from the closed-form inversion in Appendix C-D and minimizing (S31) yields ˆxuv and Ωuv =blkdiag( Ωu,ψ u , 02×2) + P 
+
+> k∈K det ,uv
+
+HT
+
+> 2,uv,k, L
+
+R−1 
+
+> ηuv
+
+H2,uv,k, L, approximating the integral as 
+
+L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+; ηuv ) ≈ λψv ( ˆ xv ) pU( ˆ xv , ψ v , s1: K )
+
+ Y
+
+> k / ∈K det ,uv
+
+ 1 − pD,2( ˆ xu, ψ u, ˆxv , ψ v , sk)
+
+×
+
+ Y
+
+> k∈K det ,uv
+
+pD,2( ˆ xu, ψ u, ˆxv , ψ v , sk)
+
+
+
+× (2 π) 2−3Muv  
+
+> 2
+
+|Rηuv |− Muv 
+
+> 2
+
+|Ωu,ψ u |1/2
+
+|Ωuv |1/2 exp 
+
+
+
+− 12 S2,occ ( ˆ xuv )
+
+
+
+. (S32) When substituting L2(Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+, ∅) = L2,occ (Z(2)  
+
+> uv
+
+|Z (1)  
+
+> u
+
+)/L1(∅) ([S1, Eqs. (21), (24)]) into [S1, Eq. (18)] to obtain [S1, Eq. (25)], the denominator L1(∅) cancels against the empty-cluster factor L1(∅) in [S1, Eq. (20)]. Two numerical regularizations are used in evaluation: under unknown blockage boundaries, pU( ˆ xv , ψ v , s1: K ) = max  pU,min , QKk=1 (1 − pD,1) alleviates excessive missed-detection penalties on occluded candidates over long trajectories; for ill-conditioned landmark blocks with few scans or degenerate geometry, a weak prior Ωenv = 2πAenv I2 over surveillance area Aenv is added to regularize local information matrices against near-singularity. 
+
+C. Detailed Balance of Step 1 Sub-Moves and Local MCMC Weight Ratios 1) Why Step 1 Is Split Into Two Conditional Sub-Steps: Consider two same-scan measurements m ∈ Cβ and m′ ∈ Cγ .Combining single-point moves (fixing m′ ∈ Cγ ) and the swap A′ = Aβ↔γ (m) inside a single normalizing denominator 
+
+S(A) causes the forward and reverse move branches to condition on different placements ( m′ ∈ Cγ vs. m′ ∈ Cβ ), yielding 
+
+S(A)̸ = S(A′) and breaking detailed balance. Splitting Step 1 into sequential conditional Gibbs moves ( move in [S1, Eq. (27)] and swap in [S1, Eq. (28)]) maintains shared forward and reverse candidate sets and normalizing constants within each sub-step. 
+
+2) Local Weight Ratio Formulas ([S1, Eqs. (25)–(29)]): Using the invariant-cancellation grouping Φu(Cu) in [S1, Eq. (26)]:  
+
+> •
+
+Step 1 ( move , [S1, Eq. (27)]): Let A−m be the partition obtained after removing m (with visible 1-bounce index set 
+
+Ivis (A−m)), and let ∆+(γ; m, A−m) denote the multiplicative weight increment when placing m into target γ (with 
+
+C′ 
+
+> γ
+
+= Cγ ∪ { m}). Then ρ(ι) 
+
+> β→γ
+
+(m) = ∆ +(γ; m, A−m)/∆+(β; m, A−m), with 
+
+∆+(γ; m, A−m) = 
+
+
+
+L0(C′
+
+> 0
+
+)
+
+L0(C0) , into LoS cluster 0,
+
+Φu(C′
+
+> u
+
+)Φu(Cu) , into existing visible 1-B cluster u ∈ I vis ,
+
+L2(C′ 
+
+> uv
+
+|Cu, C v )
+
+L2(Cuv |Cu, C v ) , into visible 2-B cluster (u, v ) (u̸ = v ∈ I vis ), 
+
+L2,occ (C′ 
+
+> uv
+
+|Cu)
+
+L2,occ (Cuv |Cu) or L2,occ (C′
+
+> vu
+
+|Cu)
+
+L2,occ (Cvu |Cu) , into existing occluded 2-B cluster (u, v ) or (v, u ),
+
+L1({m}) Y
+
+> v∈I vis (A−m)
+
+L2(∅|{ m}, C v )L2(∅| Cv , {m}), new 1-B singleton unew ,
+
+L2,occ ({m}| Cu), new occluded 2-B singleton (u, v new ) or (vnew , u ),
+
+(S33) where the last branch evaluates the occluded 2-bounce factor matching the bounce order of (u, v new ) or (vnew , u ). 
+
+> •
+
+Step 1 ( swap , [S1, Eq. (28)]): Denote non-visible-1-bounce cluster likelihoods uniformly by gγ (Cγ ) (L0 for LoS, L2 for visible 2-bounce, L2,occ for occluded 2-bounce). Swapping m ∈ Cβ with m′ ∈ Cγ yields C′ 
+
+> β
+
+= ( Cβ \ { m}) ∪ { m′} and 
+
+C′ 
+
+> γ
+
+= ( Cγ \ { m′}) ∪ { m}; whenever Φu(C′
+
+> u
+
+) appears, it is evaluated holding all other clusters at their pre-swap states, 7giving five cases: 
+
+ρβ↔γ (m) = 
+
+
+
+gβ (C′ 
+
+> β
+
+)
+
+gβ (Cβ ) · gγ (C′ 
+
+> γ
+
+)
+
+gγ (Cγ ) , neither cluster is 1-B visible, 
+
+Φu(C′
+
+> u
+
+)Φu(Cu) · gγ (C′ 
+
+> γ
+
+)
+
+gγ (Cγ ) , u ∈ I vis and non-adjacent cluster γ,
+
+Φu(C′
+
+> u
+
+)Φu(Cu) · L2(C′ 
+
+> uv
+
+|C′
+
+> u
+
+, C v )
+
+L2(Cuv |C′
+
+> u
+
+, C v ) , u ∈ I vis and adjacent visible 2-B (u, v ) (sym. (v, u )), 
+
+Φu(C′
+
+> u
+
+)Φu(Cu) · L2,occ (C′ 
+
+> uv
+
+|C′
+
+> u
+
+)
+
+L2,occ (Cuv |C′
+
+> u
+
+) , u ∈ I vis and adjacent occluded 2-B (u, v ) (sym. (v, u )), 
+
+Φu1 (C′ 
+
+> u1
+
+)Φu1 (Cu1 ) · Φu2 (C′ 
+
+> u2
+
+)Φu2 (Cu2 ) · ζu1u2 , two visible 1-B clusters u1̸ = u2,
+
+(S34) where the cross-pair correction ζu1u2 removes the double counting between Φu1 and Φu2 :
+
+ζu1u2 ≜ L2(Cu1u2 |C′ 
+
+> u1
+
+, C ′ 
+
+> u2
+
+) L2(Cu2u1 |C′ 
+
+> u2
+
+, C ′ 
+
+> u1
+
+) L2(Cu1u2 |Cu1 , C u2 ) L2(Cu2u1 |Cu2 , C u1 )
+
+L2(Cu1u2 |C′ 
+
+> u1
+
+, C u2 ) L2(Cu2u1 |Cu2 , C ′ 
+
+> u1
+
+) L2(Cu1u2 |Cu1 , C ′ 
+
+> u2
+
+) L2(Cu2u1 |C′ 
+
+> u2
+
+, C u1 ) . (S35)  
+
+> •
+
+Step 2 ( relabel , [S1, Eq. (29)]): Keeping measurements inside C(l) fixed, the relative weight ˜w(γ) = ˆ w(Aγ )/ ˆw(A−l)
+
+across γ ∈ K l is 
+
+˜w(γ) = 
+
+
+
+L0(C(l))
+
+L0(∅) , γ = LoS cluster 0 (Z(−l)0 = ∅), 
+
+Φunew (C(l)), γ = standalone 1-B cluster unew ,
+
+L2(C(l)|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+)
+
+L2(∅|Z (1)  
+
+> u
+
+, Z(1)  
+
+> v
+
+) , γ = visible 2-B cluster (u, v ) (u̸ = v ∈ I vis , Z(2)( −l) 
+
+> uv
+
+= ∅), 
+
+L2,occ (C(l)|Z (1)  
+
+> u
+
+), γ = occluded 2-B cluster (u, v new ) or (vnew , u ) (u ∈ I vis ). 
+
+(S36)  
+
+> •
+
+Step 3 (burn-in merge-and-split MH, n ≤ Nburn ): Following [S2], proposals are accepted with simplified burn-in probability 
+
+min[1 , ˆw(A′)/ ˆw(A)] in [S1, Sec. IV-B]: 1) General scan-disjoint merge/split: Merging two scan-disjoint clusters Cβ , C γ into Cβ∪γ = Cβ ∪ Cγ yields 
+
+ˆw(Amerge )ˆw(A) = Φβ∪γ (Cβ∪γ ) L2(∅| Cβ , C γ ) L2(∅| Cγ , C β )Φβ (Cβ ) Φ γ (Cγ ) (two 1-B clusters) ,
+
+ˆw(Amerge )ˆw(A) = gβ∪γ (Cβ∪γ )
+
+gβ (Cβ ) gγ (Cγ ) (2-B/LoS clusters) , (S37) paired with a reverse k-means++ bisection split operator on multi-scan clusters |C| ≥ 2.2) Occluded 2-bounce pair merge/split: Merging two scan-disjoint 1-bounce clusters Cb, C g without active children into 
+
+(u, v new ) = Cb ∪ Cg (or (vnew , u )) anchored to u ∈ I vis yields 
+
+ˆw(Ab-merge )ˆw(A) = L2,occ (Cb ∪ Cg |Z (1)  
+
+> u
+
+) L2(∅| Cb, C g ) L2(∅| Cg , C b)Φb(Cb) Φ g (Cg ) . (S38) 
+
+D. Warm-Start 2-Bounce Cluster Matching and Geometric Inversion 
+
+In Algorithm S2, Steps 1–3 use the odometry initial poses s(0)  
+
+> k
+
+= [( p(0)  
+
+> k
+
+)T, α (0)  
+
+> k
+
+]T to extract the LoS cluster Z0 and visible 1-bounce clusters (with estimated landmark positions and most likely types {( ˆ xu, ˆψu)}), placing remaining measurements in the 2-bounce candidate pool PDB . For a scan-k measurement zm = [ d, θ, ϕ ]T ∈ P DB , define unit arrival and departure vectors 
+
+eRX ≜ [cos( α(0)  
+
+> k
+
++ θ), sin( α(0)  
+
+> k
+
++ θ)] T and eTX ≜ [cos( αBS + ϕ), sin( αBS + ϕ)] T. Steps 4 and 5 extract visible and occluded 2-bounce clusters sequentially as follows: 1) Step 4—Visible 2-bounce cluster matching (both endpoints known): Iterate over ordered visible pairs satisfying ( ˆψu, ˆψv ) ∈T2 (u̸ = v). For each scan, measurements zm ∈ P DB satisfying valid reflection geometry are tested via the predicted Mahalanobis distance: 
+
+d22,uv (m) ≜  zm − h ˆψu, ˆψv ( ˆ xu, ˆxv , s(0)  
+
+> k
+
+)TR−1ˆψu, ˆψv
+
+ zm − h ˆψu, ˆψv ( ˆ xu, ˆxv , s(0)  
+
+> k
+
+) < γ reproj , (S39) 8TABLE S-II CLOSED -F ORM INVERSION FORMULAS FOR OCCLUDED LANDMARK ˆxv ACROSS THE SIX CONFIGURATIONS IN ALGORITHM S2, S TEP 5Path Type η Known Bounce u Unknown Bounce v Auxiliary Point Closed-Form Estimate ˆxv                                                                      
+
+> (VA ,VA) 1st ( VA )2nd ( VA )2nd-order VA ˆx(2) =p(0)
+> k+deRX V( ˆ xu,ˆx(2) )(VA ,VA) 2nd ( VA )1st ( VA )2nd-order VA ˆx(2) =p(0)
+> k+deRX M( ˆ x(2) ; ˆ xu)(VA ,RP) 1st ( VA )2nd ( RP )—R(p(0)
+> k,eRX ,ˆxu, d )(VA ,RP) 2nd ( RP )1st ( VA )Unfolded point ˜x=pBS + ( d− ∥ ˆxu−p(0)
+> k∥)eTX V( ˆ xu,˜x)(RP ,VA) 1st ( RP )2nd ( VA )Unfolded point ˜x=p(0)
+> k+ ( d− ∥ ˆxu−pBS ∥)eRX V( ˆ xu,˜x)(RP ,VA) 2nd ( VA )1st ( RP )Mirrored RX p′
+> k=M(p(0)
+> k; ˆ xu)R(pBS ,eTX ,p′
+> k, d )
+
+retaining at most the minimum-distance match per scan; candidates spanning at least 2 scans and passing the likelihood check in [S1, Eq. (23)] are initialized as visible 2-bounce clusters Z(2)  
+
+> uv
+
+and removed from PDB .2) Step 5—Occluded 2-bounce inversion and clustering (one endpoint known, one unknown): For each visible landmark 
+
+( ˆ xu, ˆψu), iterate over compatible bounce orders ( u as 1st or 2nd bounce) and unknown endpoint types ψv ∈ T 1 forming 
+
+η ∈ T 2, processing remaining measurements in PDB in three sub-steps:  
+
+> •
+
+Step 5a (Single-measurement closed-form inversion): Define two elementary geometric operators—(i) for symmetric points a̸ = b, the BS virtual anchor V(a, b) across the perpendicular bisector of segment ab (with unit normal 
+
+n = ( b − a)/∥b − a∥); and (ii) for a path departing p0 along unit ray e and folding back to q with total length d,the scatterer intersection R(p0, e, q, d ) (matching [S1, Eq. (33)], with b = p0 − q): 
+
+V(a, b) ≜ pBS + 2 
+
+  a+b 
+
+> 2
+
+− pBS 
+
+Tn
+
+
+
+n, R(p0, e, q, d ) ≜ p0 + d2 − ∥ b∥2
+
+2( d + bTe) e. (S40) Under positive segment lengths and non-degenerate denominators, the six bounce-order and type configurations give candidate coordinates ˆxv ∈ R2 via (S40) and M, as listed in Table S-II.  
+
+> •
+
+Step 5b (Reprojection gating): Because inverting 2D ˆxv from 3D zm leaves 1 redundant geometric degree of freedom, substitute ˆxv back into the observation model to test the reprojection Mahalanobis distance (swapping ˆxu, ˆxv when 
+
+v is the 1st bounce): 
+
+d2reproj (m) ≜  zm − hη ( ˆ xu, ˆxv , s(0)  
+
+> k
+
+)TR−1
+
+> η
+
+ zm − hη ( ˆ xu, ˆxv , s(0)  
+
+> k
+
+) < γ reproj , (S41) filtering out inconsistent candidates that violate (S41).  
+
+> •
+
+Step 5c (Spatial clustering and validation): Group gated points ˆxv within radius rclust (at most one measurement per scan); clusters validated by L2,occ are initialized as occluded 2-bounce clusters and removed from PDB .APPENDIX DGEOMETRIC IDENTIFIABILITY , S AMPLER CONVERGENCE , F AST TYPE /I NFORMATION EVALUATION , AND CRAM ´ER -R AO 
+
+LOWER BOUNDS 
+
+This appendix corresponds to Sections III-A, IV-B, IV-C, V-A, and VI of [S1], presenting the noiseless geometric identifiability analysis, convergence justification of Theorem 2, occluded-landmark type elimination and block-diagonal information structure, and formulations of the 1-b Batch, 2-b Filtering, and 2-b Batch Cram´ er-Rao lower bounds (CRLBs). 
+
+A. Geometric Identifiability of 2-Bounce Landmark Pairs ([S1, Sec. III-A, Constraint (iii)]) 1) Unidentifiability When Both Endpoints Lack 1-Bounce Observations:  
+
+> •
+
+Wall–wall paths (VA , VA) : Let βu = ∠du, βv = ∠dv , and γk(x(2)  
+
+> uv
+
+) ≜ ∠ (x(2)  
+
+> uv
+
+− pk). Combining Table S-I with (S10) writes the scan-k observation vector as 
+
+hVA ,VA (xu, xv , sk) = 
+
+
+
+∥x(2)  
+
+> uv
+
+− pk∥
+
+wrap  γk(x(2)  
+
+> uv
+
+) − αk
+
+
+
+wrap  ϑuv + γk(x(2)  
+
+> uv
+
+) − αBS 
+
+ , ϑuv ≜ wrap  π + 2( βu − βv ). (S42) 9Equation (S42) shows that (xu, xv ) ∈ R4 enters all scans k solely through the scan-invariant 3D vector ζ(xu, xv ) ≜
+
+[( x(2)  
+
+> uv
+
+)T, ϑ uv ]T ∈ R3. Stacking Mobs ≥ 1 scans yields 
+
+∂h(VA ,VA) ,1: Mobs 
+
+∂(xu, xv ) = ∂h(VA ,VA) ,1: Mobs 
+
+∂ζ
+
+| {z }
+
+> 3Mobs ×3
+
+· ∂ζ(xu, xv )
+
+∂(xu, xv )
+
+| {z }
+
+> 3×4
+
+, (S43) whose rank is at most 3 < 4 for Mobs ≥ 1, so (xu, xv ) cannot be recovered from (VA , VA) measurements alone.  
+
+> •
+
+Hybrid paths (VA , RP) vs. (RP , VA) : Given a (VA , RP) pair (xu, xv ), set ˜xv ≜ M(xv ; xu). By orthogonality and involution of M(·; xu), ∥ ˜xv − pBS ∥ = ∥H(du)( xv − xu)∥ = ∥xv − xu∥ and M( ˜ xv ; xu) = xv . Substituting ( ˜ xv , xu)
+
+into the (RP , VA) row of Table S-I produces identical (hd, dRX , dTX ) across RX poses sk, causing bounce-order and mirror ambiguity. 
+
+2) Identifiability When At Least One Endpoint Has 1-Bounce Observations: Under noiseless observations with (xu, ψ u)
+
+known from 1-bounce paths, the remaining unknowns are xv ∈ R2 and ψv ∈ T 1. For a given ψv , Appendix C-D determines 
+
+xv under non-degenerate geometry. When ψv is unknown: if ψu = RP , restricting 2-bounce types to T2 (which omits (RP , RP) ) gives ψv = VA ; if ψu = VA ,a planar wall shifts its reflection point across RX positions whereas a point scatterer remains fixed, allowing (xv , ψ v ) to be distinguished from two or more non-collinear scans under generic non-degenerate geometry. When the bounce order (u, v )
+
+versus (v, u ) is also unknown, swapping the first and second bounces alters the correspondence between BS departure and RX arrival angles and is uniquely resolved across two or more non-collinear scans except in the orthogonal-wall case βu − βv ≡ ± π
+
+> 2
+
+(mod π) (90 ◦ corner). In that orthogonal case, commuting Householder reflections yield x(2)  
+
+> uv
+
+= x(2)  
+
+> vu
+
+= xu + xv − pBS and 
+
+ϑuv = ϑvu = 0 in (S42), so hVA ,VA (xu, xv , sk) ≡ hVA ,VA (xv , xu, sk) across all RX poses and the bounce order itself is indistinguishable under infinite-line VAs; nevertheless, both (VA , VA) rows of Table S-II still recover the identical coordinate 
+
+V(xu, x(2)  
+
+> uv
+
+) = M(x(2)  
+
+> uv
+
+; xu) = xv . Thus (xv , VA) remains uniquely identifiable even for 90 ◦ corners (samples assigned to 
+
+(u, v ) or (v, u ) yield the same VA estimate and are merged in [S1, Sec. V-B]). ■
+
+B. Justification of Theorem 2 (Asymptotic Convergence of the Inner DA Chain) 
+
+For a fixed trajectory s0: K , finiteness of total measurements implies that J is finite; under c(z) > 0, λψ (x) > 0, and 
+
+pD,b ∈ (0 , 1) , the approximated weight satisfies ˆw(A) > 0 for each A ∈ J [S1, Theorem 2]. Let π(A) ≡ ˆp(A| s0: K , Z1: K ) ≜
+
+ˆw(A)/ P 
+
+> A′∈J
+
+ˆw(A′) denote the conditional target distribution and K = Krelabel Kswap Kmove the post-burn-in transition kernel. 1) Stationarity: In move ([S1, Eq. (27)]), singleton anchors with non-empty 2-bounce children permit only operation (i) (self-transition with probability 1); otherwise removing m leaves the same remainder A−m, so Mmove (m; A) = Mmove (m; A′)
+
+and π(A)Pmove (A → A ′) = π(A′)Pmove (A′ → A ). In swap ([S1, Eq. (28)]), the symmetric denominator ˆw(A) + ˆ w(A′)
+
+satisfies detailed balance. In relabel ([S1, Eq. (29)]), fixing A−l yields identical candidate label sets Kl and normalizing sums in both directions. Hence K admits π as its stationary distribution. 2) Irreducibility: Let A0 ∈ J denote the singleton partition where each measurement forms an independent 1-bounce cluster. From a given A ∈ J, applying move empties non-empty 2-bounce clusters (releasing active 2-bounce anchor constraints) and splits remaining LoS and multi-scan 1-bounce clusters into singletons, reaching A0 in finitely many steps with positive probability. Reversing the sequence (forming C′
+
+> 0
+
+, 1-bounce clusters, visible 2-bounce clusters, and occluded 2-bounce clusters) reaches a target A′ ∈ J with positive probability. 3) Aperiodicity: At each A ∈ J, each local Gibbs step retains the current state with positive probability, so K(A → A ) > 0.By the finite-state Markov chain ergodic theorem [S3], [S6], Kt(A(0) → · ) converges asymptotically in total variation to π(·)
+
+as t → ∞ from A(0) ∈ J. Note that this property characterizes the inner DA Markov chain conditioned on s0: K under the approximated weight π(A); running a finite sweep count Tsweep in alternation with conditional MAP GraphSLAM constitutes a tractable approximate inference scheme. ■
+
+C. Occluded Type Elimination, Tree DP, and Block-Diagonal Landmark Information Matrix 1) Occluded Type Elimination and O(nm) Tree DP ([S1, Sec. IV-C]): Within each coupled subset Gm, the participating landmarks belong to non-empty 2-bounce clusters and satisfy ψ ∈ T 1. Since each v ∈ G m ∩ I occ connects to a single visible landmark u ∈ G vis  
+
+> m
+
+≜ Gm ∩ I vis , collect the occluded set anchored at u as Bu ⊆ I occ and let L2,occ (v; ψu, ψ v ) denote (S32) for 10 the active bounce order (u, v ) or (v, u ), where the first and second arguments always denote the anchor type ψu and occluded type ψv , respectively (vanishing if ψu = ψv = RP ). Summing out Bu analytically in O(Nocc ) total time yields the collapsed vertex weights 
+
+¯L1(u; ψu) ≜ L1(Z(1)  
+
+> u
+
+; ψu) Y
+
+> v∈B u
+
+X 
+
+> ψv∈T 1
+
+L2,occ (v; ψu, ψ v )=
+
+
+
+L1(Z(1)  
+
+> u
+
+; VA) Y
+
+> v∈B u
+
+
+
+L2,occ (v; VA , VA) + L2,occ (v; VA , RP) 
+
+
+
+, ψ u = VA ,
+
+L1(Z(1)  
+
+> u
+
+; RP) Y
+
+> v∈B u
+
+L2,occ (v; RP , VA) , ψu = RP . (S44) After sampling ψGvis  
+
+> m
+
+from the reduced nm = |G vis  
+
+> m
+
+|-node visible core, each occluded type is drawn independently via 
+
+P (ψv |ψu, A, s0: K , Z1: K ) = L2,occ (v; ψu, ψ v )/ P  
+
+> ψ′
+> v∈T 1
+
+L2,occ (v; ψu, ψ ′ 
+
+> v
+
+) (with ψv = VA when ψu = RP ). When Gvis  
+
+> m
+
+forms an acyclic tree rooted at rroot with edge factors ξuc (ψu, ψ c) (ξuc (RP , RP) = 0 ), backward dynamic programming evaluates subtree partition sums from leaves to root in O(nm) time: 
+
+Zu(ψu) = ¯L1(u; ψu) Y
+
+> c∈children( u)
+
+
+
+ξuc (ψu, VA) Zc(VA) + ξuc (ψu, RP) Zc(RP) 
+
+
+
+, ψu ∈ T 1, (S45) followed by top-down sampling of ψrroot via Zrroot (ψ) and each ψc via ξuc (ψu, ψ c)Zc(ψc).For non-tree subgraphs, unicyclic components reduce to two tree passes in O(nm) time by conditioning on one loop vertex, and cliques permit nm + 1 valid assignments (at most one RP ). General cyclic partition-function summation is #P -complete [S7]; in the indoor scenarios evaluated in [S1], double-bounce path loss and geometric occlusion keep coupled visible components small ( nm < 10 ), allowing direct enumeration, whereas larger cyclic components in denser scenes can be approximated via local Gibbs sampling. 
+
+2) Block-Diagonal Structure of Ωxx ([S1, Sec. V-A]): In the conditional GraphSLAM LS cost [S1, Eq. (36)], landmark priors and 1-bounce residuals depend only on a single landmark xi, contributing solely to the 2 × 2 diagonal blocks of Ωxx . Only non-empty 2-bounce factors (u, v ) ∈ E 2 produce off-diagonal 2 × 2 blocks P 
+
+> k
+
+HT
+
+> 2,uv,k,u
+
+R−1 
+
+> ψu,ψ v
+
+H2,uv,k,v . Because distinct 2-bounce coupled subsets G+
+
+> m1
+
+̸ = G+ 
+
+> m2
+
+share no pairs in E2, all off-diagonal blocks between distinct subsets vanish, rendering 
+
+Ωxx = blkdiag 
+
+
+
+Ω(1) xx , . . . , Ω(M+)xx 
+
+
+
+, (S46) when confirmed landmarks are ordered by G+1 , . . . , G+ 
+
+> M+
+
+. Thus inverting Ωxx in the Schur complement scales as O  P M+ 
+
+> m=1
+
+|G +
+
+> m
+
+|3
+
+rather than O(κ3). ■
+
+D. Cram´ er-Rao Lower Bounds (1-b Batch, 2-b Filtering, and 2-b Batch) 
+
+This subsection corresponds to Section VI of [S1] and derives the expressions and information-monotonicity properties of the 
+
+2-b Batch CRLB , 1-b Batch CRLB , and 2-b Filtering CRLB . In the Monte Carlo (MC) ray-tracing experiments of [S1, Sec. VI], the sensor trajectory s0: K and landmarks x1: nobs (nobs = nvis + nocc ) are deterministic unknown parameters, whereas the initial-pose error, body-frame odometry increments, and multipath channel measurements are subject to independent zero-mean Gaussian noise. Under clutter-free measurements with known data association and known landmark types [S10], [S2], [S9], order the nvis 
+
+1-bounce-visible landmarks x1: nvis ahead of the nocc 1-bounce-occluded landmarks xnvis +1: nobs . For a prefix horizon 1: t
+
+(t ∈ { 1, . . . , K }), stack the joint parameter vector as 
+
+q1: t ≜ sT
+
+> 0: t
+
+, xT 
+
+> 1
+
+, . . . , xT
+
+> nobs
+
+T ∈ R3( t+1)+2 nobs , (S47) recovering the full-batch parameter vector at t = K. When the initial pose prior is specified at the first measurement scan k = 1 
+
+(as in [S1, Sec. VI]), the trajectory subvector starts at s1 with covariance P1,prior and transitions over k = 2 , . . . , t , yielding the same block structure below. 
+
+1) Explicit Fisher Information Matrix (FIM) Construction: Over prefix 1: t, the full double-bounce joint-SLAM FIM evaluated at the true parameter vector q1: t is the sum of four symmetric positive-semidefinite (PSD) matrices: 
+
+J1: t = Jodom ,1: t + JLoS ,1: t + JSB ,1: t + JDB ,1: t. (S48) 11 Let S0,k , Sm,k , S1,i,k , and S2,uv,k denote binary selection matrices extracting sk, [sT
+
+> k−1
+
+, sT 
+
+> k
+
+]T, [sT 
+
+> k
+
+, xT 
+
+> i
+
+]T, and [sT 
+
+> k
+
+, xT 
+
+> u
+
+, xT 
+
+> v
+
+]T from 
+
+q1: t, respectively. Using the motion Jacobian Fk−1 in (S2) and the observation Jacobians H0,k , H1,i,k ≜ [H1,i,k, S, H1,i,k, L] ∈
+
+R3×5, and H2,uv,k ≜ [H2,uv,k, S, H2,uv,k, L] ∈ R3×7 from Appendix A, the four FIM terms are given by 
+
+Jodom ,1: t = ST
+
+> 0,0
+
+P −10,prior S0,0 +
+
+> t
+
+X
+
+> k=1
+
+ST 
+
+> m,k
+
+GT
+
+> k−1
+
+Q−1
+
+> k−1
+
+Gk−1 Sm,k , Gk−1 ≜  − Fk−1, I3
+
+, (S49) 
+
+JLoS ,1: t =
+
+> t
+
+X
+
+> k=1
+
+ω0,k ST
+
+> 0,k
+
+HT
+
+> 0,k
+
+R−1LoS H0,k S0,k , (S50) 
+
+JSB ,1: t =
+
+> t
+
+X
+
+> k=1
+> nvis
+
+X
+
+> i=1
+
+ω1,i,k ST
+
+> 1,i,k
+
+HT
+
+> 1,i,k
+
+R−1 
+
+> ψi
+
+H1,i,k S1,i,k , (S51) 
+
+JDB ,1: t =
+
+> t
+
+X
+
+> k=1
+> nobs
+
+X 
+
+> u,v =1 , u ̸=v
+> (ψu,ψ v)∈T 2
+
+ω2,uv,k ST
+
+> 2,uv,k
+
+HT
+
+> 2,uv,k
+
+R−1 
+
+> ψu,ψ v
+
+H2,uv,k S2,uv,k . (S52) In (S49), Jodom ,1: t captures the trajectory information from the initial prior and odometry increments, with zero landmark block [Jodom ,1: t]x,x = 0 since landmarks carry no prior distribution (unlike unconditional Bayesian bounds averaged over random state priors [S8]). The weights ω0,k , ω 1,i,k , ω 2,uv,k ∈ [0 , 1] equal the detection probabilities pD,0(sk), pD,1( ˜ xi, sk), and 
+
+pD,2( ˜ xu, ˜xv , sk) under a parametric field-of-view model [S9], and take binary visibility values ω ∈ { 0, 1} under the ray-tracing channel in [S1, Sec. VI]. Because data association and landmark types are known without clutter, J1: t upper-bounds the Fisher information under unknown data association ( Jknown -DA ⪰ Junknown -DA ), so its inverse serves as a reference estimation-error lower bound for unbiased estimators under standard regularity conditions [S10]. 
+
+2) Identifiable Subspace Screening and the Three Error Bounds: Because no prior distribution is imposed on landmarks, combining with the identifiability conditions of Appendix D-A defines the identifiable landmark subset over prefix 1: t as 
+
+Isolv (J1: t) ≜ I(1) solv ,1: t ∪
+
+n
+
+v > n vis : λmin 
+
+ [J1: t]xv ,xv
+
+ > 0 with an anchor u ∈ I (1) solv ,1: t
+
+o
+
+, (S53) where I(1) solv ,1: t ≜ i ≤ nvis : λmin 
+
+ [JSB ,1: t]xi,xi
+
+ > 0 denotes visible landmarks with full-rank 1-bounce information. Let ¯J1: t
+
+denote the nonsingular FIM constructed from observations involving Isolv (J1: t) and restricted to (s0: t, Isolv (J1: t)) . The three CRLBs in [S1, Sec. VI] are defined as follows: 1) 2-b Batch CRLB: Set t = K, form J(2 -b) 1: K ≜ J1: K , and invert Σ(2 -b) ≜ ( ¯J(2 -b) 1: K )−1 (which covers the nobs observable landmarks over the full batch in [S1, Sec. VI]). The per-scan position error bound (PEB), heading error bound (HEB), and landmark error bound (LEB) are 
+
+PEB (2 -b)  
+
+> k
+
+=
+
+q
+
+tr  [Σ(2 -b) ]pk ,pk
+
+, HEB (2 -b)  
+
+> k
+
+=
+
+q
+
+[Σ(2 -b) ]αk ,α k , LEB (2 -b)  
+
+> i
+
+=
+
+q
+
+tr  [Σ(2 -b) ]xi,xi
+
+. (S54) 2) 1-b Batch CRLB: Omit the 2-bounce contributions ( JDB ,1: K = 0) and occluded landmarks x2 ≜ xnvis +1: nobs , forming the 1-bounce batch FIM on q1 ≜ [sT 
+
+> 0: K
+
+, xT 
+
+> 1: nvis
+
+]T:
+
+J(1 -b) 1: K ≜ Jodom ,1: K + JLoS ,1: K + JSB ,1: K
+
+ 
+
+> q1,q1
+
+, Σ(1 -b) ≜   ¯J(1 -b) 1: K
+
+−1. (S55) Extracting the diagonal blocks of Σ(1 -b) as in (S54) yields PEB (1 -b)  
+
+> k
+
+, HEB (1 -b)  
+
+> k
+
+, and LEB (1 -b)  
+
+> i
+
+(in deep-NLoS scans where ω0,k = ω1,i,k = 0 , J(1 -b) 1: K relies solely on odometry transitions). 3) 2-b Filtering CRLB: For causal estimators conditioned on Z1: k, evaluate J(2 -b) 1: k ≜ J1: k for k = 1 , . . . , K , restrict to s0: k
+
+and Isolv (J(2 -b) 1: k ), invert Σfilt 1: k ≜ ( ¯J(2 -b) 1: k )−1, and extract the scan-k pose block: 
+
+PEB filt  
+
+> k
+
+=
+
+q
+
+tr  [Σfilt 1: k]pk ,pk
+
+, HEB filt  
+
+> k
+
+=
+
+q
+
+[Σfilt 1: k]αk ,α k . (S56) Eliminating past poses s0: k−1 and landmarks from ¯J(2 -b) 1: k via the Schur complement yields the recursive filtering information matrix evaluated along the deterministic trajectory [S8]. Landmarks becoming observable over time are included progressively through Isolv (J(2 -b) 1: k ).12 For a scan subset K ⊆ { 1, . . . , K } (the full trajectory or a visibility stage R1–R3), the root-mean-square (RMS) aggregated bounds in [S1, Figs. 7 and 8] are 
+
+PEB (·) 
+
+> K
+
+=
+
+s 1
+
+|K| 
+
+X
+
+> k∈K
+
+ PEB (·)
+
+> k
+
+2, HEB (·) 
+
+> K
+
+=
+
+s 1
+
+|K| 
+
+X
+
+> k∈K
+
+ HEB (·)
+
+> k
+
+2. (S57) 
+
+3) Information Monotonicity (2-Bounce Gain and Batch-vs.-Filtering Ordering): a) 2-Bounce Information Gain With Unknown Occluded Landmarks: Partition q1: K = [ qT 
+
+> 1
+
+, xT 
+
+> 2
+
+]T into q1 = [ sT 
+
+> 0: K
+
+, xT 
+
+> 1: nvis
+
+]T
+
+and occluded landmarks x2 = xnvis +1: nobs , and split JDB ,1: K into visible-only 2-bounce information blkdiag( Dvis , 0) (Dvis ⪰
+
+0) and occluded-involving information Jocc DB =
+
+"
+
+A11 A12 
+
+AT 
+
+> 12
+
+A22 
+
+#
+
+⪰ 0 (with J22 = A22 ≻ 0 under Appendix D-A): 
+
+J(2 -b) 1: K =
+
+"
+
+J(1 -b) 1: K + Dvis + A11 A12 
+
+AT 
+
+> 12
+
+A22 
+
+#
+
+. (S58) Taking the Schur complement of x2 gives the marginal FIM on q1, ˜J(2 -b) 11 ≜ J11 −J12 J−122 JT
+
+> 12
+
+, which satisfies ˜J(2 -b) 11 −J(1 -b) 1: K =
+
+Dvis + ( A11 − A12 A−122 AT
+
+> 12
+
+). For a vector v conformable with q1, positive semidefiniteness of Jocc DB implies 
+
+vT A11 − A12 A−122 AT
+
+> 12
+
+v =
+
+h
+
+vT −vTA12 A−122 
+
+i "
+
+A11 A12 
+
+AT 
+
+> 12
+
+A22 
+
+# " 
+
+v
+
+−A−122 AT
+
+> 12
+
+v
+
+#
+
+≥ 0. (S59) Hence ˜J(2 -b) 11 ⪰ J(1 -b) 1: K and ( ˜J(2 -b) 11 )−1 ⪯ (J(1 -b) 1: K )−1 whenever nonsingular, indicating that, in terms of Fisher information, incorporating multi-scan 3D 2-bounce measurements does not increase the theoretical PEB, HEB, or visible-landmark LEBs even when unknown occluded landmarks x2 are jointly estimated. 
+
+b) Batch-vs.-Filtering Ordering and Terminal Equality: For scan k ∈ { 1, . . . , K }, partition the identifiable full-batch variables into the causal prefix subset q≤k (comprising s0: k and Isolv (J(2 -b) 1: k )) and the complementary future subset q>k 
+
+(comprising sk+1: K and landmarks first becoming identifiable after scan k). Since motion factors and multipath observations over scans k + 1: K, together with earlier prefix observations involving landmarks in q>k , contribute a PSD increment 
+
+∆J>k =
+
+"
+
+B11 B12 
+
+BT 
+
+> 12
+
+B22 
+
+#
+
+⪰ 0 (with B22 ≻ 0 because ¯J(2 -b) 1: K ≻ 0), eliminating q>k via the Schur complement yields 
+
+˜J(2 -b)  
+
+> ≤k
+
+= ¯J(2 -b) 1: k +  B11 − B12 B−122 BT
+
+> 12
+
+ ⪰ ¯J(2 -b) 1: k , (S60) by the same quadratic-form argument as (S59). Inverting both sides gives 
+
+PEB (2 -b)  
+
+> k
+
+≤ PEB filt  
+
+> k
+
+, HEB (2 -b)  
+
+> k
+
+≤ HEB filt  
+
+> k
+
+, ∀k ∈ { 1, . . . , K }, (S61) with equality at the terminal scan k = K (q>K = ∅, ˜J(2 -b)  
+
+> ≤K
+
+= ¯J(2 -b) 1: K ), matching the convergence of the 2-b Batch and 2-b Filtering CRLB curves at k = K in [S1, Fig. 7(a)]. ■
+
+APPENDIX EALGORITHM PSEUDOCODE 
+
+This appendix summarizes the procedural pseudocode for the three algorithms in [S1, Secs. IV and V]: double-bounce data association and landmark type sampling (Algorithm S1), warm-start pre-clustering (Algorithm S2), and the overall double-bounce multi-type batch radio SLAM procedure (Algorithm S3). 
+
+Algorithm S1: Double-Bounce DA and Landmark Type Sampling 
+
+Input: Z1: K , s0: K , initial Ain , sweep count Tsweep , burn-in indicator bburn ∈ { 0, 1}.
+
+Output: Augmented DA sample ˜A = ( A⋆, ψ⋆).1: Set A ← A in ;2: for sw = 1 : Tsweep do 
+
+3: Run single-measurement Gibbs sweep via [S1, Eqs. (27)–(28)]; 4: Run cluster-relabeling Gibbs sweep via [S1, Eq. (29)]; 5: if bburn = 1 then Run merge-and-split MH sweep ([S1, Sec. IV-B, Step 3]); end if 
+
+6: end for 
+
+7: Set A⋆ ← A and sample ψ⋆ via [S1, Eqs. (31)–(32)]. 
+
+13 Algorithm S2: Warm-Start Pre-Clustering 
+
+Input: Z1: K , s(0) 0: K , thresholds (τϕ, SB , γ reproj , r clust ).
+
+Output: Initial DA partition A(0) .1: Gate LoS measurements per scan into Z0;2: Split remaining measurements via [S1, Eq. (33)] into 1-bounce candidates PSB (eϕ, SB < τ ϕ, SB ) and 2-bounce candidates PDB ;3: Cluster PSB within radius rclust and select visible 1-bounce clusters {Z (1)  
+
+> u
+
+} via L1; move leftovers to PDB ;4: Match PDB across visible cluster pairs via L2 to extract visible 2-bounce clusters {Z (2)  
+
+> uv
+
+} (Appendix C-D); 5: Invert and cluster PDB per visible anchor u, selecting occluded 2-bounce clusters via L2,occ (Appendix C-D and Table S-II); 6: Set remaining points in PDB as 1-bounce singletons and index A(0) .
+
+Algorithm S3: Double-Bounce Multi-Type Batch Radio SLAM 
+
+Input: Z1: K , u0: K−1, priors, Nburn , Γ, Tsweep .
+
+Output: (ϵ0: K , P0: K ) and multi-type PMB map. 1: Propagate s(0) 0: K via [S1, Eq. (1)] and construct A(0) via Algorithm S2; 2: for n = 1 : Nburn + Γ do 
+
+3: Set bburn ← I(n ≤ Nburn ) and draw ˜A(n) = ( A(n), ψ(n)) from (s(n−1) 0: K , A(n−1) , T sweep , b burn ) via Algorithm S1; 4: Minimize [S1, Eq. (36)] to obtain (ϵ(n)0: K , P (n)0: K , {(μ(n) 
+
+> i
+
+, C(n) 
+
+> i
+
+)}) ([S1, Sec. V-A]), and set s(n)0: K ← ϵ(n)0: K ;5: end for 
+
+6: Fuse the last Γ samples via [S1, Eqs. (38)–(40)] to output final estimates. 
+
+Implementation Note: In Algorithm S2, the default warm-start thresholds are τϕ, SB = 8 ◦ (expanding smoothly up to 15 ◦ with a 
+
+1.5σϕ noise margin along the trajectory to accommodate dead-reckoning drift), γreproj = 25 , and rclust ∈ [1 .2, 1.8] m (1.6 m 
+
+for VAs, 1.2 m for RPs, and 1.5 m and 1.8 m for occluded 2-bounce inversions in the RT simulation and 60 GHz dataset, respectively). Following standard simulated-annealing warm-up practice [S11], during the first 3–4 burn-in DA sampling steps of Algorithm S3, the measurement covariance Rη is multiplied by fixed decreasing factors ( [4 .5, 2.7, 1.8, 1.3] in RT regimes G1/G3, [1 .5, 1.3, 1.2, 1.1] in G2/G4, and [3 .0, 2.0, 1.4] in the 60 GHz dataset), with the identical warm-up schedule applied to the 1-b Batch SLAM baseline, before strictly restoring nominal covariances for the remaining burn-in iterations, all GraphSLAM updates, and all Γ post-burn-in samples. REFERENCES [S1] Z. Duan, J. Fan, Y. Fu, S. Zhai, and J. Luo, “Double-bounce multi-type landmarks batch radio SLAM via MCMC and graph-based optimization,” submitted for publication, 2026. [S2] Y. Ge, O. Kaltiokallio, Y. Xia, ´ A. F. Garc´ ıa-Fern´ andez, H. Kim, J. Talvitie, M. Valkama, H. Wymeersch, and L. Svensson, “Batch SLAM with PMBM data association sampling and graph-based optimization,” IEEE Trans. Signal Process. , vol. 73, pp. 2139–2153, May 2025. [S3] Y. Xia, ´ A. F. Garc´ ıa-Fern´ andez, and L. Svensson, “Markov chain Monte Carlo multiscan data association for sets of trajectories,” IEEE Trans. Aerosp. Electron. Syst. , vol. 60, no. 6, pp. 7804–7819, Dec. 2024. [S4] E. Leitinger, A. Venus, B. Teague, and F. Meyer, “Data fusion for multipath-based SLAM: Combining information from multiple propagation paths,” 
+
+IEEE Trans. Signal Process. , vol. 71, pp. 4011–4028, Sep. 2023. [S5] X. Li, B. J. B. Deutschmann, E. Leitinger, and F. Meyer, “Adaptive multipath-based SLAM for distributed MIMO systems,” IEEE Trans. Wireless Commun. , vol. 25, pp. 16931–16946, 2026. [S6] G. O. Roberts and A. F. M. Smith, “Simple conditions for the convergence of the Gibbs sampler and Metropolis-Hastings algorithms,” Stoch. Process. Their Appl. , vol. 49, no. 2, pp. 207–216, Feb. 1994. [S7] M. Dyer and C. Greenhill, “The complexity of counting graph homomorphisms,” Random Struct. Algorithms , vol. 17, no. 3–4, pp. 260–289, Oct. 2000. [S8] P. Tichavsk´ y, C. H. Muravchik, and A. Nehorai, “Posterior Cram´ er-Rao bounds for discrete-time nonlinear filtering,” IEEE Trans. Signal Process. ,vol. 46, no. 5, pp. 1386–1396, May 1998. [S9] B. J. B. Deutschmann, X. Li, F. Meyer, and E. Leitinger, “Posterior Cram´ er-Rao bounds on localization and mapping errors in distributed MIMO SLAM,” in Proc. Asilomar Conf. Signals, Syst., Comput. , Pacific Grove, CA, USA, Oct. 2025, pp. 1–5. [S10] S. M. Kay, Fundamentals of Statistical Signal Processing: Estimation Theory . Englewood Cliffs, NJ, USA: Prentice Hall, 1993. [S11] R. M. Neal, “Annealed importance sampling,” Stat. Comput. , vol. 11, no. 2, pp. 125–139, Apr. 2001. 
+
+14

@@ -1,0 +1,604 @@
+Title: DALIO: Degeneracy-Aware, Efficient LiDAR-Inertial Odometry with Adaptive Multi-Resolution Mapping
+
+URL Source: https://arxiv.org/pdf/2611.40511v2
+
+Published Time: Thu, 03 Dec 2026 03:16:05 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+> 1
+
+# DALIO: Degeneracy-Aware, Efficient LiDAR-Inertial Odometry with Adaptive Multi-Resolution Mapping 
+
+Haoda Zhu ∗, Fangcheng Zhu ∗, Yuhao Fang, Jiale Han, Yunfan Ren, Siqi Liang, Longji Yin, Jie Mei, and Fu Zhang †
+
+Abstract —This paper presents DALIO, a novel LiDAR-inertial odometry (LIO) framework that achieves robust localization across diverse environments while significantly reducing compu-tational complexity. Embodying a “Computation on Demand” philosophy, DALIO introduces a degeneracy-aware batch se-lection module that dynamically adjusts the number of points used for scan registration based on real-time assessments of environmental constraints. Additionally, DALIO incorporates a degeneracy suppression method that filters out the influence of measurements along poorly constrained directions, thereby preventing noise in degenerate modes from corrupting the state update and improving overall estimation stability. Furthermore, DALIO employs MultiMap, an adaptive multi-resolution map-ping strategy that preserves essential raw point data while selectively refining map resolution, effectively reducing memory usage and enabling accurate localization in both large-scale and small-scale settings. Extensive evaluations on public datasets, multiple UAV platforms, and resource-constrained embedded systems show that DALIO maintains competitive localization accuracy while reducing runtime by up to 68% compared with FAST-LIO2 and preserving real-time performance across diverse hardware platforms. 
+
+Index Terms —LiDAR perception, localization, sensor fusion, simultaneous localization and mapping (SLAM). 
+
+I. I NTRODUCTION 
+
+# RECENT advancements in LiDAR technology and the decreasing cost of sensors [1] have significantly ex-panded the adoption of LiDAR-inertial odometry beyond au-tonomous driving. Compact and affordable LiDAR sensors are now widely deployed on various mobile platforms, such as unmanned aerial vehicles (UAVs) [2] and handheld mapping equipment [3], enabling precise localization in GPS-denied environments. However, these platforms typically operate un-der stringent hardware constraints, including limited computa-tional resources and memory capacity. At the same time, they must run multiple essential modules, such as perception [4], planning [5], and control [6] in parallel with localization. This makes it critical for LIO systems to minimize computational 
+
+> ∗
+
+Equal contribution. 
+
+> †
+
+Corresponding author: Fu Zhang (e-mail: fuzhang@hku.hk; phone: +852 3917 7909; address: HW 7–10, The University of Hong Kong, Hong Kong SAR, China). This research is supported by Smart Traffic Fund (ref: PSRI/69/2306/RA). Haoda Zhu, Fangcheng Zhu, Jiale Han, Yunfan Ren, Siqi Liang, Longji Yin, and Fu Zhang are with the Department of Mechanical Engineering, The University of Hong Kong, Hong Kong SAR, China. Yuhao Fang and Jie Mei are with the School of Intelligence Science and Engineering, Harbin Institute of Technology, Shenzhen, China. 0m/s 5m/s 
+
+> Localization
+> Mapping
+
+b.Indoor Flight c.Multi Resolution Map 
+
+Trajectory 
+
+a.Outdoor Flight 
+
+Fig. 1. a. Fast autonomous navigation using DALIO on a UAV, achieving stable mapping in both indoor and outdoor environments. The trajectory is color-coded by velocity. b. Indoor flight trajectory and mapping result. c. Multi-resolution map visualization: green points indicate low resolution, red points indicate high resolution. 
+
+load while maintaining high localization accuracy to ensure system responsiveness and stability. Early methods such as LOAM [7] and LOAM-Livox [8] employ feature extraction for real-time localization and mapping. Feature extraction and registration can nevertheless consume substantial resources on compute-limited platforms. To support real-time localization in complex and unstructured environments, recent approaches such as FAST-LIO2 [9] eliminate explicit feature extraction to reduce computational overhead. Moreover, FAST-LIO2 uses an incremental k-d tree [10] to enhance the efficiency of point cloud registration and map management. Additionally, FASTER-LIO [11] implements hash-based mapping structures to accelerate nearest-neighbor searches, further decreasing computational complexity. Nonetheless, several critical chal-lenges remain unresolved: (1) Current LIO methods still consume considerable com-putational resources, limiting onboard capacity for other essential modules. Reducing runtime and memory usage without compromising localization accuracy remains cru-cial for small robotic platforms. (2) The limited field-of-view (FOV) and mounting config-arXiv:2611.40511v2 [cs.RO] 2 Dec 2026 2
+
+urations of LiDAR sensors often cause degeneracy in point cloud registration, leading to degraded localization accuracy. (3) Existing LIO methods typically require meticulous pa-rameter tuning due to variations between indoor and outdoor environments, limiting their general applicabil-ity and robustness. As shown in Fig. 1, such complex transitions remain a major challenge. To address these challenges, we propose DALIO, alightweight LIO framework optimized for low-cost embedded hardware and robust performance across diverse environments. Fig. 1 illustrates DALIO deployed on a UAV, achieving stable real-time localization. The key contributions of this work include: 1) Degeneracy-Aware Batch Selector: We propose a novel degeneracy-aware batch selector that segments the point cloud into multiple batches and adaptively identifies the minimal number of batches necessary for stable localization. By selectively utilizing only essential points for scan matching, this method substantially reduces computational costs while maintaining robustness under degenerate conditions. 2) Degeneracy Suppression Method: We introduce a degen-eracy suppression method within the error-state Kalman filter (ESKF) framework that projects unreliable LiDAR sensitivity away from weakly constrained pose direc-tions during the measurement update. This improves short-term stability and robustness when LiDAR mea-surements lack sufficient structure. 3) MultiMap: We develop an adaptive multi-resolution voxel map that adjusts resolution based on environmen-tal geometry and prevents redundant updates in well-explored areas. This design maintains low memory usage and consistent performance with minimal parameter tuning across diverse environments. 4) Extensive Evaluation: We validate DALIO using public datasets and multiple real-world platforms, including UAV flights up to 8 m /s. Results show that DALIO maintains competitive localization accuracy with sub-stantially lower computational cost, enabling real-time performance on low-power embedded hardware. II. R ELATED WORK 
+
+A. Efficient LiDAR-Inertial Odometry 
+
+Recent LiDAR-inertial odometry (LIO) research prioritizes computational efficiency through optimized mapping and reg-istration. FAST-LIO2 directly registers raw points without explicit feature extraction and uses an incremental k-d tree (ikd-Tree) for map maintenance; tree rebalancing introduces additional overhead. Hash-based alternatives such as FASTER-LIO [11] and iG-LIO [12] avoid tree rebalancing. DLIO [13] improves lightweight direct LIO through continuous-time motion correction. LoLa-SLAM [14] reduces latency through continuous scan slicing and concurrent matching. Crucially, existing fixed-quantity point selection strategies cause exces-sive computation in feature-rich scenes and reduced robust-ness in degenerate ones. Addressing this, DALIO employs a degeneracy-aware batch selector to dynamically minimize the point batches required for robust localization, optimizing computational effort on resource-constrained platforms. 
+
+B. Degeneracy Detection in LIO 
+
+Degeneracy arises in geometrically featureless environ-ments, such as corridors or open fields, where sparse con-straints compromise localization. Various strategies have been proposed to mitigate this: Zhang et al. [15] integrated degen-eracy detection into the optimization framework to improve consistency; X-ICP [16] analyzes point cloud structure during registration to enhance robustness; Lim et al. [17] adapt vox-elization parameters to prevent divergence in confined spaces; and DALI-SLAM [18] detects LiDAR feature degeneracy in its front-end odometry module and mitigates its influence through an ESKF-based update strategy. In multi-robot contexts, Zhu et al. [19, 20] utilized collaborative observations to compensate for single-UAV measurement degeneracy. DALIO differs from these works by coupling degeneracy analysis with computation allocation: it stops point processing once the selected batch prefix provides sufficient constraints, and applies the ESKF-compatible suppression update only when the full scan remains weakly constrained. This design reduces unnecessary compu-tation in well-constrained frames while preserving robustness in degenerate ones. 
+
+C. Multi-Resolution Map Representations 
+
+Multi-resolution mapping balances detail preservation with memory efficiency. Hierarchical structures have been applied in reconstruction (e.g., OGN [21], HSP [22]) and path planning (e.g., ROG-Map [23]). In the context of LIO, VoxelMap [24] combines hash tables with octrees and maintains plane parameters and their uncertainty. It supports coarse planar rep-resentations from sparse observations and limits plane updates after uncertainty converges, while retaining recent points to monitor changes. MultiMap instead retains representative raw points and uses an initial planarity test to control subdivision. Our map-only ablation evaluates the resulting trade-off among map size, runtime, and localization accuracy.                                                      
+
+> TABLE I SOME IMPORTANT NOTATIONS
+> Notation Explanation
+> x,bx,¯x,˜xThe true, predicted, updated, and error states, respec-tively.
+> GRIOrientation of the body frame Iin the global frame G.
+> GpIPosition of the body frame Iin the global frame G.
+> GvIVelocity of the body frame Iin the global frame G.
+> IRL,IpL,ITLThe extrinsic parameters from LiDAR to IMU, where
+> ITL∈SE (3) is the 4×4transformation matrix composed of IRLand IpL.
+> GgThe gravity vector in the global frame.
+> ωm,amIMU gyroscope and accelerometer measurements.
+> ng,naWhite noise of gyroscope and accelerometer measure-ments.
+> bg,baGyroscope and accelerometer bias.
+> nbg,nbaGaussian noise driving the random walk of bgand ba.3
+
+# system overview 
+
+LiDAR 
+
+> 10~100Hz
+
+IMU 
+
+> 100-400 Hz
+
+Forward Propagation Backward Propagation State update (ESKF )Odometry 
+
+> 10-100 Hz
+
+Degeneration-Aware Batch Selector  
+
+> : Planar Voxel : Candidate Voxel : SubdividedVoxel : Accumulated Points Degeneration Detection N batches of pointcloud
+> update update M select batches kNN search
+> ... ...
+
+Map Structure  
+
+> hash table N-M not selected batches all undistort points
+> Prior estimation
+> : Anchor Point
+> Degeneration suppression
+> if all batches selected
+> Fig. 2. Overview of DALIO and the MultiMap structure. The suppression branch is taken only when all batches have been processed and degeneracy persists.
+
+III. F RAMEWORK OVERVIEW 
+
+An overview of the DALIO system is shown in Fig. 2. For each LiDAR frame, IMU measurements are first forward-propagated to obtain a prior state estimate, which is then used to compensate for motion distortion in the point cloud. The undistorted points then enter the computation-on-demand pipeline: batch selection accumulates point batches until the localizability test is satisfied, while frames that remain weakly constrained after all batches are processed are updated through the observable-subspace suppression step. MultiMap is up-dated with points from the whole scan, so map maintenance is not limited to the selected registration prefix. IV. S TATE ESTIMATION 
+
+DALIO employs a tightly coupled error-state Kalman filter (ESKF) to fuse LiDAR and IMU measurements. Utilizing the notations defined in Table I, this section briefly outlines the state formulation based on FAST-LIO [25]. 
+
+A. State Representation and Propagation 
+
+We adopt the manifold notation ⊞/⊟ from [26] for the state manifold M = SO (3) × R15 . The state vector x ∈ M is arranged as: 
+
+x ≜ [GRTI , GpTI , GvTI , bTg , bTa , GgT ]T (1) Upon receiving an IMU measurement (with inputs ωm, am
+
+and noise terms as listed in Table I), we perform forward propagation. The predicted state ˆx and covariance ˆP are updated via the standard discrete-time inertial kinematics: 
+
+ˆxi+1 = ˆ xi ⊞ (∆ t · f (ˆ xi, ui, 0)) ˆPi+1 = Fδˆx ˆPi FTδˆx + FwQF T
+
+> w
+
+(2) where ∆t is the sampling interval. The specific forms of the continuous dynamics f (·) and the Jacobians Fδˆx, Fw follow the standard derivation in [25]. 
+
+Algorithm 1: Degeneracy-Aware Batch Selector 
+
+Input: Point cloud P, batch number N , threshold ϵd
+
+Output: Selected point set S for localization  
+
+> 1
+
+Split P into N batches B1, B2, . . . , BN of equal size;  
+
+> 2
+
+Initialize S ← ∅ , A ← 0, Aobs ← 0; 
+
+> 3
+
+for i = 1 to N do  
+
+> 4
+
+{Hp}p∈Bi = FindNearestPlane (Bi); 
+
+> 5
+
+Aobs = Compute ({Hp}p∈Bi ); 
+
+> 6
+
+A ← A + Aobs ; 
+
+> 7
+
+λ(i) 
+
+> d
+
+= FindMinEigenvalue (SVD (A)) ; 
+
+> 8
+
+if λ(i) 
+
+> d
+
+≥ ϵd then  
+
+> 9
+
+Set S ← Sij=1 Bj ; 
+
+> 10
+
+return S; 
+
+> 11
+
+end  
+
+> 12
+
+end  
+
+> 13
+
+return SNi=1 Bi;
+
+B. State Update 
+
+In this section, we introduce the entire process of state update, including batch selection (Section IV-B1), degeneracy analysis (Section IV-B2), and modeling of LiDAR measure-ments (Section IV-B3). 
+
+1) Degeneracy-Aware Batch Selection: After motion com-pensation, we obtain an undistorted LiDAR scan. Since LIO may operate in both large-scale and small-scale environments, the number of points per frame can vary considerably. In large-scale scenes, even a relatively small subset of points may already provide sufficient constraints for localization due to the abundant LiDAR measurements. To realize “Computa-tion on Demand”, we propose the Degeneracy-Aware Batch Selector. Instead of processing the entire scan blindly, this module avoids utilizing unnecessary points by incrementally evaluating environmental constraints. Alg. 1 performs point selection in an incremental manner. 4
+
+The undistorted point cloud is first downsampled and divided into N batches (line 1). For each batch, nearest-neighbor search and local plane fitting produce the pose-related observa-tion terms that Algorithm 1 accumulates in A; see lines 4 to 6. The minimum eigenvalue λ(i) 
+
+> d
+
+then measures the weakest constrained pose direction after the first i batches have been accumulated. The selector returns the first batch prefix whose weakest accumulated constraint reaches ϵd; see lines 8 to 10. Therefore, point processing stops once the selected batches provide sufficient local constraints. If no prefix passes the threshold, all batches are used for the update. The nearest-neighbor search and plane-fitting results are reused in the Kalman filter update, avoiding duplicate searches and plane fitting. Batch selection additionally requires ac-cumulating the pose-related matrices and computing their eigenvalues. 
+
+2) Degeneracy Analysis: We analyze degeneracy as fol-lows. To evaluate potential degeneracy, we extract the pose-related part of each measurement Jacobian matrix related to point Lpj , j = 1 , ..., m :
+
+Hpose  
+
+> j
+
+≜ (Hj )1:6 ∈ R1×6, (3) where m denotes the number of planar feature points in the selected batches. Then we construct the observability matrix by stacking these rows across all m measurements: 
+
+Hobs =
+
+
+
+Hpose 
+
+> 1
+
+...
+
+Hpose 
+
+> m
+
+ ∈ Rm×6. (4) We then compute the eigendecomposition of the symmetric matrix: 
+
+Aobs = HT
+
+> obs
+
+Hobs = VΣV T , (5) where V contains the eigenvectors associated with the six pose parameters, Σ = diag( λ1, λ 2, . . . , λ 6) contains the eigenvalues, ordered as λ1 ≤ λ2 ≤ · · · ≤ λ6. We denote the smallest eigenvalue as λmin = λ1 and compare it with a predefined threshold ϵd. A frame is regarded as non-degenerate if λmin ≥ ϵd, indicating that the point cloud provides sufficient constraints for stable localization. Otherwise, if λmin < ϵ d, the frame is considered degenerate, in which case the degeneracy-aware batch selector activates to incorporate additional points for localization (see Section IV-B1). 
+
+3) Measurement Model: Assuming that after several rounds of batch selection, sufficient points in the current scan are accumulated and LiDAR degeneracy is not detected, we can proceed to state update. Denote by k the current scan index and by Lpj , j = 1, . . . , m the planar feature points accumulated by the batch selection, each expressed in the local LiDAR frame L at the scan end time. Due to LiDAR measurement noise, each measured point Lpj is contaminated by noise Lnj , comprising range and beam-direction errors. Removing this noise yields the true point location in the LiDAR frame: 
+
+> L
+
+pgt  
+
+> j
+
+= Lpj + Lnj . (6) This true point, when projected into the global frame using the extrinsic I TL, should lie exactly on a small plane in the map. Thus, the measurement model is 
+
+0 = uTj
+
+ GTI I TL
+
+ Lpj + Lnj
+
+ − Gqj
+
+ (7) where uj is the normal vector of the corresponding plane and 
+
+> G
+
+qj is a point on that plane. Here, a rigid transform acts on a 3-D point as Tp ≡ Rp + t.Approximating the implicit measurement equation (7) by its first-order Taylor expansion at ˆxk yields: 
+
+0 = hj
+
+ xk, Lnj
+
+ ≈ hj
+
+ ˆxk, 0 + Hj ˜xk + rj
+
+= zj + Hj ˜xk + rj , (8) where Hj is the measurement Jacobian, which characterizes the local sensitivity of the measurement with respect to the state and determines whether the optimization problem is sufficiently constrained. Here, zj denotes the constant term obtained by evaluating the measurement function at the lin-earization point ˆxk without noise, while rj represents the residual measurement noise after linearization, with the asso-ciated covariance matrix given by R = E{rj rTj }. The explicit form of Hj ’s row vector is: 
+
+Hj =
+
+h
+
+−uTj G bRI
+
+ I RLLpj + I pL
+
+∧ , uTj , 01×12 
+
+i
+
+(9) with (·)∧ denoting the skew-symmetric matrix operator. The rotation is evaluated at the predicted state. Then, the error state ˜xk is estimated through the maximum a posteriori (MAP) formulation 
+
+min 
+
+> ˜xk
+
+∥xk ⊟ ˆxk∥2ˆP−1
+
+> k
+
++
+
+> m
+
+X
+
+> j=1
+
+zkj + Hkj ˜xk
+
+> 2
+> R−1
+
+ , (10) where ˆxk and ˆPk denote the propagated state and covariance at time k, respectively. Here, Hkj represents the j-th Jacobian used in the MAP update. 
+
+C. Degeneracy Suppression in State Update 
+
+When the system remains degenerate after using all point batches, we perform an ESKF-compatible observable-subspace measurement update by projecting the pose-related LiDAR Jacobian before it enters the MAP formulation. V ∈
+
+R6×6 in (5) is the orthonormal matrix of eigenvectors. We partition V into two orthogonal subspaces according to their observability strength: 
+
+V = Vf Vu
+
+ , Vf ∈ R6×r , Vu ∈ R6×(6 −r). (11) Here, Vf contains the eigenvectors whose eigenvalues are at least the threshold ϵd and thus span the well-observed subspace, while Vu contains those below ϵd, corresponding to noise-dominated directions. Since V is orthonormal, the identity 
+
+VV T = Vf Vu
+
+ VTf
+
+VTu
+
+
+
+= Vf VTf + VuVTu = I6 (12) 5
+
+confirms that Vf and Vu form two mutually orthogonal and complete subspaces. Therefore, any pose-related Jacobian row vector Hpose  
+
+> j
+
+∈ R1×6 can be uniquely decomposed as 
+
+Hpose  
+
+> j
+
+= df VTf + duVTu , (13) where df ∈ R1×r and du ∈ R1×(6 −r) are the projections onto the informative and degenerate subspaces, respectively. Since our objective is to retain only the informative com-ponent df VTf and eliminate the noise-dominated part duVTu ,this can be achieved by operating on Hj using the orthogonal projection operator Vf VTf as 
+
+¯Hpose  
+
+> j
+
+= Hpose  
+
+> j
+
+Vf VTf = ( df VTf + duVTu )Vf VTf
+
+= df VTf Vf VTf + duVTu Vf VTf = df VTf , (14) and the complementary component is given by 
+
+˜Hpose  
+
+> j
+
+= Hpose  
+
+> j
+
+− ¯Hpose  
+
+> j
+
+= duVTu . (15) Applying this projection to all rows, we obtain the filtered observability matrix: 
+
+¯Hobs =
+
+
+
+¯Hpose 
+
+> 1
+
+...
+
+¯Hpose 
+
+> m
+
+ = Hobs Vf VTf . (16) Let ¯Hpose  
+
+> j
+
+replace the first six pose-related columns of Hj ,while the remaining non-pose columns remain unchanged. The complementary matrix corresponding to Hj is then given by 
+
+˜Hj = Hj − ¯Hj = [ ˜Hpose  
+
+> j
+
+, 01×12 ]. (17) To apply the filtered matrix ¯Hobs in the MAP formulation (10), the linearized residual equation (8) needs to be reformulated as 0 = zj + Hj ˜xk + rj
+
+= zj + ( ¯Hj + ˜Hj )˜ xk + rj
+
+= zj + ¯Hj ˜xk + ˜Hj ˜xk + rj
+
+= zj + ¯Hj ˜xk + ˜ rj ,
+
+(18) where ˜rj denotes the newly modeled observation noise, 
+
+˜rj = ˜Hj ˜xk + rj . (19) Since ˜xk and rj are generally assumed to be uncorrelated, the covariance matrix of ˜rj can be computed as 
+
+˜Rj = E{˜rj ˜rTj }
+
+= E{( ˜Hj ˜xk)( ˜Hj ˜xk)T } + E{rj rTj }
+
+= ˜Hj E{˜xk ˜xTk } ˜HTj + R
+
+= ˜Hj ˆPk ˜HTj + R.
+
+(20) Thus, the reformulated residual remains closed in the same linearized MAP problem, with the removed sensitivity repre-sented by ˜Rj . Then, the error state ˜xk can be estimated using the new MAP formulation 
+
+min 
+
+> ˜xk
+
+∥xk ⊟ ˆxk∥2ˆP−1
+
+> k
+
++
+
+> m
+
+X
+
+> j=1
+
+zkj + ¯Hkj ˜xk
+
+> 2˜R−1
+> j
+
+ . (21) The underlying nonlinear estimation problem is solved by repeated linearization. Each iteration forms a local quadratic problem in the tangent space, following the iterated Kalman-filter/Gauss–Newton formulation [27]. To respect the manifold structure M of the state, each iteration parameterizes the update in the tangent space (i.e., the error state) around the current estimate. This inner loop continues until convergence. The converged state, denoted as ¯xk, and the corresponding covariance ¯Pk obtained from the Hessian of (21), are subse-quently used for IMU propagation and for updating the global LiDAR map. Crucially, the projected Jacobian ¯Hobs = Hobs Vf VTf
+
+restricts measurement sensitivity to the informative subspace spanned by Vf . The update therefore injects information only along well-observed directions, while the covariance remains unchanged in the degenerate subspace spanned by Vu. This keeps the filter conservative during weak-constraint intervals and prevents LiDAR noise from producing overconfident state corrections. 
+
+D. Map Design 
+
+The degeneracy-aware batch selector adapts the number of points processed for registration to the available geometric constraints. To maintain stable performance and consistent computational efficiency across various scenarios, we propose a multi-resolution map structure called MultiMap. 
+
+1) Data Structure of MultiMap: The proposed map utilizes a hierarchical, hash-based storage approach. Specifically, point clouds are initially stored in sparse voxels, whose indices are hashed into an unordered map. Each voxel contains an octree structure with a predefined maximum depth, facilitating efficient spatial subdivision. To effectively control memory usage, we introduce a Least Recently Used (LRU) caching algorithm. This algorithm main-tains a fixed-length doubly-linked list to record the usage order of voxel nodes. Whenever a voxel node is accessed or updated, it is moved to the front of the list, indicating recent usage. If the number of voxel nodes exceeds the predefined capacity, the node at the tail of the list—the least recently used node—is removed from both the linked list and the hash table, thereby releasing its memory. 
+
+2) Initialization and Update of MultiMap: When a new frame of point cloud data arrives, each point is first mapped to the coarsest-resolution voxel. If the voxel does not exist, it is created and initialized. In either case, the point is inserted into the Accumulated Points set Pacc .Each voxel maintains an internal octree whose nodes are classified into three states: Candidate Voxel , Planar Voxel , or 
+
+Subdivided Voxel , as shown in Fig. 2. At each octree level, a voxel is subdivided into eight child voxels. When at least four of these sub-voxels have accumulated points, a PCA is performed over all points in Pacc to assess planarity: 
+
+C = 1
+
+|P acc |
+
+X
+
+> p∈P acc
+
+(p − ¯p)( p − ¯p)⊤,
+
+where ¯p denotes the centroid of Pacc and C is its sample covariance matrix. Let λ1 ≥ λ2 ≥ λ3 be the eigenvalues of 
+
+C. If the smallest eigenvalue ratio λ3/(λ1 + λ2 + λ3) is below a threshold τpln , the voxel is marked as a Planar Voxel , and 611111
+
+root root leaf 
+
+coarse voxel coarse to fine    
+
+> Fig. 3. Anchor Point vector Vanc stores direct references to anchor points within the voxel’s octree, enabling fast kNN queries with minimal traversal.
+
+only the point closest to the voxel center—the Anchor Point 
+
+panc —is retained. Here, PCA serves as a map-resolution test: a low ratio means that the points in the voxel can be represented at the current coarse resolution, so MultiMap keeps only the anchor point and stops further subdivision. Otherwise, the voxel is subdivided, and each child becomes a new Candidate Voxel . This preserves local details in rough, small-scale, or non-planar regions instead of forcing them into the same coarse representation. (a) (b) LiDAR LiDAR Resource Limited ARM Computer  
+
+> (c)
+> Rotating Motor LiDAR
+> Fig. 4. Three platforms used in the experiments: a handheld device with a low-cost RK3588 ARM board (approximately $100), a UAV, and a rotating LiDAR device.
+
+This recursive process continues until reaching the maxi-mum octree depth. At the final level, PCA is no longer applied. Once enough points are accumulated, the voxel is marked as a Subdivided Voxel , and only panc is kept. The anchor points from both Planar Voxel s and Subdivided Voxel s are used for subsequent kNN search. This design is also robust to dynamic obstacles. Transient objects generally leave only sparse returns in coarse Candidate Voxels, which rarely provide enough consistent neighbors for local plane fitting and are therefore unlikely to affect the ESKF update; these inactive voxels are eventually removed by the LRU policy when the map reaches its capacity. 
+
+3) kNN Search in MultiMap: For k-nearest neighbor (kNN) search, each query point p is mapped to a voxel in a hash-indexed grid. We then gather points from that voxel and its adjacent voxels, compute their distances to p, and return the 
+
+K closest as the kNN result. To reduce computation, each voxel maintains an auxiliary pointer vector Vanc at the root of the octree, shown in Fig. 3. This vector stores direct references to all Anchor Points within the voxel’s octree nodes. By limiting neighbor search to these representative points, query-time complexity is reduced to approximately O(1) , shifting most computation to the map update stage.  
+
+> Fig. 5. Module-level runtime comparison on x86 and RK3588 ARM plat-forms. For each dataset and platform, the three stacked bars represent DALIO, DALIO ∗, and FAST-LIO2 from left to right. The x86 stacks are proportionally rescaled to the totals in Tables II and III while retaining the original component ratios.
+
+V. E XPERIMENTS 
+
+In this section, we extensively evaluate the proposed DALIO framework on public datasets, as well as on handheld devices with limited computational resources, multiple UAV platforms, and a rotating LiDAR device, as illustrated in Fig. 4. The results demonstrate that DALIO is robust and adaptable across diverse scenarios and hardware platforms, while maintaining low computational overhead. 
+
+A. Evaluation on Public Datasets 
+
+We evaluate DALIO on public datasets and self-collected robotic sequences with complementary scene properties. The nclt [28] and ncd [29] sequences provide large outdoor ground-truth trajectories, while hku and ust sequences from R3LIVE [30] cover indoor–outdoor transitions and mixed-scale structures. In Tables II and III, m3o1–m3o2 and m3i1– m3i3 denote M3DGR [31] sequences, dege1–dege2 denote strongly degenerate R3LIVE sequences, and self1–self4 cor-respond, in the same order as the following experimental subsections, to the four self-collected experiments: RK3588 handheld mapping, rotating-LiDAR mapping, mixed indoor– outdoor UAV trajectory tracking, and high-speed forest flight. We compare our method against FAST-LIO2, FASTER-LIO, VoxelMap, DLIO, and DALI-SLAM [18]. For DALI-SLAM, we use only its front-end odometry module, which is the part reported to perform degeneracy detection and suppres-sion. We also include DALIO ∗, which disables the degeneracy-aware batch selector and uses all points for registration, and DALIO †, which disables only the degeneracy suppression update. In our implementation, we use a multi-resolution map with resolutions of 0.5 m , 0.25 m , and 0.125 m . These values were chosen so that the coarsest resolution ( 0.5 m ) matches the map resolution used in other methods. To ensure a fair comparison, parameters with similar meanings across different methods were set to the same values, while other settings followed each method’s recommended configuration. All main experiments use the same default degeneracy threshold ϵd = 20 , without per-sequence tuning. The MultiMap planarity threshold τpln 
+
+is applied to the normalized smallest covariance eigenvalue in 7
+
+TABLE II RUNTIME (ms ), RMSE ( m), AND DALIO I NTERNAL STATISTICS FOR GROUND -T RUTH SEQUENCES 
+
+Seq. DALIO DALIO † DALIO ∗ FAST-LIO2 FASTER-LIO VoxelMap DLIO DALI-SLAM RMSE / Time Batch count Split Voxel Ratio RMSE / Time RMSE / Time RMSE / Time RMSE / Time RMSE / Time RMSE / Time RMSE / Time nclt1 1.34 / 10.65 2.12 0.22 1.35 / 10.98 1.31 / 24.06 1.21 / 31.34 1.24 / 20.33 1.28 / 22.38 1.26 / 20.76 1.48 / 32.20 nclt2 1.56 / 9.93 2.46 0.24 1.55 / 9.69 1.61 / 26.62 2.03 / 31.80 1.59 / 19.57 1.44 / 23.51 1.62 / 19.88 2.14 / 32.65 nclt3 0.98 / 11.10 2.91 0.23 1.00 / 11.47 0.92 / 25.04 0.88 / 29.48 1.03 / 17.09 0.99 / 23.14 1.05 / 17.34 0.94 / 30.41 ncd1 0.33 / 16.15 1.95 0.26 0.34 / 15.62 0.32 / 30.80 0.35 / 36.11 0.32 / 28.39 0.31 / 26.31 0.33 / 28.12 0.37 / 36.86 ncd2 0.32 / 17.84 2.17 0.18 0.31 / 18.41 0.35 / 30.45 0.35 / 37.75 0.38 / 31.51 0.33 / 30.34 0.30 / 31.04 0.36 / 38.22 ncd3 0.12 / 15.83 2.09 0.17 0.12 / 15.36 0.12 / 27.16 0.11 / 32.79 0.14 / 26.75 0.13 / 29.06 0.13 / 26.82 0.12 / 33.40 m3o1 0.20 / 8.64 2.84 0.29 0.21 / 8.29 0.21 / 14.72 0.23 / 16.52 0.25 / 14.37 0.24 / 18.60 0.26 / 10.96 0.22 / 15.64 m3o2 0.19 / 11.52 3.36 0.3 0.20 / 11.90 0.19 / 16.72 0.30 / 29.08 0.20 / 16.04 0.94 / 29.80 0.21 / 16.76 0.28 / 28.44 Bold indicates the lowest value of each error or runtime metric in a row (including ties). DALIO † disables degeneracy suppression; DALIO ∗ uses all points for registration. TABLE III RUNTIME (ms ), E2E ( m), AND DALIO I NTERNAL STATISTICS FOR LOOP -R ETURN SEQUENCES 
+
+Seq. DALIO DALIO † DALIO ∗ FAST-LIO2 FASTER-LIO VoxelMap DLIO DALI-SLAM E2E / Time Batch count Split Voxel Ratio E2E / Time E2E / Time E2E / Time E2E / Time E2E / Time E2E / Time E2E / Time hku1 0.04 / 7.05 3.75 0.28 0.04 / 7.31 0.04 / 11.84 0.03 / 12.26 0.11 / 10.45 0.04 / 16.57 0.12 / 10.78 0.05 / 12.70 hku2 0.04 / 8.58 3.01 0.36 0.06 / 8.33 0.03 / 14.39 0.04 / 11.83 0.04 / 12.39 0.04 / 15.44 0.05 / 12.71 0.09 / 12.31 hku3 0.03 / 7.39 5.11 0.39 0.03 / 7.67 0.04 / 11.28 1.96 / 13.39 2.05 / 11.64 0.10 / 14.91 2.12 / 11.97 1.88 / 13.72 ust1 0.65 / 9.12 2.91 0.33 0.91 / 9.55 0.93 / 15.52 3.38 / 16.78 3.87 / 14.73 4.91 / 24.21 3.96 / 15.10 3.52 / 17.20 ust2 1.32 / 8.98 2.55 0.19 1.17 / 8.73 0.97 / 14.79 2.93 / 16.67 2.77 / 15.03 3.44 / 24.30 2.84 / 15.48 3.10 / 17.05 ust3 0.04 / 8.08 3.02 0.27 0.05 / 8.41 0.02 / 13.59 0.03 / 15.25 0.04 / 12.02 0.04 / 24.60 0.05 / 12.36 0.04 / 15.82 m3i1 0.04 / 6.72 8.47 0.3 0.56 / 6.93 0.54 / 8.60 1.03 / 11.01 0.98 / 8.89 3.75 / 13.31 1.04 / 10.11 1.08 / 12.44 m3i2 0.45 / 5.49 7.2 0.32 1.86 / 5.36 0.45 / 8.55 3.43 / 10.84 5.53 / 9.29 – 0.68 / 8.48 1.36 / 10.10 m3i3 0.05 / 7.97 3.16 0.24 0.06 / 8.24 0.04 / 16.00 0.03 / 21.27 0.04 / 13.97 0.04 / 30.01 0.05 / 14.35 0.04 / 21.80 dege1 1.01 / 8.24 6.45 0.38 1.58 / 8.00 7.35 / 10.44 3.13 / 18.14 2.28 / 9.36 12.85 / 24.21 7.41 / 10.62 7.02 / 19.12 dege2 1.32 / 8.62 7.15 0.42 8.12 / 8.96 5.86 / 13.36 6.45 / 15.58 15.82 / 12.54 – 5.90 / 15.82 6.58 / 16.38 self1 0.06 / 9.96 4.38 0.26 0.09 / 9.72 0.08 / 18.36 0.11 / 19.22 0.07 / 15.98 0.09 / 21.74 0.08 / 16.16 0.12 / 19.72 self2 0.04 / 11.76 6.07 0.49 2.62 / 12.23 0.16 / 23.94 9.51 / 25.14 – – – 9.51 / 27.71 self3 0.02 / 10.04 4.41 0.34 0.60 / 9.70 0.05 / 16.20 1.09 / 20.80 0.29 / 13.92 0.01 / 20.76 0.11 / 14.08 1.03 / 17.32 self4 0.03 / 9.84 3.83 0.59 0.17 / 10.18 0.02 / 13.88 0.27 / 17.06 0.44 / 13.66 4.35 / 19.94 0.06 / 13.84 0.56 / 18.62 Variant definitions and boldface follow Table II. 
+
+the PCA test and is set to 0.1 for all experiments. Split Voxel Ratio denotes the fraction of voxels that have been subdivided in MultiMap and serves as a scene-structure indicator: lower values generally correspond to large, regular outdoor scenes, whereas higher values indicate mixed-scale or locally complex scenes that retain more fine-resolution anchors. The table results are measured on an x86 workstation with an Intel i7-10875H CPU, while Fig. 5 additionally compares module-level runtime on the RK3588 ARM board shown in Fig. 4a. 
+
+1) Efficiency Evaluation: As shown in Table II and Ta-ble III, DALIO and DALIO † consistently achieve the low-est computational cost among all compared methods. The consistently higher computation time of DALIO ∗ highlights the effectiveness of the proposed batch selector in reducing processing cost. Because the same default threshold is used across all main experiments, the lower runtime comes from frame-wise adaptive batch allocation rather than sequence-specific parameter tuning. Fig. 5 further decomposes the runtime on both x86 and RK3588 ARM platforms using the same representative se-quences. The lower-level modules, such as point-cloud undis-tortion and downsampling, remain similar across methods, whereas the main differences appear in the point-processing part of the update, including batch selection, nearest-neighbor search, and plane fitting. DALIO reduces this part by stopping once the selected batches provide sufficient local constraints. The gap becomes more pronounced on the RK3588 ARM plat-form, where limited computational capacity magnifies the cost of processing redundant points. This shows that the proposed computation reduction is particularly important for low-cost embedded deployment, where localization must share onboard resources with mapping, planning, and control modules. 
+
+2) Accuracy and Robustness Evaluation: On the ground-truth sequences in Table II, DALIO achieves RMSE close to the strongest baselines while consistently lowering runtime. The low Split Voxel Ratio on most NCLT/NCD rows indicates structured, well-constrained environments; therefore, removing the suppression update in DALIO † changes the RMSE only slightly. Although m3o1–m3o2 are RMSE-evaluated, their higher ra-tios reflect complex outdoor scenes, where DALIO attains the best or tied-best RMSE with low runtime. In Table III, higher ratios similarly indicate complex local structure, so MultiMap preserves finer anchors; together with batch selection and the 8b1 No Degeneracy 
+
+b2 Slight Degeneracy 
+
+b3 Degeneracy 
+
+With Degeneracy Suppression 
+
+Without Degeneracy Suppression 
+
+c1 c2 d1 d2 
+
+b. start point c. degeneracy corridor d. stairwell 
+
+# a
+
+size:320m*230m*80m 
+
+c1 
+
+> Fig. 6. Fig. a shows the mapping results of the rotating LiDAR, while Figs. b1, b2, and b3 display its point clouds in narrow channels—point cloud degeneracy occurs as the LiDAR rotates. Figs. c and d compare mapping results with and without degeneracy suppression: without suppression, the point clouds show layering at the stairs, and the estimated trajectory does not return to its starting point.
+
+(a) Accumulated cloud (b) MultiMap (c) ikd-Tree Low 
+
+> Map Size Growth Curves
+> Multi Res. Low Res. High Res.
+
+(d) ikd-Tree High                   
+
+> Fig. 7. Map-only ablation: (a) accumulated point cloud, (b) MultiMap, (c) ikd-Tree Low, and (d) ikd-Tree High. The lower panel shows map-size growth. TABLE IV MAP -O NLY ABLATION (A VERAGE E2E ( m) / A VERAGE RUNTIME (ms )) Map backend hku ust self MultiMap 0.04 / 12.50 0.64 / 14.63 0.08 / 18.10
+> ikd-Tree High 0.44 / 16.22 2.21 / 19.17 0.64 / 22.17 ikd-Tree Low 0.70 / 12.56 2.12 / 16.46 2.75 / 20.56
+
+conservative weak-direction update, this leads to lower E2E errors on challenging m3i, dege, and self sequences while keeping runtime low. The accuracy of DALIO ∗ is generally close to DALIO, confirming that batch selection does not introduce a noticeable accuracy drop while reducing redundant point processing. 
+
+3) Map Ablation: We isolate the effect of the map back-end by disabling the degeneracy-aware batch selector for all variants and replacing only the map structure. The compared backends are MultiMap with adaptive resolutions of 0.5 m– 0.25 m–0.125 m, ikd-Tree Low with a fixed 0.5 m resolution, and ikd-Tree High with a fixed 0.125 m resolution. We use hku, ust, and self-collected sequences because their indoor– outdoor transitions and local structural details directly stress the map-resolution trade-off. For MultiMap, the reported av-erages are the arithmetic means of the corresponding DALIO ∗
+
+rows in Table III. As shown in Fig. 7, the fixed high-resolution map preserves finer local structures but causes substantially faster map-size growth, while the fixed low-resolution map is compact but may lose small-scale constraints. MultiMap avoids this fixed-resolution trade-off by keeping coarse voxels where the geometry is already stable and refining regions that need finer local anchors. The quantitative map-only ablation in Table IV shows that this adaptive representation maintains lower loop-return error than the fixed-resolution maps while avoiding the runtime and memory growth of the high-resolution setting. The Split Voxel Ratio in Tables II and III follows the same behavior: small values correspond to regular scenes where coarse anchors are often sufficient, while larger values ap-pear in mixed-scale, forest, or rotating-LiDAR scenes where MultiMap benefits from preserving finer local structure. 
+
+4) Degeneracy Analysis and Suppression Ablation: We further analyze the degeneracy level using the number of weak dimensions in the pose-related observation matrix. In the corridor sequences, the degeneracy is mainly one-dimensional: the weakly constrained direction is along the corridor, where repeated wall and floor structures provide little geometric 9bc
+
+> d
+
+## a b1 d2 c2 c1 d1 b2 p1 p2 p3 p4 p5  
+
+> Fig. 8. Fig. a shows the complete point cloud map, with the trajectory color-coded by velocity. b, c, and d present multiple flight perspectives. b1, c1, and d1 show the occupancy grid maps used for real-time obstacle avoidance, while b2, c2, and d2 display the real-world UAV flight trajectories captured by a camera.
+
+Office 
+
+> a.Storage Room b.Meeting Room External Observation Point
+
+c.Outdoor Areas   
+
+> AVG DALIO FASTER DALIO AVG FASTER
+> bac
+> Fig. 9. Running results of the algorithm on the handheld device, including mapping outputs (top) and runtime over time (bottom). Regions (a), (b), and (c) indicate different segments of the runtime curve corresponding to the device operating in various environments.
+
+information for motion parallel to the corridor. In contrast, the dege1–dege2 sequences contain limited-FOV LiDAR motion while facing a large wall-like planar surface. Such geometry can weaken multiple pose directions simultaneously, and the number of weak dimensions can reach three. To isolate the role of suppression, DALIO † removes only the observable-subspace suppression update while retaining the same batch selector and MultiMap. Table II shows that this variant stays close to DALIO on mostly well-constrained ground-truth se-quences. In contrast, Table III shows clear E2E degradation on representative degenerate or locally weakly constrained se-quences, including m3i1–m3i2, dege1–dege2, and self2–self4. These results indicate that the suppression update improves loop-return stability by avoiding unreliable LiDAR corrections along weakly constrained directions, especially when the scene degeneracy is stronger than a simple one-direction corridor case. 
+
+B. Evaluation on Handheld Devices 
+
+We evaluate DALIO on two handheld platforms: (1) the RK3588 handheld device described above, and (2) a custom rotating LiDAR system designed to expand the field of view (FOV) for improved mapping. 
+
+1) ARM-Based Handheld Device: We validated DALIO on the same RK3588-based handheld device shown in Fig. 4a. A Livox Mid-360 LiDAR was used for sensing, while the onboard camera was used solely for recording. The system was tested across various real-world environments, including an office (medium scale), a small meeting room and a storage room (small scale), and large outdoor areas visible through windows. As shown in Fig. 9, DALIO maintained consistently low computational cost, with minimal runtime variation when transitioning from small to large-scale environments. The generated maps were clear and globally consistent, and the end-to-end localization error upon returning to the starting point was low. We also evaluated FASTER-LIO on the same device using identical parameters. As shown in Fig. 9, DALIO consistently outperformed FASTER-LIO in computational efficiency while achieving better localization accuracy. In the storage room and small meeting room (Fig. 9(a) and (b), respectively), both methods had similar runtime due to the limited number of downsampled points, with DALIO using nearly all available points to maintain robustness. In contrast, in the office and large outdoor areas, DALIO benefited from its point cloud batching strategy, requiring only a subset of points for stable localization, thus significantly reducing runtime. On average, DALIO achieved a runtime of 14 .26 ms per frame, compared to 27 .34 ms for FASTER-LIO. 10  
+
+> Fig. 10. Runtime of DALIO, local mapping, local planning, and global planning during high-speed forest flight on the Intel i3 onboard computer.
+
+2) Rotating LiDAR Device: To further evaluate DALIO in large-scale and challenging environments, we collected a dataset using a rotating LiDAR device that continuously spins at 1 Hz . This setup, based on a Livox Mid-360 LiDAR and an Intel N305 computing unit, produces full-surround point clouds but also introduces additional challenges: the Li-DAR orientation is uncontrollable, and scans may temporarily align with degenerate directions, especially in narrow spaces (Fig. 6(b1)–(b3)). Fig. 4c illustrates the device configura-tion. The dataset covers a 1021 m trajectory across diverse environments, including degenerate corridors, staircases, out-door building areas, and forested scenes. In these scenarios, DALIO’s degeneracy suppression module rejects unreliable LiDAR sensitivity along weakly constrained directions, main-taining stable localization during short-term degeneracy. Beyond local degeneracy, this dataset also features drastic environmental variation. Fixed-resolution maps fail to provide stable localization across all conditions, whereas our MultiMap adapts its resolution online, enabling a single parameter set to handle large changes in scene scale and geometry. The quantitative results for this rotating-LiDAR sequence are reported as self2 in Table III. DALIO achieves a low end-to-end return error with the lowest runtime on this challeng-ing sequence, whereas several baseline methods either drift severely or fail. Compared with the all-point variant, DALIO also reduces runtime substantially while improving loop-return consistency. 
+
+C. Evaluation on UAV Navigation 
+
+In the UAV experiments, we present two application sce-narios: (1) trajectory tracking in a mixed indoor–outdoor environment, and (2) high-speed maneuvering in a forest. 
+
+1) Trajectory Tracking in Mixed Indoor–Outdoor Envi-ronments: To verify DALIO’s stability in high-speed UAV navigation through both indoor and outdoor areas, we deploy it onboard a UAV and integrate it with SUPER [32] as the online planning module. We conduct three trajectory tracking experiments with progressively increasing flight speeds. Fig. 1 illustrates the highest-speed case, Test 3, where the UAV reaches up to 
+
+5 m /s. The trajectory is color-coded by velocity, with a total flight distance of 181 m . A set of predefined waypoints guides the UAV while enabling real-time obstacle avoidance. The trajectory begins indoors, transitions to a large outdoor loop, and returns indoors, demonstrating DALIO’s stable and real-time localization performance across diverse flight conditions. As shown in Fig. 1, the generated map remains consistent throughout the flight. In particular, Fig. 1c highlights the MultiMap strategy, where high-resolution red points capture detailed indoor structures, and low-resolution green points represent large-scale outdoor mapping. Across the three real-flight tests, the UAV returned to the starting area with consistently low end-to-end errors despite indoor–outdoor transitions and changing pedestrian or obstacle configurations. 
+
+2) High-Speed Maneuvering in a Forest: To evaluate DALIO’s localization performance during aggressive maneu-vers, we conduct a high-speed flight in a forest. The UAV takes off within a 20 m × 20 m area and flies between five waypoints arranged in a pentagon-shaped pattern. The UAV departs from p1, passes sequentially through p2 to p5, repeats the loop once, and finally lands back at p1. The maximum flight speed reaches 8 m /s, the peak acceleration reaches 5g,and the maximum angular velocity reaches 10 rad /s. DALIO provides accurate, real-time odometry throughout the maneu-vers. To assess loop-return consistency, the UAV completes two full circuits of the trajectory, as shown in Fig. 8a. The figure also shows that UAV speed varies significantly, as it must avoid obstacles that suddenly appear in the FOV during high-speed flight without a prior map. DALIO maintains stable localization even under these highly dynamic condi-tions. Moreover, in such geometrically sparse environments, DALIO continues to achieve accurate localization with low computational cost, leaving sufficient resources for perception and planning modules. Fig. 10 further reports the system-level runtime on the low-cost Intel i3 onboard computer used in this forest flight. DALIO runs together with local mapping, local planning, and global planning, and the stacked runtime remains within the real-time budget during the aggressive trajectory. This result shows that the reduced LIO cost is not only an offline bench-mark improvement: it leaves a stable computation window for the rest of the navigation stack, allowing the UAV to maintain stable flight while performing perception, planning, and control on a resource-limited platform. VI. C ONCLUSION AND FUTURE WORK 
+
+This paper presented DALIO, a LiDAR–inertial odometry framework with a degeneracy-aware batch selector, a de-generacy suppression strategy, and a multi-resolution map. Experiments on diverse platforms demonstrate that DALIO achieves significantly lower runtime while maintaining com-petitive localization accuracy and robust performance. Future work will focus on handling dynamic environments, such as filtering moving objects during mapping, and extending the framework with semantic and global optimization modules for improved long-term consistency. 11 
+
+ACKNOWLEDGMENT 
+
+Many thanks to our labmates Zhengzhe Xu and Kaiwen Jiang for their outstanding contributions to the Forest Flight experiments. This impressive demo wouldn’t have been pos-sible without their support. REFERENCES [1] Z. Liu, F. Zhang, and X. Hong, “Low-cost retina-like robotic lidars based on incommensurable scanning,” IEEE/ASME Trans. Mechatronics ,vol. 27, no. 1, pp. 58–68, 2022, doi: 10.1109/TMECH.2021.3058173. [2] N. Chen, F. Kong, W. Xu, Y. Cai, H. Li, D. He, Y. Qin, and F. Zhang, “A self-rotating, single-actuated UAV with extended sensor field of view for autonomous navigation,” Sci. Robot. , vol. 8, no. 76, p. eade4538, 2023, doi: 10.1126/scirobotics.ade4538. [3] C. Zheng, W. Xu, Z. Zou, T. Hua, C. Yuan, D. He, B. Zhou, Z. Liu, J. Lin, F. Zhu, Y. Ren, R. Wang, F. Meng, and F. Zhang, “FAST-LIVO2: Fast, direct LiDAR–inertial–visual odometry,” IEEE Trans. Robot. , vol. 41, pp. 326–346, 2025, doi: 10.1109/TRO.2024.3502198. [4] Y. Cai, F. Kong, Y. Ren, F. Zhu, J. Lin, and F. Zhang, “Occupancy grid mapping without ray-casting for high-resolution LiDAR sensors,” 
+
+IEEE Trans. Robot. , vol. 40, pp. 172–192, 2024, doi: 10.1109/TRO. 2023.3323936. [5] Y. Ren, S. Liang, F. Zhu, G. Lu, and F. Zhang, “Online whole-body motion planning for quadrotor using multi-resolution search,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2023, pp. 1594–1600, doi: 10. 1109/ICRA48891.2023.10160767. [6] W. Liu, Y. Ren, and F. Zhang, “Integrated planning and control for quadrotor navigation in presence of suddenly appearing objects and disturbances,” IEEE Robot. Autom. Lett. , vol. 9, no. 1, pp. 899–906, 2024, doi: 10.1109/LRA.2023.3311358. [7] J. Zhang and S. Singh, “LOAM: Lidar odometry and mapping in real-time,” in Proceedings of Robotics: Science and Systems , 2014, doi: 10. 15607/RSS.2014.X.007. [8] J. Lin and F. Zhang, “LOAM Livox: A fast, robust, high-precision LiDAR odometry and mapping package for LiDARs of small FoV,” in 
+
+Proc. IEEE Int. Conf. Robot. Autom. (ICRA) . IEEE, 2020, pp. 3126– 3131, doi: 10.1109/ICRA40945.2020.9197440. [9] W. Xu, Y. Cai, D. He, J. Lin, and F. Zhang, “FAST-LIO2: Fast direct LiDAR-inertial odometry,” IEEE Trans. Robot. , vol. 38, no. 4, pp. 2053– 2073, 2022, doi: 10.1109/TRO.2022.3141876. [10] Y. Cai, W. Xu, and F. Zhang, “ikd-Tree: An incremental K-D tree for robotic applications,” arXiv preprint arXiv:2102.10808 , 2021, doi: 10. 48550/arXiv.2102.10808. [11] C. Bai, T. Xiao, Y. Chen, H. Wang, F. Zhang, and X. Gao, “Faster-LIO: Lightweight tightly coupled lidar-inertial odometry using parallel sparse incremental voxels,” IEEE Robot. Autom. Lett. , vol. 7, no. 2, pp. 4861–4868, 2022, doi: 10.1109/LRA.2022.3152830. [12] Z. Chen, Y. Xu, S. Yuan, and L. Xie, “iG-LIO: An incremental GICP-based tightly-coupled LiDAR-inertial odometry,” IEEE Robot. Autom. Lett. , vol. 9, no. 2, pp. 1883–1890, 2024, doi: 10.1109/LRA.2024. 3349915. [13] K. Chen, R. Nemiroff, and B. T. Lopez, “Direct LiDAR-inertial odome-try: Lightweight LIO with continuous-time motion correction,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2023, pp. 3983–3989, doi: 10.1109/ICRA48891.2023.10160508. [14] M. Karimi, M. Oelsch, O. Stengel, E. Babaians, and E. Steinbach, “LoLa-SLAM: Low-latency LiDAR SLAM using continuous scan slic-ing,” IEEE Robot. Autom. Lett. , vol. 6, no. 2, pp. 2248–2255, 2021, doi: 10.1109/LRA.2021.3060721. [15] J. Zhang, M. Kaess, and S. Singh, “On degeneracy of optimization-based state estimation problems,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2016, pp. 809–816, doi: 10.1109/ICRA.2016.7487211. [16] T. Tuna, J. Nubert, Y. Nava, S. Khattak, and M. Hutter, “X-ICP: Localizability-aware LiDAR registration for robust localization in ex-treme environments,” IEEE Trans. Robot. , vol. 40, pp. 452–471, 2024, doi: 10.1109/TRO.2023.3335691. [17] H. Lim, D. Kim, B. Kim, and H. Myung, “AdaLIO: Robust adaptive LiDAR-inertial odometry in degenerate indoor environments,” in Proc. 20th Int. Conf. Ubiquitous Robots (UR) , 2023, pp. 48–53, doi: 10.1109/ UR57808.2023.10202252. [18] W. Wu, C. Chen, B. Yang, X. Zou, F. Liang, Y. Xu, and X. He, “DALI-SLAM: Degeneracy-aware LiDAR-inertial SLAM with novel distortion correction and accurate multi-constraint pose graph optimization,” ISPRS J. Photogramm. Remote Sens. , vol. 221, pp. 92–108, 2025, doi: 10.1016/ j.isprsjprs.2025.01.036. [19] F. Zhu, Y. Ren, F. Kong, H. Wu, S. Liang, N. Chen, W. Xu, and F. Zhang, “Swarm-LIO: Decentralized swarm LiDAR-inertial odometry,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) , 2023, pp. 3254–3260, doi: 10. 1109/ICRA48891.2023.10161355. [20] F. Zhu, Y. Ren, L. Yin, F. Kong, Q. Liu, R. Xue, W. Liu, Y. Cai, G. Lu, H. Li, and F. Zhang, “Swarm-LIO2: Decentralized efficient LiDAR-inertial odometry for aerial swarm systems,” IEEE Trans. Robot. , vol. 41, pp. 960–981, 2025, doi: 10.1109/TRO.2024.3522155. [21] M. Tatarchenko, A. Dosovitskiy, and T. Brox, “Octree generating networks: Efficient convolutional architectures for high-resolution 3D outputs,” in Proc. IEEE Int. Conf. Comput. Vis. (ICCV) , 2017, pp. 2107– 2115, doi: 10.1109/ICCV.2017.230. [22] C. H¨ ane, S. Tulsiani, and J. Malik, “Hierarchical surface prediction for 3D object reconstruction,” in Proc. Int. Conf. 3D Vis. (3DV) , 2017, pp. 412–420, doi: 10.1109/3DV.2017.00054. [23] Y. Ren, Y. Cai, F. Zhu, S. Liang, and F. Zhang, “ROG-Map: An efficient robocentric occupancy grid map for large-scene and high-resolution LiDAR-based motion planning,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS) , 2024, pp. 8119–8125, doi: 10.1109/IROS58592. 2024.10802303. [24] C. Yuan, W. Xu, X. Liu, X. Hong, and F. Zhang, “Efficient and prob-abilistic adaptive voxel mapping for accurate online LiDAR odometry,” 
+
+IEEE Robot. Autom. Lett. , vol. 7, no. 3, pp. 8518–8525, 2022, doi: 10.1109/LRA.2022.3187250. [25] W. Xu and F. Zhang, “FAST-LIO: A fast, robust LiDAR-inertial odom-etry package by tightly-coupled iterated Kalman filter,” IEEE Robot. Autom. Lett. , vol. 6, no. 2, pp. 3317–3324, 2021, doi: 10.1109/LRA. 2021.3064227. [26] C. Hertzberg, R. Wagner, U. Frese, and L. Schr¨ oder, “Integrating generic sensor fusion algorithms with sound state representations through encap-sulation of manifolds,” Inf. Fusion , vol. 14, no. 1, pp. 57–77, 2013, doi: 10.1016/j.inffus.2011.08.003. [27] B. M. Bell and F. W. Cathey, “The iterated Kalman filter update as a Gauss-Newton method,” IEEE Trans. Autom. Control. , vol. 38, no. 2, pp. 294–297, 1993, doi: 10.1109/9.250476. [28] N. Carlevaris-Bianco, A. K. Ushani, and R. M. Eustice, “University of Michigan North Campus long-term vision and lidar dataset,” Int. J. Robot. Res. , vol. 35, no. 9, pp. 1023–1035, 2016, doi: 10.1177/ 0278364915614638. [29] M. Ramezani, Y. Wang, M. Camurri, D. Wisth, M. Mattamala, and M. Fallon, “The Newer College Dataset: Handheld LiDAR, inertial and vision with ground truth,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS) , 2020, pp. 4353–4360, doi: 10.1109/IROS45743. 2020.9340849. [30] J. Lin and F. Zhang, “R 3LIVE: A robust, real-time, RGB-colored, LiDAR-inertial-visual tightly-coupled state estimation and mapping package,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA) . IEEE, 2022, pp. 10 672–10 678, doi: 10.1109/ICRA46639.2022.9811935. [31] D. Zhang, J. Zhang, Y. Sun, T. Li, H. Yin, H. Xie, and J. Yin, “Towards robust sensor-fusion ground SLAM: A comprehensive benchmark and a resilient framework,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS) , 2025, pp. 8894–8901, doi: 10.1109/IROS60139.2025.11247507. [32] Y. Ren, F. Zhu, G. Lu, Y. Cai, L. Yin, F. Kong, J. Lin, N. Chen, and F. Zhang, “Safety-assured high-speed navigation for MAVs,” Sci. Robot. ,vol. 10, no. 98, p. eado6187, 2025, doi: 10.1126/scirobotics.ado6187. PHOTO TO BE PROVIDED 
+
+Haoda Zhu received the B.E. degree in automation in 2024 from the School of Mechanical Engineering and Automation, Harbin Institute of Technology, Shenzhen, China. He is currently a Ph.D. student at The University of Hong Kong. His research interests include robotics, sensor fusion, and LiDAR-based simultaneous localization and mapping (SLAM). 12 
+
+PHOTO TO BE PROVIDED 
+
+Fangcheng Zhu received the B.E. degree in au-tomation in 2021 from the School of Mechanical Engineering and Automation, Harbin Institute of Technology, Shenzhen, China. He received the Ph.D. degree from The University of Hong Kong, Hong Kong SAR, China. His research interests include robotics and aerial swarm systems, with a focus on LiDAR-based si-multaneous localization and mapping (SLAM) and sensor calibration. PHOTO TO BE PROVIDED 
+
+Yuhao Fang received the B.E. degree from the Harbin Institute of Technology, Shenzhen, China. He is currently working toward the M.Sc. degree with the School of Intelligence Science and Engi-neering, Harbin Institute of Technology, Shenzhen, China. His research interests include computer vi-sion, robotics, and SLAM. PHOTO TO BE PROVIDED 
+
+Jiale Han received the M.Sc. degree from Shanghai Jiao Tong University (SJTU), Shanghai, China. He is currently with the Department of Mechanical Engineering, The University of Hong Kong (HKU), Hong Kong SAR, China. His research interests include autonomous naviga-tion and robotic perception. PHOTO TO BE PROVIDED 
+
+Yunfan Ren received the B.Eng. degree in automa-tion from Harbin Institute of Technology, China, in 2021. He received the Ph.D. degree from The University of Hong Kong, Hong Kong SAR, China. His research interests include autonomous navi-gation, UAV planning, optimal control, and swarm system autonomy. PHOTO TO BE PROVIDED 
+
+Siqi Liang received the B.E. degree in automation in 2023 from the School of Mechanical Engineering and Automation, Harbin Institute of Technology, Shenzhen, China. He is currently working toward the Ph.D. degree in mechanical engineering at the University of Hong Kong (HKU), Hong Kong SAR, China. His research interests include robotics, state esti-mation, and LiDAR SLAM. PHOTO TO BE PROVIDED 
+
+Longji Yin received the B.Eng. degree in automa-tion and the B.A. degree in English literature from Zhejiang University, Zhejiang, China, in 2019 and the M.Sc. degree in robotics from the Johns Hop-kins University, Baltimore, MD, USA in 2021. He received the Ph.D. degree from The University of Hong Kong, Hong Kong SAR, China. His research interests include motion planning and control for autonomous aerial robots. PHOTO TO BE PROVIDED 
+
+Jie Mei received the B.S. degree in informa-tion and computing science from Jilin University, Changchun, China, in 2007, and the Ph.D. degree in control science and engineering from the Harbin Institute of Technology, Harbin, China, in 2011. He is currently a professor with the School of In-telligence Science and Engineering, Harbin Institute of Technology, Shenzhen, China. His research interests include nonlinear control, distributed control of multi-agent systems, and their applications in robotics. PHOTO TO BE PROVIDED 
+
+Fu Zhang received the B.E. degree in automation from the University of Science and Technology of China (USTC), Hefei, China, in 2011 and the Ph.D. degree in controls from the University of California at Berkeley, Berkeley, CA, USA, in 2015. He joined the Department of Mechanical Engi-neering, University of Hong Kong (HKU), Hong Kong, as an assistant professor in 2018. He was promoted to a tenured associate professor at the Uni-versity of Hong Kong (HKU) in 2024. His current research interests include robotics and controls, with a focus on UAV design, navigation, control, and LiDAR-based SLAM.

@@ -1,0 +1,243 @@
+Title: Geometry-Aware Keyframe Selection for Efficient Gaussian Splatting SLAM
+
+URL Source: https://arxiv.org/pdf/2611.37444v1
+
+Published Time: Mon, 30 Nov 2026 05:12:33 GMT
+
+Number of Pages: 6
+
+Markdown Content:
+# Geometry-Aware Keyframe Selection for Efficient Gaussian Splatting SLAM 
+
+Phuc Nguyen Xuan 1, Xiem Hoang Van 2 and Huu-Hung Nguyen 3
+
+Abstract —Redundant keyframes can increase storage con-sumption and optimization overhead in Gaussian Splatting SLAM. Existing insertion strategies often rely on temporal sampling or individual motion-based criteria, which may not explicitly account for the geometric relationship between acandidate observation and the current reference keyframe. This paper presents a reference-relative keyframe selection framework that evaluates candidate observations using geometric consis-tency, relative camera motion, and rotation-compensated image displacement. Sparse SuperPoint-LightGlue correspondences are geometrically verified using two-view estimation, and the re-sulting inlier ratio provides a measure of consistency between the candidate and reference observations. The resulting cues are combined into a utility criterion for selecting keyframes with sufficient geometric consistency and viewpoint variation. Experiments on ReplicaMultiagent and AriaMultiagent show that the proposed method reduces storage consumption by up to 71.0% and end-to-end runtime by up to 42.8% compared with Coko-SLAM on the evaluated sequences, while achieving com-petitive rendering quality. On ReplicaMultiagent, the proposed method reduces average tracking ATE by 21.2-57.9% compared with Coko-SLAM across the evaluated sequences. An ablation comparing motion-only selection with the proposed criterion further evaluates the effect of incorporating multiple selection cues. Overall, the results show that the proposed keyframe selection strategy can reduce computational overhead while retaining competitive tracking and rendering performance in the evaluated settings. 
+
+I. INTRODUCTION Recent advances in 3D Gaussian Splatting (3DGS) [1] have enabled high-quality and real-time novel-view synthesis through an efficient point-based scene representation. Build-ing upon this representation, numerous Gaussian Splatting SLAM (GS-SLAM) systems have been proposed for online camera tracking and dense scene reconstruction [2]. More recently, collaborative and multi-agent GS-SLAM frameworks have emerged to improve scalability and scene coverage by allowing multiple agents to jointly construct a shared Gaussian map [3], [4], [5], [6]. Despite these advances, the computational and mem-ory costs of Gaussian optimization remain a major bottle-neck [2], [7]. Since optimizing every incoming frame is infeasible, GS-SLAM systems typically maintain a subset of                    
+
+> 1Phuc Nguyen Xuan is with the Institute of System Integra-tion, Le Quy Don Technical University, 10000, Ha Noi, Viet Nam
+
+phucnx.isi@lqdtu.edu.vn                 
+
+> 2Xiem Hoang Van is with University of Engineering and Technology, Vietnam National University, 10000, Ha Noi, Viet Nam
+
+Xiemhoang@vnu.edu.vn  
+
+> 3Huu-Hung Nguyen is with the Artificial Intelligence and Data Science Research Center, Le Quy Don Technical University, 10000, Ha Noi, Viet Nam
+
+hungnh.isi@lqdtu.edu.vn 
+
+mapping frames (keyframes) to update the Gaussian repre-sentation. However, consecutive frames may provide highly overlapping observations, leading to redundant keyframes and increased storage and optimization costs. Prior studies have also shown that a substantial fraction of inserted keyframes can be redundant, indicating that effective frame selection remains an important challenge [8]. Existing GS-SLAM systems adopt several strategies for keyframe selection. Interval-based approaches, such as MAGiC-SLAM [3] and MAC-Ego3D [4], insert a keyframe every fixed number of frames. While simple and efficient, such strategies do not explicitly assess the geometric or viewpoint variation of incoming observations. Adaptive methods have therefore been proposed based on motion cues, covisibil-ity, overlap, or learned feature representations. For example, MCN-SLAM [9] triggers keyframe insertion according to optical flow magnitude, MonoGS [10] and subsequent GS-SLAM systems employ overlap- or covisibility-based criteria, while CoKo-SLAM [11] selects keyframes according to DI-NOv2 [12] feature-space distances. These strategies capture different aspects of frame similarity, overlap, or viewpoint change, but generally rely on a specific selection criterion rather than explicitly combining geometric reliability with complementary viewpoint-change cues. The usefulness of a mapping frame may not be ade-quately characterized by a single criterion. In particular, a candidate frame should be considered in terms of whether reliable geometric correspondence with the reference keyframe remains available, whether sufficient viewpoint change has occurred, and whether the observation provides additional spatial variation for map optimization. Relying solely on motion or temporal sampling may therefore retain redundant observations or discard frames that provide useful viewpoint diversity. To address this limitation, we propose a reference-relative keyframe selection strategy for collaborative Gaussian Splat-ting SLAM (CoGS-SLAM). As illustrated in Fig. 1,each candi-date frame is evaluated using correspondence-based geometric consistency, relative camera motion, and rotation-compensated image displacement. These complementary measurements are combined into a utility criterion for online keyframe insertion, reducing redundant observations while preserving informative viewpoint changes. The main contributions are:  
+
+> •
+
+A reference-relative keyframe selection framework that jointly evaluates geometric consistency and complemen-tary viewpoint-change cues for CoGS-SLAM. arXiv:2611.37444v1 [cs.RO] 27 Nov 2026 Fig. 1: An overview of our approach to keyframing.  
+
+> •
+
+A utility criterion combining sparse correspondence verification, relative camera motion, and rotation-compensated image displacement for online keyframe selection.  
+
+> •
+
+Experiments on ReplicaMultiAgent and AriaMultiAgent demonstrating reduced storage and runtime while main-taining competitive tracking and rendering performance. The remainder of this paper is organized as follows: Section II reviews related work. Section III introduces the proposed method in detail. Section IV presents the experimental evalu-ation, and Section V concludes the paper. II. R ELATED WORK 
+
+Many recent Gaussian Splatting SLAM (GS-SLAM) sys-tems adopt interval-based keyframing strategies, where akeyframe is inserted every n-th frame. Examples include MAGiC-SLAM [3] and MAC-Ego3D [4]. While straightfor-ward to implement, fixed-interval strategies do not explicitly consider the information content of incoming observations and may retain redundant frames, as consecutive views can provide highly overlapping observations [13]. To overcome the limitations of fixed keyframe policies, several GS-SLAM systems adopt adaptive selection criteria. MCN-SLAM [9] triggers keyframe insertion based on average optical flow, which primarily reflects image-space motion but does not explicitly assess geometric correspondence re-liability. Other approaches rely on overlap-based measures. MonoGS [10] estimates Gaussian covisibility between the current frame and the last keyframe and inserts a new keyframe when the overlap falls below a predefined threshold or the camera undergoes sufficient translation, while MGS-SLAM [14] follows a similar strategy. SplaTAM [15] instead selects keyframes at fixed intervals and uses overlap for keyframe retrieval during map optimization. These approaches capture motion or overlap from different perspectives, but do not explicitly formulate the keyframe decision as a joint utility that combines geometric correspondence reliability with complementary measures of viewpoint change. More recently, Coko-SLAM [11] introduced a feature-space keyframe selection strategy based on pretrained DINOv2 [12] embeddings, where a new keyframe is inserted when its feature distance from existing keyframes exceeds a threshold. This provides an appearance-based criterion for identifying visually dissimilar observations, but does not explicitly incorporate geometric correspondence reliability or translation-induced viewpoint variation. Beyond keyframe insertion, redundancy has also been ad-dressed through map sparsification. Schmuck and Chli [8] pro-posed information-theoretic criteria to identify and remove re-dundant keyframes after map construction, demonstrating that substantial compression can be achieved with limited accuracy loss. In contrast, our work focuses on online redundancy-aware keyframe selection before map insertion, using sparse geometric correspondence to assess reference reliability and complementary motion and parallax cues to characterize view-point variation within a unified utility formulation. III. M ETHOD 
+
+We formulate online keyframe selection as a reference-relative assessment of observation change. Given a candidate frame Fc and the latest selected keyframe Fr , the method does not attempt to predict the subsequent contribution of 
+
+Fc to Gaussian reconstruction. Instead, it evaluates whether the candidate exhibits sufficient change relative to the current reference to justify insertion. Three measurements are considered: correspondence-based geometric consistency, relative camera motion, and rotation-compensated image displacement. These measurements pro-vide evidence from correspondence, pose, and image-space domains, respectively, and are combined into a bounded utility score for the insertion decision. Sparse SuperPoint [16] and LightGlue [17] correspondences are used to obtain the required image-space measurements. 
+
+A. Frame Utility Estimation 1) Sparse Feature Correspondence: For each candidate frame Fc, SuperPoint [16] extracts image keypoints and de-scriptors, while LightGlue [17] establishes tentative corre-spondences with the reference keyframe Fr . Only correspon-dences whose matching confidence exceeds a fixed threshold are retained. Let {(pri , pci )}Nm 
+
+> i=1
+
+denote the set of retained tentative cor-respondences, where pri = [uri , v ri ]⊤ and pci = [uci , v ci ]⊤
+
+represent the image coordinates in the reference keyframe and the candidate frames, respectively. The sparse representation avoids dense image-level process-ing during frame selection. However, correspondence quality can deteriorate in low-texture, motion-blurred, or highly dy-namic regions. Therefore, correspondence failure is treated as an unreliable measurement condition rather than being interpreted directly as evidence of geometric novelty. 
+
+2) Geometric Consistency Estimation: The first measure-ment evaluates whether the current observation remains geo-metrically consistent with the reference keyframe. An essential matrix is estimated from the tentative correspondences using RANSAC. Let I denote the set of correspondences classified as geometric inliers and let 
+
+Ni = |I| (1) be its cardinality. The geometric consistency score is defined as 
+
+Gi = Ni
+
+Nm
+
+, (2) where 0 ≤ Gi ≤ 1.A large value of Gi indicates that a large fraction of the matched features is consistent with a common two-view ge-ometry. When the reference and candidate viewpoints remain similar, this provides evidence that the reference keyframe can still explain the current observation and that the candidate is potentially redundant. Conversely, a reduction in Gi indicates weaker geometric consistency with the reference. Importantly, Gi is not interpreted as a direct measure of geometric novelty. A low inlier ratio may also result from in-sufficient texture, motion blur, dynamic content, or unreliable feature matching. The geometric term is therefore combined with viewpoint-change measurements rather than being used alone. 
+
+3) Camera Motion Estimation: Relative camera motion provides a complementary measurement of viewpoint varia-tion. Given the camera poses of the reference and candidate frames, the relative transformation is computed as 
+
+Trel = T−1 
+
+> r
+
+Tc, (3) where 
+
+Trel =
+
+Rrel trel 
+
+0⊤ 1
+
+
+
+, (4) with Rrel ∈ SO (3) denoting the relative rotation and trel ∈
+
+R3 the relative translation. The translation magnitude is ti = |trel |2, while the rotation magnitude is obtained from the Rodrigues representation: 
+
+ri = |Rodrigues( Rrel )|2 . (5) Because translation and rotation have different physical units, they are independently normalized using saturation thresholds: 
+
+ˆti = min 
+
+
+
+1, ti
+
+τt
+
+
+
+, ˆri = min 
+
+
+
+1, ri
+
+τr
+
+
+
+, (6) where τt and τr denote the translation and rotation scales used by the keyframe selector. In our implementation, τt =0.10m ,τr = 10 ◦.
+
+The normalized translation and rotation components are combined as 
+
+Mi =
+
+q
+
+ˆt2 
+
+> i
+
++ ˆ r2
+
+> i
+
+√2 , (7) which gives Mi ∈ [0 , 1] . A larger Mi indicates a larger change in camera viewpoint according to the adopted transla-tion and rotation scales. 
+
+4) Rotation-Compensated Viewpoint Variation: Camera translation can introduce image displacement that is difficult to distinguish from displacement caused by camera rotation. We therefore measure the residual image displacement after compensating for the estimated relative rotation. Following the rotation-compensation principle used in VINS-Mono [18], a pure-rotation homography is used: 
+
+Hrot = KR ⊤
+
+> rel
+
+K−1, (8) where K is the camera intrinsic matrix and Rrel is the relative rotation between the reference and candidate frames. Each reference feature is warped as: 
+
+˜prj ∼ Hrot prj , (9) and the residual displacement between the compensated refer-ence feature and its observed position in the candidate frame is 
+
+di = median j∈I pcj − ˜prj 2 . (10) We use the median rather than the mean to reduce the influence of individual mismatches and localized outliers. The displacement is normalized by the image diagonal and subsequently bounded using a displacement scale τp:
+
+Pi = min 1, di
+
+τp
+
+√H2 + W 2
+
+!
+
+, (11) where H and W are the image height and width. In our implementation, τp = 0 .05 .
+
+The resulting quantity should not be interpreted as physical scene parallax. Instead, it is a rotation-compensated image-displacement proxy for translation-induced viewpoint varia-tion. This distinction is important because the actual geometric parallax depends on scene depth and camera translation, whereas Eq. (12) uses only image observations. 
+
+B. Redundancy-Aware Keyframe Selection 
+
+The three measurements described above are combined into a bounded utility score: 
+
+Ui = wg (1 − Gi) + wmMi + wpPi, (12) where wg + wm + wp = 1 .. In our implementation, the weights are fixed to wg = 0 .5, w m = 0 .3, w p = 0 .2.
+
+The asymmetric weighting reflects the different roles of the three measurements. The geometric term receives the largest weight because it characterizes the consistency of the current observation with the reference keyframe. The motion and rotation-compensated displacement terms provide additional evidence of viewpoint variation. The candidate frame is inserted as a new keyframe when 
+
+Ui > τ where the utility threshold is fixed to τ = 0 .45 .
+
+The same parameters are used across the evaluated se-quences; no sequence-specific parameter tuning is performed. The proposed score is therefore an approximation of frame utility rather than a direct measurement of the change in Gaussian reconstruction quality. Its purpose is to provide an insertion-time decision without requiring additional Gaussian map optimization. 
+
+C. Measurement Validity and Failure Handling 
+
+The utility score is evaluated only when a valid corre-spondence set and geometric estimate are available. If fea-ture matching produces an insufficient correspondence set or RANSAC fails to obtain a valid geometric model, the utility score is not interpreted as evidence of redundancy. Instead, the candidate frame is conservatively inserted as a keyframe. This policy avoids treating unreliable correspondence as evidence that the current reference adequately represents the candidate observation. The resulting procedure requires only sparse feature extrac-tion, feature matching, two-view geometric verification, and simple pose-based computations before a keyframe decision is made. The computational cost of these components and their contribution to the overall system runtime are reported separately in Section IV. IV. E XPERIMENTS 
+
+A. Experimental Setup 
+
+All experiments were conducted on a workstation equipped with an NVIDIA RTX 3060 GPU (12 GB). The proposed method was evaluated on the ReplicaMultiagent [19], [20] and AriaMultiagent [21] benchmarks, covering Apart-0, Apart-1, Apart-2, and Office-0 from ReplicaMultiagent, and Room-0 and Room-1 from AriaMultiagent. We compare our approach with two representative baselines: MAGiC-SLAM [3], which inserts keyframes at fixed intervals, and Coko-SLAM [11], which employs a learned covisibility-based keyframe selection strategy. Publicly available imple-mentations and recommended parameter settings are used whenever possible. Performance is evaluated using tracking accuracy (ATE RMSE [22]), rendering quality (PSNR, SSIM [23], LPIPS [24], and Depth L1), and computational efficiency (number of selected keyframes, submap size, and wall-clock runtime). Runtime is reported as the maximum execution time across all agents, corresponding to the end-to-end completion time under parallel execution. All methods use the same mapping and optimization pipeline, with keyframe management as the primary difference. 
+
+B. Experimental Results 
+
+We first analyze the efficiency of the proposed strategy in terms of keyframe redundancy, storage consumption, and runtime, followed by evaluations of tracking accuracy and rendering quality. 
+
+1) Keyframe Efficiency: Tables I and II show that the proposed strategy selects different numbers of keyframes across sequences, with fewer retained frames in most cases. This reduction is accompanied by lower submap storage and shorter end-to-end runtime on both ReplicaMultiagent and AriaMultiagent. As illustrated in Fig. 2, the selected keyframes are dis-tributed less densely along the trajectory than those of Coko-SLAM [11], reflecting the reference-relative selection cri-terion. Compared with fixed-interval insertion in MAGiC-SLAM [3], the proposed strategy determines keyframe inser-tion from the measured geometric consistency and viewpoint variation rather than a fixed temporal interval. Despite the reduced keyframe count in most sequences, the resulting tracking and rendering performance remains competitive with the baselines. TABLE I: keyframe efficiency on ReplicaMultiagent [19]                                         
+
+> Dataset Methods KFs (A0/A1) ↓
+> Storage (GB) ↓
+> Storage Red.(%) Time (min) ↓
+> Time Red.(%) Off-0 Coko-SLAM 196/235 3.30 178 Ours 60/81 0.96 71.00 102 42.82 Apt-0 Coko-SLAM 176/170 2.90 259 Ours 128/142 1.89 34.72 184 28.82 Apt-1 Coko-SLAM 160/148 2.70 258 Ours 161/173 2.30 14.81 195 24.38 Apt-2 Coko-SLAM 194/175 3.10 259 Ours 117/117 1.61 47.94 175 32.26
+
+2) Tracking Accuracy: Tables III and IV report tracking accuracy using ATE RMSE. The proposed keyframe selec-tion achieves comparable or lower tracking error than Coko-SLAM across the evaluated sequences, despite retaining fewer keyframes in most cases. This suggests that the reduced TABLE II: keyframe efficiency on AriaMultiagent [21]                          
+
+> Dataset Methods KFs(A0/A1/A2) ↓Storage (GB) ↓
+> Time (min) ↓
+> Room-0 MAGiC-SLAM 100/100/100 0.72 112
+> Coko-SLAM 80 /139/125 0.67 305
+> Ours 88 /81/67 0.59 86 Room-1 MAGiC-SLAM 100/100/100 0.69 113
+> Coko-SLAM 118/86/104 0.64 271
+> Ours 84/76/59 0.58 91
+
+keyframe set does not consistently compromise localization accuracy within the evaluated settings. TABLE III: Tracking results on ReplicaMultiagent [19] (ATE RMSE [cm] ↓)                                    
+
+> Methods Agent Apt-0 Apt-1 Apt-2 Off-0 Coko-SLAM Agent 0 0.19 0.57 0.62 0.51
+> Ours 0.18 0.39 0.23 0.23 Coko-SLAM Agent 1 0.46 0.45 0.52 0.46
+> Ours 0.33 0.28 0.25 0.21 Coko-SLAM Average 0.33 0.51 0.57 0.49
+> Ours 0.26 0.34 0.24 0.22 Impro. (%) 21.21 33.33 57.89 55.10
+
+TABLE IV: Tracking results on AriaMultiagent [21] (ATE RMSE [cm] ↓)                         
+
+> Methods Agent Room-0 Room-1 Coko-SLAM Agent 0 0.80 1.50
+> Ours 0.68 1.05 Coko-SLAM Agent 1 1.50 2.07
+> Ours 0.95 1.02 Coko-SLAM Agent 2 1.71 1.00
+> Ours 0.71 0.72 Coko-SLAM Average 1.34 1.53
+> Ours 0.78 0.93 Impro. (%) 41.79 39.22
+
+3) Rendering Quality: Tables V and VI report rendering performance on ReplicaMultiagent and AriaMultiagent, re-spectively. On ReplicaMultiagent, the proposed method im-proves or matches the baseline across the reported rendering metrics while retaining fewer keyframes. On AriaMultiagent, the results vary across scenes and metrics, but the proposed method remains competitive despite its lower keyframe count in most evaluated sequences. TABLE V: Training-view rendering results on ReplicaMultia-gent [19]                                              
+
+> Methods Metrics Apt-0 Apt-1 Apt-2 Off-0 Coko-SLAM PSNR [dB] ↑35.25 28.63 28.12 37.87
+> LPIPS ↓0.13 0.20 0.22 0.06
+> SSIM ↑0.96 0.93 0.91 0.99
+> Depth L1[cm] ↓1.30 5.67 2.60 0.53
+> Ours PSNR [dB] ↑35.37 29.47 30.63 38.90 LPIPS ↓0.11 0.17 0.17 0.06 SSIM ↑0.97 0.95 0.96 0.99 Depth L1[cm] ↓0.80 2.53 1.04 0.43
+
+TABLE VI: Novel and training view synthesis performance on the AriaMultiAgent dataset.                                                                                                
+
+> Methods Metrics Novel Views Training Views S1 S2 Avg. S1 S2 Avg. MAGiC-SLAM [3] PSNR [dB] ↑23.45 21.78 22.61 24.11 26.17 25.14 SSIM ↑0.89 0.85 0.87 0.91 0.93 0.92
+> LPIPS ↓0.22 0.21 0.22 0.20 0.14 0.17
+> Depth L1 [cm] ↓1.33 4.96 3.15 1.87 1.30 1.59 CoKo-SLAM [11] PSNR [dB] ↑23.06 21.72 22.39 24.86 25.83 25.34
+> SSIM ↑0.84 0.82 0.83 0.90 0.91 0.91 LPIPS ↓0.30 0.26 0.28 0.25 0.21 0.23 Depth L1 [cm] ↓4.24 6.09 5.16 2.74 2.70 2.72
+> Ours PSNR [dB] ↑24.02 21.69 22.86 24.63 25.65 25.14 SSIM ↑0.89 0.84 0.86 0.91 0.91 0.91 LPIPS ↓0.24 0.23 0.23 0.21 0.19 0.20 Depth L1 [cm] ↓1.89 5.55 3.72 2.23 2.10 2.17
+
+C. Ablation Study 
+
+To evaluate the contribution of the proposed utility formu-lation, we compare it with a motion-only keyframe selection baseline under comparable resource budgets (Table VII). The motion threshold is varied to obtain a similar level of storage consumption and keyframe retention, allowing the comparison to focus on keyframe quality rather than quantity. As shown in Table VII, increasing the motion threshold improves localization accuracy in Room-0 but degrades per-formance in Room-1, indicating that motion-only keyframe selection is highly scene-dependent. In contrast, the proposed utility maintains balanced localization performance across both rooms using a single fixed threshold while operating under a comparable storage budget. TABLE VII: Ablation of motion-only and utility-based keyframe selection on AriaMultiagent                   
+
+> Method τStore [Gb] (R0/R1) ATE R0[cm] ATE R1[cm]
+> Motion-only 0.60 0.62/0.54 0.99 0.92 Motion-only 0.65 0.63/0.53 0.77 1.10 Motion-only 0.70 0.53/0.49 0.73 1.37 Proposed Utility ( Ui)0.45 0.59/0.58 0.78 0.93
+
+V. C ONCLUSIONS 
+
+This paper presented a feature-guided keyframe manage-ment framework for CoGS-SLAM. The proposed utility for-mulation combines correspondence-based geometric consis-tency, camera motion, and rotation-compensated image dis-placement to assess reference-relative observation change for online keyframe selection. Experiments on ReplicaMultiAgent and AriaMultiAgent show that the method generally retains fewer mapping frames while reducing submap storage and end-to-end runtime, with competitive tracking and render-ing performance across the evaluated sequences. The results further show that motion-only selection can exhibit scene-dependent behavior, while the proposed multi-cue formulation provides a balanced operating point with a fixed configuration. As the method performs selection at insertion time, it does not account for changes in a keyframe’s contribution after subsequent map updates. Future work will therefore consider 0 100 200 300 400 500 
+
+Frame Index 
+
+> MAGiC-SLAM Coko-SLAM Ours
+
+MAGiC-SLAM (100 KFs) Coko-SLAM (104 KFs) Ours (59 KFs) Fig. 2: Distribution of selected keyframes on the AriaMultiagent Room-1 Agent-2 sequence. Coko-SLAM inserts keyframes at a relatively dense rate, whereas the proposed utility-driven strategy adaptively retains only informative observations. post-insertion keyframe verification and culling, together with more systematic analysis of cue weighting and threshold se-lection. Extension to sparse-view and larger-scale collaborative Gaussian Splatting SLAM is also left for future investigation. REFERENCES [1] B. Kerbl, G. Kopanas, T. Leimk¨ uhler, G. Drettakis et al. , “3d gaussian splatting for real-time radiance field rendering.” ACM Trans. Graph. ,vol. 42, no. 4, pp. 139–1, 2023. [2] F. Tosi, Y. Zhang, Z. Gong, S. Mattoccia, M. R. Oswald, E. Sandstrom, and M. Poggi, “How nerfs and 3d gaussian splatting are reshaping slam: a survey,” IEEE Transactions on Robotics , 2026. [3] V. Yugay, T. Gevers, and M. R. Oswald, “Magic-slam: Multi-agent gaussian globally consistent slam,” in Proceedings of the Computer Vision and Pattern Recognition Conference , 2025, pp. 6741–6750. [4] X. Xu, F. Xue, S. Zhao, Y. Pan, S. Scherer, and X. Huang, “Mac-ego3d: Multi-agent gaussian consensus for real-time collaborative ego-motion and photorealistic 3d reconstruction,” in Proceedings of the Computer Vision and Pattern Recognition Conference , 2025, pp. 854–863. [5] A. Thomas, A. Sonawalla, A. Rose, and J. P. How, “Grand-slam: Local optimization for globally consistent large-scale multi-agent gaussian slam,” IEEE Robotics and Automation Letters , 2025. [6] J. Yu, T. Chen, and M. Schwager, “Hammer: heterogeneous, multi-robot semantic gaussian splatting,” IEEE Robotics and Automation Letters ,2025. [7] K. Navaneet, K. Pourahmadi Meibodi, S. Abbasi Koohpayegani, and H. Pirsiavash, “Compgs: Smaller and faster gaussian splatting with vector quantization,” in European Conference on Computer Vision .Springer, 2024, pp. 330–349. [8] P. Schmuck and M. Chli, “On the redundancy detection in keyframe-based slam,” in 2019 International Conference on 3D Vision (3DV) .IEEE, 2019, pp. 594–603. [9] T. Deng, G. Shen, X. Chen, S. Yuan, H. Shen, G. Peng, Z. Wu, J. Wang, L. Xie, D. Wang et al. , “Mcn-slam: Multi-agent collaborative neural slam with hybrid implicit neural scene representation,” arXiv preprint arXiv:2506.18678 , 2025. [10] H. Matsuki, R. Murai, P. H. Kelly, and A. J. Davison, “Gaussian splatting slam,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , 2024, pp. 18 039–18 048. [11] M. M. Li, P.-Y. Lajoie, J. Liu, and G. Beltrame, “Compact keyframe-optimized multi-agent gaussian splatting slam,” arXiv preprint arXiv:2604.00804 , 2026. [12] M. Oquab, T. Darcet, T. Moutakanni, H. Vo, M. Szafraniec, V. Khalidov, P. Fernandez, D. Haziza, F. Massa, A. El-Nouby et al. , “Dinov2: Learning robust visual features without supervision,” arXiv preprint arXiv:2304.07193 , 2023. [13] X. Su, X. Zhang, R. Pries, and E. Steinbach, “Hpgs-slam: Hybrid point-guided dense visual slam with online mapping via gaussian splatting,” 
+
+IEEE Robotics and Automation Letters , vol. 11, no. 2, pp. 1882–1889, 2025. [14] P. Zhu, Y. Zhuang, B. Chen, L. Li, C. Wu, and Z. Liu, “Mgs-slam: Monocular sparse tracking and gaussian mapping with depth smooth regularization,” IEEE Robotics and Automation Letters , vol. 9, no. 11, pp. 9486–9493, 2024. [15] N. Keetha, J. Karhade, K. M. Jatavallabhula, G. Yang, S. Scherer, D. Ramanan, and J. Luiten, “Splatam: Splat track & map 3d gaussians for dense rgb-d slam,” in Proceedings of the IEEE/CVF conference on computer vision and pattern recognition , 2024, pp. 21 357–21 366. [16] D. DeTone, T. Malisiewicz, and A. Rabinovich, “Superpoint: Self-supervised interest point detection and description,” in Proceedings of the IEEE conference on computer vision and pattern recognition workshops , 2018, pp. 224–236. [17] P. Lindenberger, P.-E. Sarlin, and M. Pollefeys, “Lightglue: Local feature matching at light speed,” in Proceedings of the IEEE/CVF international conference on computer vision , 2023, pp. 17 627–17 638. [18] T. Qin, P. Li, and S. Shen, “Vins-mono: A robust and versatile monocular visual-inertial state estimator,” IEEE transactions on robotics , vol. 34, no. 4, pp. 1004–1020, 2018. [19] J. Hu, M. Mao, H. Bao, G. Zhang, and Z. Cui, “Cp-slam: Collabora-tive neural point-based slam system,” Advances in Neural Information Processing Systems , vol. 36, pp. 39 429–39 442, 2023. [20] J. Straub, T. Whelan, L. Ma, Y. Chen, E. Wijmans, S. Green, J. J. Engel, R. Mur-Artal, C. Ren, S. Verma et al. , “The replica dataset: A digital replica of indoor spaces,” arXiv preprint arXiv:1906.05797 , 2019. [21] X. Pan, N. Charron, Y. Yang, S. Peters, T. Whelan, C. Kong, O. Parkhi, R. Newcombe, and Y. C. Ren, “Aria digital twin: A new benchmark dataset for egocentric 3d machine perception,” in Proceedings of the IEEE/CVF International Conference on Computer Vision , 2023, pp. 20 133–20 143. [22] J. Sturm, N. Engelhard, F. Endres, W. Burgard, and D. Cremers, “A benchmark for the evaluation of rgb-d slam systems,” in 2012 IEEE/RSJ international conference on intelligent robots and systems . IEEE, 2012, pp. 573–580. [23] Z. Wang, A. C. Bovik, H. R. Sheikh, and E. P. Simoncelli, “Image quality assessment: from error visibility to structural similarity,” IEEE transactions on image processing , vol. 13, no. 4, pp. 600–612, 2004. [24] R. Zhang, P. Isola, A. A. Efros, E. Shechtman, and O. Wang, “The unreasonable effectiveness of deep features as a perceptual metric,” in 
+
+Proceedings of the IEEE conference on computer vision and pattern recognition , 2018, pp. 586–595.

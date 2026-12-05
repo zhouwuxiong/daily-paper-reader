@@ -41,17 +41,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-10-09</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-26 ~ 2026-12-05</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 17 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 19 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-10-09 00:39:28 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-05 11:13:46 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -62,7 +62,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026-10-09 日报精选 17 篇 SLAM 与场景理解论文，精读 6 篇、速读 11 篇。最值得看的是两篇 9 分精读：F$^2$ SLAM 用前馈几何构建持久因子，以及 Human-in-the-Loop 神经符号漂移预判提升视觉 SLAM 可靠性。普通读者可先从这两篇入手，再顺带浏览 VGGT-Bridge、SURGE、OpenSplatGraph 等 8 分速读工作。</p>
+<p>本期精选 19 篇，其中 8 篇精读、11 篇速读，聚焦 SLAM 与视觉惯性定位前沿。最值得关注 FAST-LIVO-RS 对滚动快门的建模，以及 KV-SLAM 的实时 KV 缓存加速，两者均获 9.0 高分。普通读者可先读这两篇精读，再按兴趣浏览 Gaussian Splatting 地图与轻量位姿回归方向的速读。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -71,12 +71,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">6 篇</strong>
+    <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="F$^2$ SLAM: Turning Feed-Forward Geometry into Persistent Factors for SLAM">F$^2$ SLAM: Turning Feed-Forward Geometry into Persistent Factors for SLAM</span></li><li><span class="dpr-home-dashboard-paper-title" title="Human-in-the-Loop Neuro-Symbolic Drift Anticipation for Reliable Visual SLAM">Human-in-the-Loop Neuro-Symbolic Drift Anticipation for Reliable Visual SLAM</span></li><li><span class="dpr-home-dashboard-paper-title" title="StreamRig: Exploiting Intra-Rig Geometry for Streaming Multi-Camera Odometry">StreamRig: Exploiting Intra-Rig Geometry for Streaming Multi-Camera Odometry</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="FAST-LIVO-RS:Rolling-Shutter Aware LiDAR-Inertial-Visual Odometry">FAST-LIVO-RS:Rolling-Shutter Aware LiDAR-Inertial-Visual Odometry</span></li><li><span class="dpr-home-dashboard-paper-title" title="KV-SLAM: Real-Time SLAM via Flexible KV Caching">KV-SLAM: Real-Time SLAM via Flexible KV Caching</span></li><li><span class="dpr-home-dashboard-paper-title" title="Invariant EKF Based Active SLAM for 3D Exploration with Frontier-Guided Uncertainty-Aware Action Selection">Invariant EKF Based Active SLAM for 3D Exploration with Frontier-Guided Uncertainty-Aware Action Selection</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>5</strong></span><span class="dpr-home-dashboard-tag">robot-nav <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>8</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -87,9 +87,9 @@
     <strong class="dpr-home-dashboard-count">11 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="VGGT-Bridge: Beyond Sequential Pose Graphs via Coarse-Stride Skip Edges">VGGT-Bridge: Beyond Sequential Pose Graphs via Coarse-Stride Skip Edges</span></li><li><span class="dpr-home-dashboard-paper-title" title="SURGE: Sonar-fUsed Reconstruction and localization via image-gated Graph Estimation">SURGE: Sonar-fUsed Reconstruction and localization via image-gated Graph Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="OpenSplatGraph: From Dense Semantic Maps to Structured Scene Graphs for Open-Vocabulary Robot Perception">OpenSplatGraph: From Dense Semantic Maps to Structured Scene Graphs for Open-Vocabulary Robot Perception</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SplatTether: Tightly Coupled Visual-Inertial Localization with 3D Gaussian Splatting Maps via Learned Correspondence Uncertainty">SplatTether: Tightly Coupled Visual-Inertial Localization with 3D Gaussian Splatting Maps via Learned Correspondence Uncertainty</span></li><li><span class="dpr-home-dashboard-paper-title" title="VGGT-$μ$: Lightweight Relative Pose Regression at Scale">VGGT-$μ$: Lightweight Relative Pose Regression at Scale</span></li><li><span class="dpr-home-dashboard-paper-title" title="Geometry-Aware Keyframe Selection for Efficient Gaussian Splatting SLAM">Geometry-Aware Keyframe Selection for Efficient Gaussian Splatting SLAM</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>9</strong></span><span class="dpr-home-dashboard-tag">robot-nav <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>8</strong></span><span class="dpr-home-dashboard-tag">robot-nav <strong>3</strong></span></div>
 </section>
 </div>
 
