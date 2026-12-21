@@ -1,0 +1,4507 @@
+DEMO: Deep patch proposal network
+and multi-factor optimization for
+event-inertial odometry
+Preprint
+© The Author(s) 2026
+Fuling Lin1,∗, Weipeng Guan1,∗, Peiyu Chen1, Yi Zhou2, Peng Lu1
+Abstract
+Event cameras offer a promising solution for pose tracking during high-speed motion and high dynamic range
+situations. Nevertheless, the sparse and motion-dependent nature of event data still poses significant challenges
+to both conventional and learning-based methods. To address this, we introduce DEMO, an innovative framework
+that integrates an event-based deep patch proposal network (PPN) with multi-factor optimization. The PPN identifies
+informative event patches from the feature representation used for data association, improving the consistency between
+patch proposal and correspondence estimation. Additionally, a cascaded non-maximum suppression (CasNMS)
+sampling strategy is proposed to select high-confidence patches with broad spatial coverage from the PPN score
+map. A unified sparse learning-optimization framework is further developed to seamlessly integrate the learning-based
+frontend with a factor graph optimization backend, decoupling the frontend via a differentiable bundle adjustment
+layer for flexible multiple constraint incorporation. The design enables tight integration of multi-factor optimization
+(e.g., IMU) and incorporates camera-proximity associations to enhance long-term consistency. Extensive experiments
+across diverse event-based real-world benchmarks demonstrate the state-of-the-art performance of the DEMO system.
+Specifically, we achieve remarkable reductions in pose tracking error, decreasing it by 75% on the UZH-FPV and by
+67% on the Stereo-HKU compared to existing event-based benchmarks. Video demos and code are available at:
+https://demo-eio.github.io/.
+Keywords
+Event-based Vision, 6-DoF Pose Tracking, SLAM, Deep Learning, Robotics
+1
+Introduction
+Event
+cameras,
+a
+bio-inspired
+technology
+of
+silicon
+retinas, are novel visual sensors that asynchronously report
+pixel-wise intensity changes with microsecond temporal
+resolution (Posch et al. 2014; Gallego et al. 2022).
+Unlike conventional frame-based cameras that capture image
+sequences, event cameras capture logarithmic brightness
+changes asynchronously without relying on a fixed sampling
+rate. This sensing mechanism offers compelling advantages,
+including high dynamic range, low latency, high temporal
+resolution, and the potential to mitigate motion blur, which
+make event cameras a promising alternative to frame-based
+cameras for simultaneous localization and mapping (SLAM)
+in challenging scenarios, such as high-speed motion and
+adverse illumination environments.
+Similar to frame-based methods (Mur-Artal et al. 2015;
+Forster et al. 2017; Engel et al. 2018; Qin et al. 2018),
+conventional event-based SLAM can be classified into three
+primary categories: (i) feature-based methods (Rebecq et al.
+2017b; Vidal et al. 2018; Chen et al. 2023; Guan et al.
+2024a), which detect and track handcrafted features from
+events to minimize reprojection errors; (ii) direct-based
+methods (Rebecq et al. 2017a; Hidalgo-Carri´o et al. 2022;
+Niu et al. 2025), which directly utilize all events to minimize
+photometric errors or leverage the generative model of
+events; and (iii) hybrid approaches (Guan et al. 2024b),
+which combine aspects of both. However, the irregular
+and sparse structure of event data continues to hinder
+these methods from establishing robust and consistent data
+associations, particularly under incomplete observations or
+sudden motion variations.
+Recently, learning-based visual SLAM methods (Teed and
+Deng 2021; Teed et al. 2023) have demonstrated remarkable
+performance through leveraging deep neural networks for
+powerful feature representation and robust data associations.
+Capitalizing on these developments, DEVO (Klenk et al.
+2024) achieves substantial accuracy improvements in the
+event modality. It adopts the patch-based structure from
+DPVO (Teed et al. 2023) to avoid costly dense event
+correspondences and integrates a learned patch selector to
+mitigate the random sampling strategy of DPVO. However,
+DEVO selects patches using a scoring module that is separate
+from the feature representation used to establish subsequent
+correspondences. This separation introduces a receptive field
+misalignment: patches assigned high confidence by the
+selector may not always provide reliable matching cues
+1Adaptive Robotic Controls Lab (ArcLab), Department of Mechanical
+Engineering, The University of Hong Kong, Hong Kong SAR, China
+2Neuromorphic Automation and Intelligence Lab (NAIL), School of AI &
+Robotics, Hunan University, Changsha 410012, China
+∗Authors are with equal contributions
+Corresponding author:
+Peng Lu, The University of Hong Kong, Hong Kong SAR, China.
+Email: lupeng@hku.hk
+arXiv:2612.22628v1  [cs.CV]  14 Dec 2026
+
+
+2
+Preprint
+for downstream pose estimation. Moreover, the inherent
+randomness of multinomial sampling (Klenk et al. 2024)
+introduces variations in patch selection, even under identical
+predicted scores, thereby causing unstable patch association.
+On the other hand, monocular visual-only systems
+struggle with inherent scale ambiguity, while they encounter
+challenges in cross-modal data interaction and fusion
+when extended to multi-modal modalities. Conventional
+methods (Rebecq et al. 2017b; Guan and Lu 2022; Chen
+et al. 2023; Niu et al. 2025) naturally integrate an inertial
+measurement unit (IMU), as the minimal configuration, to
+recover the metric scale and enhance the accuracy and
+robustness of the visual SLAM. To leverage the robust
+learning-based event data association and benefit from the
+inertial constraints but without requiring IMU training,
+DEIO (Guan et al. 2025) proposes a learning-optimization
+combined framework that improves robustness and accuracy
+compared to DEVO. However, it reuses DEVO’s pretrained
+weights without redesigning the frontend and thus inherits
+the receptive field misalignment issue. It also lacks a
+mechanism to correct accumulated pose drift.
+Motivated by these limitations, we propose DEMO, a
+monocular event-inertial odometry framework that revisits
+both event patch proposal in the frontend and multi-
+factor optimization in the backend. DEMO derives patch
+proposals from the representation used for matching and
+integrates the resulting event constraints with inertial
+and camera-proximity factors in a unified optimization
+problem. This design improves the reliability of sparse event
+correspondences while preserving the flexibility of factor
+graph optimization. To maintain generalization capability,
+the learnable frontend is trained only on synthetic event data
+and then coupled with the multi-factor backend for real-
+world deployment. Our main contributions are summarized
+as follows:
+1. We propose DEMO, a novel EIO that integrates
+a
+learning-based
+frontend
+with
+a
+factor
+graph
+optimization backend.
+2. We propose a novel event-based PPN that shares
+weights with the feature extraction network, thereby
+generating cost-free patch proposals while inherently
+eliminating the issue of receptive field misalignment.
+It is trained end-to-end with a dedicated supervised
+loss and enhanced with a CasNMS sampling strategy
+to ensure consistent patch selection across the same
+predicted scores.
+3. We propose a unified and general sparse learning-
+optimization framework. Leveraging sparse event
+constraints from a differentiable bundle adjustment
+(DBA) layer, it flexibly incorporates multiple factors,
+including
+inertial
+measurements
+for
+metric-scale
+pose estimation and camera-proximity factors for
+improving long-term consistency.
+4. Comprehensive
+experiments
+on
+four
+challenging
+event-based real-world benchmarks demonstrate the
+superior performance of DEMO. The source code is
+released to foster further research.
+2
+Related Work
+2.1
+Traditional Event-based SLAM
+Traditional event-based SLAM methods can be organized
+by how they relate event observations to scene geometry
+for state estimation. Direct methods avoid explicit pairwise
+matching by optimizing residuals between event-induced
+measurements and a reference representation, whereas
+feature-based methods explicitly establish correspondences
+across time or views from geometric primitives.
+2.1.1
+Direct-based methods: In direct methods, the ref-
+erence representation and residual model jointly determine
+how event measurements are associated with scene structure.
+EVO (Rebecq et al. 2017a) uses EMVS (Rebecq et al. 2018a)
+to build an online semi-dense 3D edge map, and tracks the
+camera by aligning its projected edge template with a binary
+event image accumulated from recent events. Photometric
+methods define the association through the event generation
+model. Gallego et al. (Gallego et al. 2018) track an event
+camera from photometric depth maps with a Bayesian event-
+generation model, whereas Bryner et al. (Bryner et al. 2019)
+use a photometric 3D map and estimate motion by aligning
+observed and predicted brightness changes. EDS (Hidalgo-
+Carri´o et al. 2022) further couples events with intensity
+frames, comparing brightness increments predicted from 3D
+points with event-induced observations and refining poses
+and depth through photometric bundle adjustment. Cross-
+modal methods improve the reference by using geometric
+priors from complementary sensors. Zuo et al. (Zuo et al.
+2024) build semi-dense 3D priors and register event-camera
+poses through polarity-aware 3D-2D edge alignment with
+signed time-surface maps. Another way to obtain the ref-
+erence without external priors is to infer it online from
+stereo event streams. ESVO (Zhou et al. 2021) estimates
+semi-dense 3D edge structure from stereo time surfaces and
+establishes implicit association by registering the warped
+semi-dense map to the negative of the current left time
+surface. Building upon ESVO, Niu et al. (Niu et al. 2024,
+2025) incorporate IMU measurements and adaptive event
+accumulation to improve event preprocessing, stereo depth
+estimation, and pose registration. The association quality of
+direct methods is therefore limited by the reliability of the
+chosen representation and residual model.
+2.1.2
+Feature-based methods: In contrast, feature-based
+methods make data association explicit by extracting
+geometric primitives, maintaining their correspondences
+across time or views, and using the resulting tracks
+in
+geometric
+residuals.
+Early
+methods
+track
+features
+directly in the event stream. Zhu et al. (Zhu et al.
+2017) associate events with local feature tracks and fuse
+them with IMU measurements in a filtering framework.
+However, maintaining long-lived tracks directly from raw
+events remains difficult under sparse and motion-dependent
+observations. Some methods accumulate events into image-
+like representations and reuse frame-based detectors and
+trackers for correspondence construction (Rebecq et al.
+2017b; Vidal et al. 2018). This strategy enables standard
+feature tracks and reprojection residuals, but makes the
+association quality dependent on event accumulation and
+motion compensation. Mueggler et al. (Mueggler et al.
+
+
+Lin et al.
+3
+2018) further handle asynchronous measurements with
+a continuous-time trajectory, allowing event and inertial
+observations to be associated at their native timestamps.
+Another line of work improves explicit association by
+enriching the geometric primitives used for matching.
+Mono-EIO (Guan and Lu 2022) uses event-corner features
+for graph-based visual-inertial optimization, while PL-
+EVIO (Guan et al. 2024a) augments point associations with
+event-based line features. Chamorro et al. (Chamorro et al.
+2022, 2023) further exploit line primitives by associating
+events with projected 3D lines. Multi-sensor systems extend
+the correspondence structure across views and modalities.
+ESVIO (Chen et al. 2023) constructs temporal and spatial
+event-corner correspondences across stereo streams, while
+Choi et al. (Choi et al. 2025) combines event-based point and
+line features with frame-based point features to strengthen
+multi-modal feature association. Hybrid systems further
+combine explicit feature correspondences with implicit
+direct alignment. EVI-SAM (Guan et al. 2024b) uses feature-
+based reprojection constraints for long-term association and
+direct relative-pose constraints for short-term inter-frame
+registration. Feature-based methods provide explicit data
+associations, but the reliability of such associations depends
+on primitive extraction and correspondence maintenance.
+Both processes remain sensitive to the sparse and motion-
+dependent nature of event streams, making stable association
+difficult in complex scenes.
+2.2
+Learning Event-based SLAM
+Learning-based methods have recently emerged as a
+promising alternative for event-based SLAM, aiming to
+estimate motion directly from raw event data or to extract
+deep features for data association through data-driven
+models. Zhu et al. (Zhu et al. 2019) pioneer the first
+end-to-end learning framework for event-based egomotion
+estimation, where a neural network predicts camera motion
+directly from a pair of event volumes. Ye et al. (Ye
+et al. 2020) extend the SfMLearner (Zhou et al. 2017)
+framework to the event domain by employing separate
+depth and pose networks for event-based optical flow
+estimation, where supervision is derived from the warping
+error between the reference frame and its inversely warping
+neighboring frames. However, these methods suffer from
+poor generalization beyond the training scenarios, which
+restricts their practical applicability. To improve robustness,
+several approaches (Soliman et al. 2024; Chen et al. 2025;
+Burkhardt et al. 2025) adopt deep neural networks for
+feature extraction and description in the estimation pipeline.
+Specifically, DH-PTAM (Soliman et al. 2024) utilizes the
+SuperPoint detector (DeTone et al. 2018) directly, whereas
+SuperEIO (Chen et al. 2025) and SuperEvent (Burkhardt
+et al. 2025) extend SuperPoint to the event domain by
+learning event-specific keypoints and descriptors for feature
+matching.
+A more recent line of learning-based VO converges on
+DPVO (Teed et al. 2023), which replaces dense feature maps
+with a sparse set of image patches that are tracked across
+frames through a recurrent update operator and optimized
+via DBA. This patch-based representation retains the benefits
+of learned feature matching while keeping optimization
+lightweight, and has become a common backbone for recent
+event-based VO methods. DEVO (Klenk et al. 2024) extends
+DPVO to the event domain by incorporating a voxel-based
+representation of events to estimate sparse patch-level optical
+flow for DBA, demonstrating strong generalization from
+synthetic training data to several real-world event-based
+benchmarks. RAMP-VO (Pellerito et al. 2024) also builds
+upon DPVO, using RAMP encoders to fuse events and
+image data within the same patch-based pipeline. However,
+the absolute scale remains unobservable in these monocular
+VO systems without additional information or inertial
+measurements. DEIO (Guan et al. 2025) further extends
+the DEVO pipeline by incorporating IMU measurements
+into the DBA, introducing the first learning-based EIO that
+handles scale ambiguity while retaining the same patch-
+based frontend.
+For these patch-based event methods, the quality of
+selected patches directly determines the reliability of learned
+event-to-event associations. Since event data are sparse and
+motion-dependent, reliable association requires patches to
+be placed in regions that provide discriminative features
+for optical flow estimation. However, existing methods
+address this requirement only partially. RAMP-VO (Pellerito
+et al. 2024) selects patches based on event counts, which
+do not necessarily correspond to task-optimal regions.
+DEVO (Klenk et al. 2024) introduces a learned patch
+selector, but its scoring branch is architecturally separate
+from the feature extractor used for optical flow estimation
+and captures a narrower spatial context, leading to a receptive
+field misalignment that reduces the reliability of selected
+patches. DEIO (Guan et al. 2025) inherits this limitation as it
+reuses the pretrained DEVO frontend.
+Against this backdrop, our proposed DEMO couples
+patch proposal to the feature representation used for
+correspondence estimation. Its PPN predicts patch scores
+directly from the matching features, aligning the scoring and
+matching receptive fields and resolving the misalignment
+in DEVO that DEIO inherits through reuse of the DEVO
+frontend. A supervised score loss regresses predicted
+scores to a derived confidence target based on geometric
+projection agreement, producing more discriminative patch–
+background responses than DEVO’s weakly separated
+patch scores. To reduce the variability of stochastic
+patch
+selection,
+DEMO
+uses
+deterministic
+CasNMS,
+yielding repeatable patch sets for fixed score maps and
+improving pose-estimation stability. The backend extends
+DEIO’s event–inertial factor graph with camera-proximity
+factors, providing a flexible formulation for incorporating
+complementary
+constraints
+into
+state
+estimation.
+The
+resulting multi-factor optimization is solved using a CUDA-
+accelerated implementation.
+3
+System Overview
+The structure of the proposed event-inertial odometry,
+DEMO, is illustrated in Fig. 1. DEMO outlines an effective
+integration of a learning-based frontend and a geometrically
+constrained backend using factor graph optimization. The
+system preprocesses asynchronous events into a voxel-based
+representation, enabling compatibility with convolutional
+networks for event feature encoding (Sec. 4.1). A novel
+event-based patch proposal network is specifically tailored
+
+
+4
+Preprint
+Events
+Events
+Event Voxels
+(a) DEMO Training
+(b) DEMO System
+...
+...
+Feature Maps
+Camera Poses
+Depth Maps
+...
+Labels
+Matching
+Encoder
+Context
+Encoder
+Event
+Encoders
+Event Patch
+Proposal Network
+Event Patch
+Proposal Network
+Update
+Operator
+DBA
+Pose Loss
+Flow Loss
+Score Loss
+...
+Supervision
+Patch Graph
+Event
+Encoders
+Patch Proposals
+Other Sensor
+Measurements
+Event Camera
+Event Voxels
+Update
+Trim
+Patch
+Event Voxel
+Multi-Factor Graph
+Optimizer
+Event
+Encoders
+Event Patch
+Proposal Network
+Keyframe
+Camera
+Proximity
+Estimated
+System State
+Patch Graph
+Historical 
+Patch Graph
+Update
+Operator
+Learning-Based Frontend
+Sparse Learning-Optimization Backend
+Figure 1. Overview of our proposed DEMO system. It integrates an event-based PPN with multi-factor optimization, decoupling the
+frontend via a DBA layer for flexible multiple constraint incorporation. (a) During training, a unified event-based network is trained to
+provide robust data associations of sparse event patches. The proposed PPN highlights the coordinates of patches that contribute
+to estimating patch trajectories. It shares convolutional layers with the event matching feature encoder to eliminate the receptive
+field misalignment between the sampling and feature spaces. (b) At runtime, the Hessian information, derived from the DBA layer in
+the update operator, is utilized to tightly integrate event patch correspondence with other constraints (e.g., inertial and
+proximity-induced constraints) through an event patch-based co-visibility factor graph optimization.
+to generate event patch proposals with predicted scores
+indicating whether a patch contributes to optical flow and
+pose estimation (Sec. 4.2). After extracting aligned patch
+features and constructing a patch graph within a temporal
+window, a deep recurrent update operator is applied to
+estimate the sparse event flow. The learnable modules
+in DEMO are trained offline with synthetic event data
+(Sec. 4.3).
+The sparse learning-optimization framework in DEMO
+formulates the system state estimation as a nonlinear factor
+graph optimization to tightly integrate multiple factors. Event
+factors are formulated as Hessian constraints derived from
+a DBA layer that incorporates the predicted optical flow
+(Sec. 5.1.1). In addition to maintaining a local patch graph
+within the sliding window, camera-proximity associations
+are
+periodically
+detected
+by
+evaluating
+the
+camera’s
+previously visited locations, thereby enhancing long-term
+consistency (Sec. 5.1.2). In parallel, inertial measurements
+are preintegrated between consecutive frames to provide
+motion priors, and the resulting IMU factors are tightly
+integrated into the factor graph (Sec. 5.1.3). The proposed
+marginalization mechanism separates the marginalization
+of event and inertial measurements. Specifically, event
+factors
+are
+implicitly
+propagated
+by
+Hessian
+matrix
+construction, while inertial measurements are explicitly
+marginalized to produce marginalization factors (Sec. 5.1.4).
+Through optimizing the unified co-visibility factor graph
+incorporating multiple factors, the camera poses and patch
+depths are jointly estimated, with keyframes selected based
+on the evaluation of optical flow magnitude (Sec. 5.2).
+4
+Learning-Based Frontend
+The frontend of the proposed DEMO is designed to estimate
+sparse optical flow in the event field and to construct patch-
+based correspondences, which serve as event constraints for
+the DEMO backend. It mainly comprises three components:
+event encoders, an event patch proposal network, and an
+update operator, as illustrated in Fig. 1 (a).
+4.1
+Event Patch Graph
+The event patch graph in DEMO follows the sparse patch-
+based formulation used in DPVO (Teed et al. 2023) and
+DEVO (Klenk et al. 2024). To make the subsequent
+formulations self-contained, we briefly revisit the patch
+graph model in this subsection.
+4.1.1
+Event
+Encoding: Event
+cameras
+operate
+asyn-
+chronously, recording per-pixel brightness changes in the
+form of event streams where each event represents a polarity
+p observed at pixel (x, y) and timestamp t. The polarity
+p = 1 indicates an increase in brightness, while p = −1
+indicates a decrease. The resulting asynchronous events form
+a set of tuples (x, y, t, p), which are partitioned into short-
+term segments according to a predefined temporal interval
+∆f. To address the irregular and asynchronous nature of
+event data, we adopt a voxel-based representation (Zhu et al.
+2019) to convert each event segment {(x, y, t, p) | t ∈[ti −
+∆f, ti]} into a structured three-dimensional tensor Ei ∈
+RD×H×W , where D denotes the number of temporal bins
+used to discretize the interval. By transforming asynchronous
+events into voxel grids, the task of estimating optical flow
+in the event domain from segment i to segment j can be
+
+
+Lin et al.
+5
+...
+...
+Keyrame Index
+Keyframe Window
+Patches
+Patches
+Patches
+Patch Center
+Projection
+Residual of Edge
+Destination Voxel
+Flow
+Residual
+Source Patch Center on
+Predicted Position on
+Residual Defined in Eq. (2)
+Projection from       onto
+Patch Graph
+...
+...
+...
+...
+...
+...
+Patch Vertices
+Voxel Vertices
+Edges
+Edge
+Patch
+Index
+Figure 2. Illustration of the event patch graph. The graph
+G = (U, V, E) connects patch vertices U to event voxel vertices
+V, where each directed patch-level edge [(i, n), j] ∈E induces
+a residual Eq. (2).
+reformulated as predicting flow between their corresponding
+voxel representations Ei and Ej. Besides, this transforma-
+tion enables convolutional networks to effectively extract the
+spatiotemporal features of event voxels, providing a compact
+representation for event segments. In this work, two encoders
+derived from the first two residual blocks of ResNet (He et al.
+2016; Klenk et al. 2024), differing in hidden dimensions
+but sharing the same spatial downsampling factor of 4,
+are utilized as event encoders to extract context features
+Fc ∈RDc× H
+4 × W
+4 and matching features Fm ∈RDm× H
+4 × W
+4 ,
+respectively. The context feature encodes information around
+the neighborhood of each patch, while the matching feature
+facilitates establishing event correspondences over different
+event segments. These features are further utilized to esti-
+mate the optical flow across the event patch graph.
+4.1.2
+Patch Graph: Although dense optical flow provides
+redundancy that can mitigate incorrect matches, it is less
+effective in scenes where events are spatially sparse. To
+achieve a better trade-off between accuracy and efficiency,
+we leverage sparse patch-based matching and represent the
+scene using a structured patch graph (Teed et al. 2023). Each
+event patch P ∈Rp2×2 of size p × p is defined as a local
+grid of pixel coordinates centered at ˆP = [ˆx, ˆy]:
+P =
+[︂
+(ˆx + δx, ˆy + δy)⃓⃓⃓δx, δy ∈
+[︂
+−
+⌊︂p
+2
+⌋︂
+,
+⌊︂p
+2
+⌋︂]︂
+∩Z
+]︂
+(1)
+where all pixels within the patch share the same inverse
+depth din ∈R+. We index keyframes globally and denote
+the most recent keyframe index by N −1. The event patch
+graph is modeled as a directed bipartite graph G = (U, V, E),
+where U and V contain the patch and target event-voxel
+vertices participating in the graph, respectively, as illustrated
+in Fig. 2. We denote the n-th patch hosted by source
+event voxel i by (i, n) ∈U. The edge set E ⊆{[(i, n), j] |
+(i, n) ∈U, j ∈V} records the selected sparse projection
+associations from source patches to target event voxels. For
+clarity, we define Nij = {n | [(i, n), j] ∈E} and Epair =
+{(i, j) | Nij̸ = ∅} to group observations by source and
+target frames. Each pair (i, j) thus represents all patch-
+level edges from frame i to frame j, while E retains its
+original patch-level meaning. We further define I = {i | ∃j :
+(i, j) ∈Epair} as the source-frame indices represented in the
+graph.
+Leveraging
+the
+extracted
+convolutional
+features
+of
+patches, we apply the recurrent update operator (Teed et al.
+2023) to all patch-level edges in the graph G to estimate the
+patch flow δinj ∈R2 from the center of each source patch
+ˆPin to its projected location on the corresponding destination
+event voxel Ej. For an edge [(i, n), j], the predicted patch
+center ˆP ′
+inj = ˆPin + δinj is a fixed target during each DBA
+solve. Using world-to-camera poses T ci
+w , T cj
+w ∈SE(3), the
+patch residual is
+rinj(T ci
+w , din, T cj
+w ) = Π
+[︂
+T cj
+ci Π−1
+(︂
+ˆPin, din
+)︂]︂
+−ˆP ′
+inj. (2)
+Here, T cj
+ci = T cj
+w (T ci
+w )−1
+denotes the transform from
+camera frame i to frame j, and Π(·) is the pinhole projection
+function. The grouped event factor for frame pair (i, j)
+aggregates the residuals of all patches in Nij as
+E(i,j)
+event(T ci
+w , di, T cj
+w ) = 1
+2
+∑︂
+n∈Nij
+∥rinj∥2
+diag(ωinj)
+= 1
+2⃦⃦⃦
+r(i,j)
+event⃦⃦⃦
+2
+W (i,j)
+event
+.
+(3)
+The vector r(i,j)
+event stacks the residuals rinj for n ∈Nij,
+and W (i,j)
+event is diagonal with entries formed by stacking the
+component-wise confidence weights ωinj in the same order.
+These weights are predicted by the update operator. We use
+di for the vector of inverse depths of the patches hosted by
+source frame i.
+Let W = {N −W, . . . , N −1} denote the most recent W
+keyframes in the local optimization window. Poses within W
+are optimized, whereas poses outside this window are held at
+their stored estimates. Accordingly, ˜︁T cℓ
+w denotes a variable
+pose for ℓ∈W and the stored estimate T
+cℓ
+w otherwise. The
+DBA objective can then be written over frame pairs as
+{︁
+{T ck
+w
+′}k∈W, {d′
+i}i∈I
+}︁
+= arg min
+{T
+ck
+w }k∈W
+{di}i∈I
+∑︂
+(i,j)∈Epair
+E(i,j)
+event( ˜︁T ci
+w , di, ˜︁T cj
+w ).
+(4)
+The DBA layer therefore maps the predicted patch flows to
+updates of the most recent W camera poses and the patch
+depths involved in the graph. During DBA, invalid projected
+patches are assigned zero weights and do not contribute to
+the pose and depth update.
+4.2
+Event Patch Proposal Network
+Extracting reliable event patches is essential for maintaining
+reliable
+data
+associations,
+which
+are
+crucial
+for
+the
+optimization in Eq. (4) that relies on the event patch graph
+G. Although randomly selecting patches works well for
+dense image data (Teed et al. 2023), this strategy becomes
+less effective for event data, which is inherently sparse and
+spatially non-uniform. In such cases, patches may fall into
+non-discriminative regions with insufficient event activity,
+resulting in unstable feature tracking in pose estimation.
+To address this limitation, we propose a PPN that
+selects high-confidence event patches and provides dynamic
+guidance for adaptively cropping relevant event regions. The
+PPN is devised to take an event voxel E as input and output
+
+
+6
+Preprint
+DEVO
+DEMO
+Scores
+Deep Features
+Events
+High
+Low
+Receptive Field of Features
+Receptive Field of Scores
+Figure 3. Visualization of receptive fields of the score of feature
+maps. In DEVO, the score space exhibits a fundamental
+discrepancy with the feature space utilized for optical flow
+estimation in the feature extractor. In contrast, our DEMO
+ensures consistent receptive field alignment between the
+scoring and feature extraction branches, leading to more
+reliable patch correspondence.
+P center coordinates of patches {[ˆx, ˆy]n}n=0,...,P −1. The
+patch proposal process can be modeled with a small fully
+convolutional network, followed by a sampling operation.
+The fully convolutional network is employed to generate a
+score map, which indicates the confidence of event patches
+that contribute to estimating patch flows.
+4.2.1
+PPN: In the patch graph, patch features are extracted
+from the feature space rather than directly from raw event
+voxels. Although (Klenk et al. 2024) introduces an additional
+scoring network that operates on event voxels, this design
+may lead to a receptive field misalignment between the
+resulting score map used for patch selection and the feature
+map used for patch extraction, as illustrated in Fig. 3.
+The misalignment arises due to differences in convolutional
+architectures between the scorer and the feature extractor.
+For example, in our event encoders, one location on the
+feature map corresponds to a 51×51 region of event activity
+in the original voxel space, whereas the score map in (Klenk
+et al. 2024) only considers a 12×12 region. While the smaller
+receptive field of the scorer may act as a stricter prior for
+patch selection, it leads to inconsistency in local geometric
+representations: the scores are computed based on features
+that differ from those used for optical flow estimation.
+To resolve this issue without introducing extra network
+parameters for re-analyzing event features, our PPN shares
+weights with the matching feature extraction network of the
+event encoder. We append two stacked 1×1 convolutional
+layers with a ReLU activation, followed by a sigmoid
+activation to produce a patch score map S ∈R1× H
+4 × W
+4 . This
+design ensures that patch scoring is fully aligned with the
+feature representation used in our framework, while keeping
+the network compact and consistent.
+4.2.2
+PPN Loss Function: Since direct annotations of
+patch confidence are not available, we derive a confidence
+target using ground-truth camera poses and inverse depths
+together with the optimized estimates. Specifically, the
+quality of each patch is measured by leveraging the minimum
+flow residual rinj,flow among all p × p flow residuals
+computed within the patch:
+rinj,flow = min
+p∈Pin⃦⃦⃦
+Π
+[︁
+T cj
+ci,gtΠ−1(p, din,gt)
+]︁
+−Π
+[︁
+T cj
+ci
+′Π−1(p, d′
+in)
+]︁⃦⃦⃦
+ℓ2
+(5)
+where T cj
+ci,gt = T cj
+w,gt(T ci
+w,gt)−1 and T cj
+ci
+′
+= T cj
+w
+′
+(T ci
+w
+′)−1
+denote the ground-truth and optimized relative poses,
+respectively. The primed poses and inverse-depth vector are
+the optimized estimates from Eq. (4). The scalar din,gt
+is the ground-truth inverse depth of patch (i, n), and d′
+in
+is the corresponding component of d′
+i. A smaller residual
+rinj,flow indicates closer agreement between the ground-truth
+and DBA-optimized projections for the corresponding edge.
+Because the optimized poses and depths are jointly estimated
+over the patch graph, this residual is graph-conditioned
+and reflects the patch’s utility within the overall odometry
+solution. Accordingly, the confidence score of patch (i, n)
+aggregates this graph-conditioned projection consistency
+over its outgoing edges:
+˜Sin =
+1
+Nin
+∑︂
+j: [(i,n),j]∈E
+exp
+(︃
+−rinj,flow
+ξ
+)︃
+(6)
+where Nin is the number of outgoing edges from patch (i, n)
+in E. ξ is a hyperparameter that controls the exponential
+decay rate. The scoring function Eq. (6) serves as a derived
+confidence target based on the agreement between ground-
+truth and optimized projections across the patch graph. We
+train the PPN using this derived target by minimizing the
+following ℓ1 loss:
+Lscore = 1
+|U|
+∑︂
+(i,n)∈U⃦⃦⃦
+Si [(ˆx, ˆy)n] −˜Sin⃦⃦⃦
+ℓ1
+(7)
+where |U| is the total number of patches in the patch
+graph. Si [(ˆx, ˆy)n] denotes the confidence score sampled at
+the n-th patch center coordinate from the score map Si,
+which is predicted by the PPN for event voxel Ei. During
+training, only edges with valid patch projections contribute
+to the confidence target and score loss. The confidence
+target is treated as a fixed label. Gradients are stopped
+through the DBA-optimized poses and inverse depths when
+forming ˜Sin, so the score loss does not back-propagate
+through the DBA states. The matching features are also
+detached before entering the PPN head to prevent the
+auxiliary scoring objective from directly altering the shared
+representation used for correspondence estimation. Although
+the score loss is evaluated only at selected patches, these
+sparse examples train a shared fully convolutional mapping
+from representations to scores, allowing the learned scoring
+behavior to generalize to other spatial locations.
+
+
+Lin et al.
+7
+Max=0.139
+0
+1
+0
+1
+0
+1
+Max=0.079
+Max=0.094
+hdr_circle
+indoor_forward_6
+hdr_boxes
+Events
+DEVO Scores
+DEMO Scores
+Figure 4. Scores optimized by the score loss (Klenk et al.
+2024) and the proposed PPN loss in Eq. (7). Our score map
+exhibits stronger discriminative responses, effectively
+suppressing activations in event-sparse regions. The image is
+only for visualization.
+Compared to the scorer loss in (Klenk et al. 2024),
+which employs an implicit supervision strategy, the proposed
+PPN loss function adopts an explicit supervision paradigm.
+Specifically, our design directly regresses the predicted score
+toward a well-defined quality target Eq. (6), enabling more
+interpretable and stable optimization. Besides, the scorer
+loss in (Klenk et al. 2024) relies on the confidence weights
+ω predicted by the update operator, which lacks direct
+supervision during training. This results in an ambiguous
+learning signal that may lead to unreliable score predictions.
+Consequently, the learned scoring function may deviate
+from the intended behavior. As shown in Fig. 4, its
+predicted scores fail to clearly distinguish foreground from
+background. In contrast, the scores obtained using our
+proposed PPN loss are more discriminative, effectively
+highlighting valuable patches for tracking.
+4.2.3
+Sampling
+Strategy: 3P-random
+sampling
+and
+pooled multinomial sampling (Klenk et al. 2024) are
+commonly adopted to select patch center coordinates,
+which typically prioritize locations with high confidence
+scores while promoting broad spatial distribution across
+the event plane. However, the inherent randomness of
+these strategies introduces substantial variability in patch
+selection, resulting in inconsistent pose estimation outcomes
+despite the same predicted scores, primarily due to divergent
+sampling realizations. To address this issue, we propose a
+deterministic cascaded non-maximum suppression (NMS)
+strategy,
+termed
+CasNMS
+sampling,
+as
+illustrated
+in
+Fig. 5. CasNMS applies a cascaded selection procedure
+that stops once P patch proposals are obtained. In Stage
+1, NMS with a larger radius R1 is applied to suppress
+redundant candidates and promote broad spatial coverage
+of the selected proposals. For each remaining proposal, we
+compute the mean and variance of confidence scores within
+its R1 × R1 neighborhood. Only proposals exceeding the
+predefined mean and variance thresholds are retained as
+discriminative candidates. If the number of valid proposals is
+insufficient, the scores around previously selected proposals
+Scores
+Examples
+Events
+Selected Patches
+CasNMS
+Stage1
+Stage3
+Stage2
+Not Enough Proposals
+Almost No 
+Event Patch Proposals
+Almost No 
+Event Patch
+Proposals
+Figure 5. CasNMS sampling strategy. The sampled patches
+are widely distributed across the event plane, enabling better
+spatial coverage and diversity. The squares are shown only for
+visualization. In the network, patch extraction is performed
+directly on the downsampled feature map using a 3 × 3
+neighborhood.
+are reset to zero to avoid duplicate sampling. Stage 2 then
+applies NMS with radius 1 to collect additional proposals.
+If fewer than P proposals are still selected, Stage 3 fills the
+remaining slots with the top-scoring available locations.
+The proposed CasNMS sampling strategy ensures robust
+and stable patch selection with broad spatial coverage. The
+selected proposal locations {[ˆx, ˆy]n}n=0,...,P −1 serve as
+patch centers for extracting context and matching features.
+4.3
+Frontend Offline Training
+With the patch proposal and sampling process defined,
+frontend training optimizes the learnable modules in
+Fig. 1(a): the event encoders, the PPN, and the recurrent
+update operator.
+4.3.1
+Overall Loss: The overall training objective com-
+bines supervision on event camera poses, patch optical flow,
+and patch scores:
+L = λ1Lpose + λ2Lflow + λ3Lscore
+(8)
+where λ1, λ2, and λ3 are the weights balancing different loss
+terms. The score loss Lscore, defined in Eq. (7), is supervised
+by the derived confidence target in Eq. (6). The pose loss
+Lpose is computed by:
+Lpose = 1
+Np
+∑︂
+(i,j)∈Epair
+i̸=j⃦⃦⃦
+LogSE(3)
+[︂(︁
+T cj
+ci,gt
+)︁−1
+T cj
+ci
+′
+]︂⃦⃦⃦
+(9)
+where Np = |{(i, j) ∈Epair | i̸ = j}| denotes the number of
+distinct-frame pairs represented in the patch graph. Log :
+SE(3) →R6 computes the increment between the ground
+truth pose Tgt and the updated pose T ′, and the local
+increment is expressed in the tangent vector space at Tgt. The
+flow loss remains patch-wise and therefore uses the original
+patch-level edge set. It aggregates the flow residuals from
+
+
+8
+Preprint
+Eq. (5) over Ef = {[(i, n), j] ∈E | 0 < |i −j| ≤∆Tf}:
+Lflow =
+1
+|Ef|
+∑︂
+[(i,n),j]∈Ef
+rinj,flow
+(10)
+where |Ef| denotes the number of edges in Ef and ∆Tf is the
+maximum allowable temporal gap for patch flow estimation.
+4.3.2
+Model: The event encoders for extracting context
+and matching features are adapted from the first two residual
+blocks of ResNet (He et al. 2016; Klenk et al. 2024), with the
+input dimension corresponding to the number of temporal
+bins D = 5 used for event voxel generation. The context
+encoder has a hidden dimension of Dc = 384 and omits
+normalization layers between the convolution and activation
+steps, while the matching encoder uses a hidden dimension
+of Dm = 128 and includes instance normalization. The PPN
+consists of two stacked convolutional layers. It first reduces
+the channel dimension of the matching features by a factor of
+4, and then outputs a single-channel score map. The recurrent
+update operator in our frontend follows the design proposed
+in (Teed et al. 2023).
+4.3.3
+Training: Our training data is generated using the
+ESIM (Rebecq et al. 2018b) simulator on scenes from the
+TartanAir (Wang et al. 2020) dataset, which provides image
+and depth data in photo-realistic simulation environments.
+The generated event voxels are augmented with photometric
+augmentation (Klenk et al. 2024) to reduce the sim-to-real
+gap. The loss weights λ1, λ2, and λ3 are set to 10, 0.1, and
+0.05, respectively. The total number of training steps is set to
+240 K.
+In each training step, the recurrent update operator
+performs 18 iterations, with supervision for the PPN loss
+applied only at the final iteration where the flow prediction
+is most accurate. All modules are trained from scratch with
+the AdamW optimizer (Loshchilov and Hutter 2019), using
+a OneCycleLR learning rate schedule that linearly warms up
+to 8×10−5 for the first 1% of training steps, followed by
+a linear decay for the remainder of training. Each training
+step uses a batch size of 1 with a sequence of 15 event
+voxels, where the first 8 voxels are used to initialize the basic
+structure of the initial patch graph, and the remaining 7 are
+added incrementally. For each voxel, the extracted patches
+are connected to other voxels to construct the patch graph.
+During training, we employ a basic NMS sampling
+strategy to select patches, ensuring alignment with the
+proposed CasNMS strategy applied during inference. Each
+voxel contains P = 80 patches with a size of p = 3 in the
+event feature space. Following (Teed et al. 2023), during the
+first 1000 training steps, the network focuses on estimating
+patch depths with fixed poses, which helps facilitate a
+more stable early training phase. The subsequent training
+steps jointly update both the poses and event patch inverse
+depths. The overall frontend in DEMO is implemented in
+PyTorch (Paszke et al. 2019) and trained on a server with an
+Intel Xeon Gold 6226R CPU, 192GB RAM, and 2 NVIDIA
+RTX-3090 GPUs, taking approximately 3.5 days.
+5
+Sparse Learning-Optimization Backend
+The learning-based frontend in Sec. 4 estimates sparse event
+correspondences through the event patch graph and produces
+projection-based residuals through the DBA layer. Building
+on these learned event constraints, the backend formulates
+state estimation as a nonlinear factor graph optimization
+problem. This formulation integrates the event constraints
+with IMU factors and, when proximity associations are
+detected, additional historical event constraints, as shown in
+Fig. 1 (b).
+5.1
+Multi-Factor Graph
+We formulate state estimation on a sparse co-visibility factor
+graph (Dellaert and Kaess 2017) that couples the patch-
+based event constraints with inertial measurements. Let G =
+(U, V, E) denote the event patch graph that supplies the event
+observations. For keyframe k, define the state vector:
+Xk =
+(︁
+T bk
+w , vw
+bk, bk
+)︁
+,
+bk =
+[︁
+bT
+ak, bT
+gk
+]︁T
+.
+(11)
+Here, T bk
+w ∈SE(3) maps world coordinates to the body
+(IMU) frame, vw
+bk is the body velocity in world coordinates,
+and bak and bgk are the accelerometer and gyroscope biases.
+The camera pose used by the event factors is T ck
+w = T c
+b T bk
+w ,
+where T c
+b is the body-to-camera extrinsic transform.
+We use global keyframe indexing, with index N −1
+assigned to the latest keyframe represented in the current
+patch graph G. The pose-update set is denoted by W. Poses
+indexed by W are optimized, while poses in G outside this set
+are held at their stored estimates. We denote by I = {i | ∃j :
+(i, j) ∈Epair} the source-frame indices whose patch-depth
+variables are included in the solve. With this notation, the
+joint nonlinear objective is
+min
+{Xk}k∈W
+{di}i∈I
+[︂
+Eevent+Eprox+Emarg+
+∑︂
+k: k,k+1∈W
+E(k)
+imu(Xk,Xk+1)
+]︂
+.
+(12)
+Eevent is the graph-aggregated event cost over the active
+patch graph G (Sec. 5.1.1). Eprox denotes the cost of the
+additional observations introduced by a proximity update
+and is zero when no proximity association is triggered
+(Sec. 5.1.2). E(k)
+imu is the IMU pre-integration cost (Sec. 5.1.3)
+and Emarg is the boundary prior (Sec. 5.1.4).
+At iteration ν, let ∆xν stack the pose, velocity, and
+bias increments of the navigation states indexed by W. We
+linearize the measurement residuals at the current state and
+inverse depth estimates (ˆ︂
+Xν, ˆ︁dν), express the stored prior
+in the same local coordinates, and eliminate the patch-depth
+increments. The resulting joint normal equations are
+Hν∆xν = ην,
+Hν = Hevent,ν + Himu,ν + Hmarg,ν,
+ην = ηevent,ν + ηimu,ν + ηmarg,ν.
+(13)
+(Hevent,ν, ηevent,ν) denotes the graph-based event contri-
+bution embedded in the full navigation-state system. It is
+obtained from the event-only factors for an ordinary update
+and from the combined event and proximity factors for an
+expanded update. (Himu,ν, ηimu,ν) and (Hmarg,ν, ηmarg,ν)
+are the assembled IMU and marginalization contributions,
+respectively. Each right-hand side is the negative gradient
+at zero increment. Each navigation state contributes a 15-
+dimensional increment comprising pose, velocity, and IMU-
+bias components. After eliminating the patch-depth incre-
+ments, the reduced system has size 15|W| × 15|W|. The
+
+
+Lin et al.
+9
+IMU Factor
+Boundary Factor
+Event Factor
+Pose
+Velocity/Bias
+Inverse Depth
+Proximity Edges
+Ordinary Patch-Graph Event + IMU Factors
+Proximity-Augmented Patch-Graph Event + IMU Factors
+Reduced Event-IMU System
+Reduced Event-Proximity-IMU System
+Joint Normal-Equation Solve
+Fixed Pose
+Depth Schur Complement
+Depth Schur Complement
+From Inactive
+Patch Graph
+Figure 6. Factor-graph configurations and reduced systems for
+ordinary and proximity-triggered updates. Each depth node
+represents the inverse-depth vector di of patches hosted by
+source frame i, and each event factor represents the frame-pair
+grouped cost E(i,j)
+event in Eq. (3). In both cases, patch-depth
+increments are eliminated by a Schur complement, and the
+resulting pose-only event information is jointly solved with the
+IMU factors and boundary prior.
+graph configurations and their corresponding reduced sys-
+tems are illustrated in Fig. 6.
+5.1.1
+Sparse Event Constraint Factor: The event term in
+Eq. (12) is obtained by summing the event costs grouped
+by frame pair over all source-target pairs represented in the
+active patch graph G:
+Eevent =
+∑︂
+(i,j)∈Epair
+E(i,j)
+event
+(︂
+˜︁T ci
+w , di, ˜︁T cj
+w
+)︂
+,
+(14)
+For an ordinary update, W = {s, . . . , N −1} with s = N −
+W, as in Eq. (4). Poses outside this window that occur in
+retained observations are fixed. At the current estimates,
+we use left camera-pose perturbations Exp(∆ξck) ˆ︁T ck
+w,ν
+and additive depth increments. Exp : R6 →SE(3) maps
+a tangent vector to its corresponding transformation. For
+clarity, let ∆ξc and ∆d denote the vectors obtained
+by stacking, respectively, the camera-pose increments
+{∆ξck}k∈W and the inverse-depth increments {∆di}i∈I. A
+first-order expansion of the stacked event residuals yields the
+local quadratic approximation to Eevent:
+Φevent,ν(∆ξc, ∆d)
+= 1
+2⃦⃦
+r0
+event,ν + Jc,ν∆ξc + Jd,ν∆d⃦⃦
+2
+Wevent,ν
+.
+(15)
+Here, r0
+event,ν is evaluated at the current estimates, Jc,ν and
+Jd,ν are its pose and depth Jacobians, and Wevent,ν stacks
+the pair-level weights defined in Eq. (3). Fixed poses have no
+columns in Jc,ν. Minimizing this quadratic model gives
+[︃Bν
+Eν
+ET
+ν
+Cν
+]︃[︃∆ξc
+∆d
+]︃
+=
+[︃ηc,ν
+ηd,ν
+]︃
+.
+(16)
+With Jν = [Jc,ν, Jd,ν], the blocks Bν, Eν, and Cν partition
+JT
+ν Wevent,νJν into pose, coupling, and depth terms. The
+right-hand side of Eq. (16) is −JT
+ν Wevent,νr0
+event,ν.
+Eliminating
+the
+patch-depth
+increments
+with
+the
+Schur complement (Triggs et al. 2000) gives a pose-only
+quadratic approximation:
+Φ(c)
+event,ν(∆ξc) = min
+∆d
+Φevent,ν(∆ξc, ∆d)
+= 1
+2∆ξT
+c H(c)
+event,ν∆ξc −η(c)
+event,ν
+T
+∆ξc + const.
+(17)
+The corresponding camera-pose normal equations are
+H(c)
+event,ν∆ξc = η(c)
+event,ν,
+H(c)
+event,ν = Bν −EνC−1
+ν ET
+ν ,
+η(c)
+event,ν = ηc,ν −EνC−1
+ν ηd,ν.
+(18)
+The joint optimization uses body states, whose reference
+poses satisfy
+ˆ︁T ck
+w,ν = T c
+b ˆ︁T bk
+w,ν. To express the reduced
+event system in the backend pose coordinates, we use
+right perturbations of the body pose,
+ˆ︁T w
+bk,ν Exp(∆ξbk),
+where T w
+bk = (T bk
+w )−1. Using the same translation-first twist
+ordering for both increments, comparison with the camera
+left perturbation Exp(∆ξck) ˆ︁T ck
+w,ν gives
+∆ξc = −Abc∆ξb,
+Abc = I ⊗AdT c
+b = I ⊗
+[︃Rc
+b
+[tc
+b]×Rc
+b
+0
+Rc
+b
+]︃
+.
+(19)
+Here, AdT c
+b is the adjoint matrix of T c
+b = (Rc
+b, tc
+b), and
+[tc
+b]× denotes the skew-symmetric matrix of tc
+b. The vector
+∆ξb stacks the body-pose increments indexed by W,
+I ∈R|W|×|W| is the identity matrix, and ⊗denotes the
+Kronecker product. Substituting Eq. (19) into Eq. (17)
+yields the body-pose normal equations H(b)
+event,ν∆ξb =
+η(b)
+event,ν, where H(b)
+event,ν = AT
+bcH(c)
+event,νAbc and η(b)
+event,ν =
+−AT
+bcη(c)
+event,ν. To assemble this pose-only information
+with the complete navigation-state system, define the
+selection matrix Spose by ∆ξb = Spose∆xν. The event-
+factor contribution in Eq. (13) is then
+Hevent,ν = ST
+poseH(b)
+event,νSpose,
+ηevent,ν = ST
+poseη(b)
+event,ν.
+(20)
+5.1.2
+Proximity Factor: To enhance the system’s robust-
+ness against accumulated errors, we propose to use a camera-
+proximity association mechanism. This mechanism is seam-
+lessly integrated into the co-visibility factor graph by period-
+ically adding long-range edges from historical event patches
+to recent keyframes. Ordinary patch observations leaving the
+active patch graph as the retention window advances are
+cached in an inactive patch graph for subsequent proxim-
+ity updates. When a proximity association is detected, we
+augment the active patch graph G with the new proximity
+edges and selected cached observations from the inactive
+
+
+10
+Preprint
+patch graph to form a temporary graph G+. The cached
+observations are selected from the interval between the
+earliest proximity source keyframe and the latest keyframe.
+In this case, Eevent is the cost over the current active patch
+graph G, and Eprox accounts for both the new proximity
+associations and the selected cached observations. The
+combined cost over this expanded patch graph is obtained by
+grouping its observations by frame pair as in Eq. (14), with
+each patch-level observation counted once:
+Eevent + Eprox =
+∑︂
+(i,j)∈E+
+pair
+E(i,j)
+event
+(︂
+˜︁T ci
+w , di, ˜︁T cj
+w
+)︂
+,
+(21)
+where E+
+pair and the patch indices in each grouped term
+are induced by G+. The pose-update set expands to W+ =
+{a, . . . , N −1}, where a is the index of the earliest
+proximity source keyframe. In Eq. (21),
+˜︁T cℓ
+w
+denotes
+a variable pose for ℓ∈W+ and the stored estimate
+T
+cℓ
+w otherwise. The vector ∆ξg stacks the camera-pose
+increments indexed by W+, and ∆dg stacks the inverse-
+depth increments of the patches included in G+.
+Linearizing the combined cost and jointly eliminating
+the patch-depth increments yields the expanded camera-
+pose normal equation H(c)
+g,ν∆ξg = η(c)
+g,ν. Its Hessian and
+right-hand side follow the Schur-complement expressions
+in Eq. (18), with the blocks formed from the combined
+event and proximity costs. Applying Eq. (19) over W+ and
+transforming the Hessian and right-hand side accordingly
+gives the body-pose information (H(b)
+g,ν, η(b)
+g,ν). Embedding
+this pose-only system into the complete navigation-state
+increments gives the event contribution used in Eq. (13):
+Hevent,ν = ST
+poseH(b)
+g,νSpose,
+ηevent,ν = ST
+poseη(b)
+g,ν.
+(22)
+We exploit the sparse structure of the expanded sys-
+tem using the CUDA-accelerated block-sparse implemen-
+tation (Lipson et al. 2024). Please note that, beyond this
+proximity association mechanism, our framework is also
+flexible with other visual constraints, such as learning-based
+event matching (Chen et al. 2025) or conventional event loop
+closure techniques (Guan and Lu 2022).
+5.1.3
+IMU
+Pre-integration
+Factor: The
+IMU
+pre-
+integration factor constrains consecutive navigation states
+through the nonlinear cost
+E(k)
+imu(Xk, Xk+1) = 1
+2r(k)
+imu
+T
+Σ−1
+imu,kr(k)
+imu.
+(23)
+Its covariance Σimu,k is propagated during preintegration
+from the IMU measurement and bias random-walk noise.
+The residual compares the relative motion and bias changes
+implied by the two states and can be derived as follows:
+r(k)
+imu =
+⎡
+⎢⎢⎢⎢⎢⎢⎣
+Rbk
+w (tw
+bk+1 −tw
+bk −vw
+bk∆t −1
+2gw∆t2) −ˆαbk
+bk+1
+Rbk
+w (vw
+bk+1 −vw
+bk −gw∆t) −ˆβbk
+bk+1
+2
+[︂
+(qw
+bk)−1 ⊗qw
+bk+1 ⊗(ˆγbk
+bk+1
+)−1
+]︂
+xyz
+bak+1 −bak
+bgk+1 −bgk
+⎤
+⎥⎥⎥⎥⎥⎥⎦
+(24)
+where ˆα, ˆβ, and ˆγ are the IMU pre-integration term (Guan
+et al. 2024a). ∆t is the keyframe interval and gw is gravity.
+The translation tw
+bk and quaternion qw
+bk describe the pose T w
+bk,
+and [·]xyz extracts the quaternion’s vector part. Linearizing
+and assembling these residuals gives Himu,ν∆xν = ηimu,ν,
+whose coefficients enter Eq. (13).
+5.1.4
+Marginalization: In an ordinary update, Eq. (12) is
+solved with Eprox = 0 and W = {s, . . . , N −1}, where s =
+N −W. The optimized variables are the navigation states
+{Xk}k∈W and graph depths {di}i∈I. This is the local
+event–IMU problem described in Secs. 5.1.1 and 5.1.3. The
+marginalization term is Emarg = Ps(Xs), where Ps denotes
+the stored prior at boundary s. Poses outside W that occur in
+the active patch graph are held at their stored estimates. After
+this solve, the local pose window advances from s to s + 1,
+and the prior is updated by marginalizing the departing state.
+Let L denote the patch lifetime: a patch hosted by
+keyframe i may connect only to target keyframes j
+satisfying i −L + 1 ≤j ≤i + L −1. Let R denote the
+source-retention length in the active patch graph G: ordinary
+observations hosted by source keyframes older than this
+horizon are moved to the inactive graph. The oldest source
+keyframe that leaves the active graph is iold = N −R −
+1, and its latest possible target is jmax = iold + L −1.
+After the pose-window boundary advances from s to s +
+1, poses with indices j ≤s = N −W are held at their
+stored estimates. Therefore, pruning an expiring source’s
+observations without dropping event constraints on poses
+that remain variable requires jmax ≤N −W, which gives
+R ≥W + L −2. Once the boundary advances to s + 1, all
+ordinary observations hosted by an expiring source keyframe
+involve only fixed poses and the inverse depths of patches
+hosted by that keyframe. Since these depth variables are not
+shared with retained patches, the corresponding edges can
+be pruned from the active patch graph without changing
+the retained-state optimization. The event contribution to
+each subsequent local solve is assembled from the remaining
+active patch graph.
+At the system level, advancing the pose window requires
+transferring the departing state’s inertial information to
+the new boundary. Following the patch-graph treatment of
+historical poses, consider holding the departing pose at its
+optimized estimate T
+bs
+w when forming the IMU boundary
+prior. This leaves only its velocity and bias qs = (vw
+bs, bs)
+to be eliminated. Writing Xfix
+s
+= (T
+bs
+w , qs), the resulting
+boundary-prior update is
+P fix
+s+1(Xs+1) = min
+qs
+[︂
+P fix
+s (Xfix
+s ) + E(s)
+imu(Xfix
+s , Xs+1)
+]︂
+.
+(25)
+The event factors do not depend on qs and therefore do not
+enter this elimination. This fixed-pose treatment regards the
+departing pose estimate as known and does not propagate its
+uncertainty.
+To account for uncertainty in the departing pose, our
+design keeps historical poses fixed in the event graph but
+allows the complete departing state to vary in a separate
+IMU-only elimination. Advancing the boundary after the
+ordinary local solve gives
+Ps+1(Xs+1) = min
+Xs
+[︂
+Ps(Xs) + E(s)
+imu(Xs, Xs+1)
+]︂
+. (26)
+
+
+Lin et al.
+11
+Algorithm 1: DEMO State Estimation
+Input: Events and IMU measurements; active graph
+G and inactive graph; saved priors; latest
+keyframe index N −1;
+Result: Updated states {Xk} and inverse depths {di};
+1 Construct the event voxel Ef and extract features;
+2 Sf ←PPN(Ef) (Sec. 4.2.1);
+3 Sample P patches from Sf by CasNMS (Sec. 4.2.3);
+4 if event-only system not initialized then
+5
+Accumulate distinct voxels and update (G, N);
+6
+if N = 8 then
+7
+Initialize the event-only system (Sec. 5.2.2);
+8 else
+9
+Extend G and update N (Sec. 5.2.3);
+10
+Pre-integrate IMU measurements;
+11
+if proximity update triggered then
+12
+Form G+ and W+ (Sec. 5.1.2);
+13
+(G⋆, W⋆, Emarg) ←(G+, W+, Pa(Xa));
+14
+else
+15
+(G⋆, W⋆, Emarg) ←(G, W, Ps(Xs));
+16
+Predict δinj and ωinj on G⋆;
+17
+if visual-inertial system not initialized then
+18
+E(k)
+imu ←0 (∀k),
+Emarg ←0;
+19
+Restrict variables to poses and inverse depths;
+20
+Solve Eq. (12) on (G⋆, W⋆) using Eq. (13);
+21
+Manage keyframes and update(G,N)(Sec. 5.2.4);
+22
+if visual-inertial system initialized and local
+boundary advances then
+23
+Update Ps+1 using Eq. (26);
+24
+if visual-inertial system not initialized and
+N > 12 then
+25
+Initialize the visual-inertial system(Sec.5.2.2);
+The resulting Ps+1(Xs+1) is used as Emarg in the next local
+solve. This elimination lets the departing pose increment
+contribute to the IMU information transferred to Xs+1.
+The departing pose increment is eliminated during prior
+construction without updating the stored pose estimate. The
+retention bound above allows event constraints to remain
+in the patch graph, so the boundary prior is updated using
+only the IMU factor while event constraints are assembled in
+each local solve. When proximity expands the pose-update
+set to W+ = {a, . . . , N −1} with a < s, the solve restores
+the intervening IMU chain and uses the stored prior at the
+expanded boundary, Emarg = Pa(Xa).
+5.2
+Implementation Details
+The full state estimation flow of our DEMO system can be
+summarized in Algorithm 1.
+5.2.1
+Factor Graph Optimization: To solve Eq. (12), we
+use GTSAM (Dellaert and Contributors 2022) to construct
+and linearize the IMU and prior factors. The joint normal
+equations in Eq. (13) are assembled and solved on the GPU
+within a CUDA-accelerated Levenberg–Marquardt scheme.
+We use W = 10 keyframes for the ordinary pose window.
+For proximity updates, the window extends to the earliest
+source keyframe selected by the procedure described in
+Sec. 5.2.3. After each joint solve, the body-pose increments
+are mapped to camera increments and the patch depths are
+recovered by back-substitution in the same linearized event
+system. The updated poses and depths are fed back to refine
+the frontend flow estimates.
+5.2.2
+Initialization: The integration of the IMU, which
+offers scale awareness and gravity direction information,
+requires proper initialization of system states within a metric-
+scale local frame to facilitate improved convergence. We
+adopt an initialization strategy similar to (Qin et al. 2018),
+where the vision-only structure from motion is replaced
+by the event-only bundle adjustment. The initialization
+process begins with event-only constraints using 8 distinct
+event voxels. Body poses are initially set to identity
+transformations with small perturbations along the z-
+axis to improve optimization robustness, which are then
+transformed to camera poses via the extrinsic calibration T c
+b ,
+while inverse depths of the event patches are initialized to 1.
+New event patches are incrementally added until a total of
+8 keyframes are accumulated. We perform 12 optimization
+iterations, each consisting of one iteration of the update
+operator for optical flow prediction and two iterations of
+event-only bundle adjustment, which refines the camera
+poses and inverse depths based on event correspondences.
+A critical prerequisite for successful event-only initialization
+is sufficient camera motion. To ensure this, we selectively
+accumulate event voxels if their median predicted patch flow
+magnitude exceeds 8 pixels relative to the previous voxel.
+After an initial warm-up of more than 12 keyframes
+and once sufficient visual motion and inertial excitation
+are available, visual-inertial alignment is performed over
+the most recent 10 keyframes. IMU measurements between
+consecutive keyframes are pre-integrated to establish relative
+motion constraints. The gyroscope bias is first estimated
+from rotational consistency, followed by estimation of the
+metric scale, gravity direction, velocities, and accelerometer
+bias, with regularization on the latter. We alternate event-
+based bundle adjustment with visual-inertial alignment,
+incorporating gyroscope-derived rotation constraints when
+needed. After successful alignment, all historical body poses
+and velocities are transformed to the gravity-aligned metric
+frame, and camera poses and inverse depths are updated
+accordingly. The system then performs joint event–inertial
+optimization on the co-visibility factor graph by solving
+Eq. (12) through the normal equations in Eq. (13).
+5.2.3
+Patch Graph Expansion: For each incoming event
+segment, we apply the PPN to extract event patches and
+corresponding features. The pose of the newly added event
+voxel is initialized using a constant velocity motion model.
+The inverse depth of each event patch is initialized to the
+median inverse depth of nearby patches observed in the most
+recent three keyframes. We use a patch lifetime of L = 13,
+connecting each new event patch to the latest 13 keyframe-
+associated voxels, and connecting patches from the previous
+12 keyframes to the current voxel.
+We assess camera proximity to historical locations at a
+low frequency (once every 15 event segments) by computing
+the optical flow from previous patches external to the
+current active patch graph to voxels associated with the
+15th to 5th most recent keyframes. A proximity association
+is established when the average optical flow magnitude of
+
+
+12
+Preprint
+patches linked to a historical keyframe voxel, relative to
+recent keyframe voxels, falls below the threshold of 64
+feature pixels. Upon detection, new edges are added from
+the corresponding old patches to the recent keyframe voxels
+to update the patch graph. In practice, we limit the number
+of historical patch edges retained in the inactive graph and
+restrict the temporal range of proximity associations to limit
+the historical information introduced in each update.
+5.2.4
+Keyframe Management: The most recent 3 event
+voxels are always considered keyframes. After each update
+operation on the co-visibility factor graph, the average
+optical flow magnitude between the 5th and 3rd most recent
+keyframes is computed. If this magnitude is less than 15
+feature pixels, we remove the 4th most recent keyframe along
+with its connected edges, associated frame and patch-edge
+features, without caching them in the inactive graph.
+The retention bound R ≥W + L −2 is satisfied in our
+system by setting the pose-window size, patch lifetime,
+and source-retention length to 10, 13, and 22 keyframes,
+respectively. After the pose window advances, ordinary
+observation edges from source keyframes outside the
+retention window can therefore be pruned without affecting
+the subsequent optimization of retained variables. We cache
+only these pruned edges and their associated patch-edge
+features in the inactive patch graph for subsequent proximity
+detection and updates, while discarding the corresponding
+host-frame dense feature maps. Each cached patch-edge
+feature represents a sparse observation and requires far less
+storage than its host frame’s complete dense feature map.
+6
+Experiments
+We evaluate DEMO on four challenging real-world datasets
+that span a wide range of camera resolutions, platforms,
+and application scenarios. The evaluation first compares
+DEMO with state-of-the-art (SOTA) methods including
+those leveraging various modalities, and then analyzes the
+contributions of individual components and the runtime
+characteristics across datasets with different resolutions.
+6.1
+Experimental Setups
+To ensure fair and consistent comparisons, we follow
+benchmark-specific alignment protocols and evaluation
+criteria consistent with those used by the compared baseline
+methods. For the DAVIS240C benchmark (Mueggler et al.
+2017), we align the estimated and ground truth trajectories
+over 5-second intervals. In other benchmarks in our
+experiments, the alignment spans the entire sequence. The
+experiments use the mean position error (MPE) (Vidal
+et al. 2018; Chen et al. 2023) and the absolute trajectory
+error (ATE) (Sturm et al. 2012) as evaluation criteria.
+The MPE is defined as the average Euclidean position
+error normalized by the total length of the ground truth
+trajectory, thereby yielding a normalized error. The ATE is
+calculated as the root mean squared error (RMSE) between
+the estimated and ground truth trajectories, reflecting the
+absolute position error. These metrics are computed using the
+publicly available evaluation toolkit (Grupp 2017). For stereo
+datasets, only the left camera stream is utilized to evaluate
+monocular-based methods. Unless otherwise specified, all
+experiments are conducted over five independent runs, and
+we report the median results as the primary performance
+metric.
+DEMO
+adopts
+the
+frontend
+network
+configuration
+described in Sec. 4.3.2. Following the training protocol
+in Sec. 4.3.3, the frontend is trained exclusively on
+simulated events generated from TartanAir (Wang et al.
+2020), without exposure to any real event data. The
+same trained model weights are consistently used across
+all experiments. For the proposed CasNMS strategy, the
+initial radius is set to R1 = 3 across all evaluated datasets.
+Additionally, extensive parameter tuning in DEMO is
+generally restrained, with minimal specific adjustments
+made where necessary to incorporate scene priors. The
+backend implementation details, including factor-graph
+optimization, system initialization, patch-graph expansion,
+and keyframe management, are provided in Sec. 5.2. IMU
+parameters are held consistent within scenes of the same
+benchmark to preserve internal consistency. The keyframe
+threshold is set to 5 feature pixels for the UZH-FPV
+dataset (Delmerico et al. 2019) and 15 for all other datasets.
+6.2
+Extensive Comparisons on Benchmarks
+In the evaluations, the failed annotation in each table
+indicates that a method is executed but fails to initialize or
+is unable to maintain successful tracking, thus yielding no
+valid results. For sequences where a method failed, its results
+are excluded from the average metric computation on those
+sequences and should be interpreted together with the failure
+annotations. Results obtained using a stereo configuration are
+shown in gray font. To ensure fair comparisons, we mainly
+include methods with comparable system configurations,
+where most baselines adopt similarly lightweight back-end
+designs such as light-weight bundle adjustment or sliding-
+window optimization. The top three results are highlighted
+with red, green, and blue fonts, respectively.
+6.2.1
+VECtor: VECtor (Gao et al. 2022) is the first
+comprehensive dataset captured using a multi-sensor setup,
+providing stereo event data at 640×480 resolution along
+with other sensors. As shown in Table 1, our DEMO
+achieves the best MPE in 5 out 10 sequences. Benefiting
+from high-quality frames rich in texture, DPVO (Teed et al.
+2023) achieves the best average MPE using only image
+data. Nevertheless, our method demonstrates competitive
+performance relying solely on event data and IMU.
+Compared to other event-based methods, DEMO reduces the
+average MPE by 39.4% over DEVO (Klenk et al. 2024)
+and 43.1% over DEIO (Guan et al. 2025). Furthermore,
+ESVO (Zhou et al. 2021) fails on 9 out of the 10 sequences.
+DEMO also achieves substantial gains over other stereo-
+based methods, outperforming ESVIO (Chen et al. 2023) and
+ORB-SLAM3 (Campos et al. 2021) by 63.0% and 75.6%,
+respectively.
+6.2.2
+DAVIS240C: DAVIS240C (Mueggler et al. 2017) is
+a classical monocular event-based SLAM benchmark that
+provides event and image data at a resolution of 240×180.
+All baseline results, except for DPVO (Teed et al. 2023),
+DBA-Fusion (Zhou et al. 2024), and DEVO (Klenk et al.
+2024), are directly taken from the original papers, which
+used the same trajectory alignment protocol. The evaluations
+
+
+Lin et al.
+13
+Table 1. Accuracy Comparison [MPE (%)] of DEMO with Other Baselines on VECtor (Gao et al. 2022) (640×480)
+Methods
+Venues
+Modality
+robot
+normal
+robot
+fast
+desk
+normal
+desk
+fast
+sofa
+normal
+sofa
+fast
+mountain
+normal
+mountain
+fast
+hdr
+normal
+hdr
+fast
+Avg.
+ImageEventIMU
+VINS-Fusion (Qin et al. 2019)
+arXiv
+✓2
+✓
+0.58
+failed
+0.47
+0.32
+0.13
+0.57
+4.05
+failed
+1.27
+0.3
+0.961
+ORB-SLAM3 (Campos et al. 2021)
+TRO
+✓2
+✓
+0.73
+0.71
+0.46
+0.31
+0.15
+0.21
+0.35
+2.11
+0.64
+0.22
+0.589
+ESVO (Zhou et al. 2021)
+TRO
+✓2
+failed
+failed
+failed
+failed
+1.77
+failed
+failed
+failed
+failed
+failed 1.770
+ESVIO (Chen et al. 2023)
+RAL
+✓2 ✓2 ✓
+1.08
+0.2
+0.61
+0.13
+0.16
+0.17
+0.59
+0.16
+0.57
+0.21
+0.388
+Ultimate-SLAM (Vidal et al. 2018)
+RAL
+✓
+✓
+✓
+1.18
+1.65
+2.24
+1.08
+5.74
+2.54
+3.64
+4.13
+5.69
+2.61
+3.050
+DPVO (Teed et al. 2023)
+NIPS
+✓
+0.15
+0.07
+0.09
+0.05
+0.06
+0.07
+0.08
+0.11
+0.13
+0.06
+0.087
+PL-EVIO (Guan et al. 2024a)
+TASE
+✓
+✓
+✓
+0.68
+0.17
+3.66
+0.14
+0.19
+0.17
+4.32
+0.13
+4.02
+0.2
+1.368
+EVI-SAM (Guan et al. 2024b)
+AIS
+✓
+✓
+✓
+0.67
+0.22
+1.45
+0.18
+0.19
+0.98
+1.39
+0.38
+5.74
+0.67
+1.187
+DEVO (Klenk et al. 2024)
+3DV
+✓
+0.17
+0.13
+0.11
+0.15
+0.13
+0.38
+0.09
+0.37
+0.6
+0.24
+0.237
+DEIO (Guan et al. 2025)
+ICCVW
+✓
+✓
+0.162
+0.087
+0.130
+0.100
+0.125
+0.440
+0.687
+0.240
+0.334
+0.218 0.252
+DEMO
+Ours
+✓
+✓
+0.163
+0.080
+0.086
+0.049
+0.041
+0.061
+0.084
+0.052
+0.684
+0.137 0.144
+✓2 indicates the setting of stereo input.
+Table 2. Accuracy Comparison [MPE (%)] of DEMO with Other Baselines on DAVIS240C (Mueggler et al. 2017) (240×180)
+Methods
+Venue
+Modality
+boxes
+6dof
+boxes
+translation
+dynamic
+6dof
+dynamic
+translation
+hdr
+boxes
+hdr
+poster
+poster
+6dof
+poster
+translation
+Avg.
+ImageEvent IMU
+Zhu et al. (Zhu et al. 2017)
+CVPR
+✓
+✓
+3.61
+2.69
+4.07
+1.90
+1.23
+2.63
+3.56
+0.94
+2.579
+Henri et al. (Rebecq et al. 2017b)
+BMVC
+✓
+✓
+0.69
+0.57
+0.54
+0.47
+0.92
+0.59
+0.82
+0.89
+0.686
+Ultimate-SLAM (Vidal et al. 2018)
+RAL
+✓
+✓
+0.44
+0.76
+0.38
+0.59
+0.67
+0.49
+0.30
+0.15
+0.473
+Ultimate-SLAM (Vidal et al. 2018)
+RAL
+✓
+✓
+✓
+0.30
+0.27
+0.19
+0.18
+0.37
+0.31
+0.28
+0.12
+0.253
+HASTE-VIO (Alzugaray and Chli 2019)
+3DV
+✓
+✓
+2.03
+2.55
+0.52
+1.32
+1.75
+0.57
+1.50
+1.34
+1.448
+Jung et al. (Jung and Gook Park 2020)
+ICRA
+✓
+✓
+2.88
+1.50
+6.23
+4.92
+2.45
+2.38
+2.53
+3.43
+3.290
+Jung et al. (Jung and Gook Park 2020)
+ICRA
+✓
+✓
+✓
+0.98
+1.24
+0.98
+0.89
+1.15
+0.57
+0.97
+1.83
+1.076
+Dai et al. (Dai et al. 2022)
+IROS
+✓
+✓
+1.50
+1.00
+1.50
+0.90
+1.80
+2.80
+1.20
+1.90
+1.575
+Mono-EIO (Guan and Lu 2022)
+IROS
+✓
+✓
+0.61
+0.34
+0.43
+0.26
+0.40
+0.40
+0.26
+0.40
+0.388
+EKLT-VIO (Mahlknecht et al. 2022)
+RAL
+✓
+✓
+✓
+0.84
+0.48
+0.79
+0.40
+0.46
+0.65
+0.35
+0.35
+0.540
+DPVO (Teed et al. 2023)
+NIPS
+✓
+0.59
+0.02
+0.05
+0.09
+0.71
+0.49
+0.44
+0.20
+0.324
+PL-EVIO (Guan et al. 2024a)
+TASE
+✓
+✓
+✓
+0.21
+0.06
+0.48
+0.24
+0.10
+0.12
+0.14
+0.54
+0.236
+Lee et al. (Lee et al. 2024)
+RAL
+✓
+✓
+✓
+0.77
+0.74
+0.86
+0.71
+0.69
+0.52
+0.59
+0.28
+0.645
+Kai et al. (Tang et al. 2024)
+IROS
+✓
+✓
+0.32
+0.36
+0.49
+0.59
+0.31
+0.18
+0.31
+0.23
+0.349
+EVI-SAM (Guan et al. 2024b)
+AIS
+✓
+✓
+✓
+0.16
+0.11
+0.27
+0.30
+0.13
+0.15
+0.24
+0.34
+0.213
+DBA-Fusion (Zhou et al. 2024)
+RAL
+✓
+✓
+0.10
+0.07
+0.11
+0.56
+0.27
+0.38
+0.19
+0.13
+0.226
+DEVO (Klenk et al. 2024)
+3DV
+✓
+0.71
+0.06
+0.08
+0.09
+0.06
+0.14
+0.44
+0.06
+0.205
+RAMP-VO (Pellerito et al. 2024)
+IROS
+✓
+✓
+0.66
+0.02
+0.49
+0.10
+0.69
+0.51
+0.44
+0.03
+0.367
+DEIO (Guan et al. 2025)
+ICCVW
+✓
+✓
+0.05
+0.07
+0.04
+0.06
+0.09
+0.06
+0.08
+0.04
+0.061
+Choi et al. (Choi et al. 2025)
+RAL
+✓
+✓
+0.70
+0.91
+0.45
+0.37
+0.53
+0.44
+0.52
+0.22
+0.518
+Choi et al. (Choi et al. 2025)
+RAL
+✓
+✓
+✓
+0.17
+0.33
+0.32
+0.19
+0.37
+0.23
+0.19
+0.11
+0.239
+DEMO
+Ours
+✓
+✓
+0.024
+0.034
+0.031
+0.119
+0.025
+0.045
+0.028
+0.025
+0.041
+Trajectories are aligned with the ground truth over the initial 5 seconds.
+Table 3. Accuracy Comparison [MPE (%)] of DEMO with Other Baselines on Stereo-HKU (Chen et al. 2023) (346×260)
+Methods
+Venue
+Modality
+agg
+translation
+agg
+rotation
+agg
+flip
+agg
+walk
+hdr
+circle
+hdr
+slow
+hdr
+tran rota
+hdr
+agg
+dark
+normal
+Avg.
+Image Event
+IMU
+VINS-Fusion (Qin et al. 2019)
+arXiv
+✓2
+✓
+0.11
+1.34
+1.16
+failed
+5.03
+0.13
+0.11
+1.21
+0.86
+1.244
+ORB-SLAM3 (Campos et al. 2021)
+TRO
+✓2
+✓
+0.15
+0.35
+0.36
+failed
+0.17
+0.16
+0.30
+0.29
+failed
+0.254
+EnVIO (Jung et al. 2022)
+TRO
+✓2
+✓
+failed
+2.12
+2.94
+3.38
+0.85
+0.43
+0.37
+0.50
+failed
+1.513
+MSOC-S-IKF (Zhang et al. 2023)
+TRO
+✓2
+✓
+failed
+1.52
+failed
+failed
+failed
+failed
+failed
+failed
+failed
+1.520
+ESIO (Chen et al. 2023)
+RAL
+✓2
+✓
+0.55
+0.78
+3.17
+1.30
+0.46
+0.31
+0.91
+1.41
+0.35
+1.027
+ESVIO (Chen et al. 2023)
+RAL
+✓2
+✓2
+✓
+0.10
+0.17
+0.36
+0.31
+0.16
+0.11
+0.10
+0.10
+0.42
+0.203
+DPVO (Teed et al. 2023)
+NIPS
+✓
+0.07
+0.04
+0.99
+1.17
+0.31
+0.23
+0.67
+0.29
+failed
+0.471
+RAMP-VO (Pellerito et al. 2024)
+IROS
+✓
+✓
+0.09
+0.06
+1.23
+1.36
+1.06
+0.12
+0.10
+0.58
+0.62
+0.580
+PL-EVIO (Guan et al. 2024a)
+TASE
+✓
+✓
+✓
+0.07
+0.23
+0.39
+0.42
+0.14
+0.13
+0.10
+0.14
+1.35
+0.330
+DBA-Fusion (Zhou et al. 2024)
+RAL
+✓
+✓
+0.13
+0.16
+0.83
+0.37
+0.18
+failed
+failed
+0.10
+0.27
+0.291
+Kai et al. (Tang et al. 2024)
+IROS
+✓
+✓
+0.21
+0.28
+0.81
+0.35
+0.71
+0.43
+0.50
+0.27
+0.52
+0.453
+EVI-SAM (Guan et al. 2024b)
+AIS
+✓
+✓
+✓
+0.17
+0.24
+0.32
+0.26
+0.13
+0.11
+0.11
+0.10
+0.85
+0.254
+DEVO (Klenk et al. 2024)
+3DV
+✓
+0.06
+0.05
+0.71
+0.90
+0.39
+0.08
+0.08
+0.26
+0.06
+0.288
+DEIO (Guan et al. 2025)
+ICCVW
+✓
+✓
+0.06
+0.09
+0.2
+0.48
+0.14
+0.07
+0.09
+0.06
+0.11
+0.144
+DEMO
+Ours
+✓
+✓
+0.026
+0.025
+0.114
+0.076
+0.065
+0.038
+0.036
+0.034
+0.022
+0.048
+✓2 indicates the setting of stereo input. Note that results for the event-based methods ESVO (Zhou et al. 2021), ESVIO AA (Niu et al. 2024), ESVO2 (Niu et al.
+2025), and CMaX-SLAM (Guo and Gallego 2024) are omitted due to unsuccessful runs under these sequences.
+of these three methods are conducted using their publicly
+released source codes. Table 2 presents the MPE results
+of our DEMO and other 20 advanced methods, including
+monocular image-based, event-based, and their combined
+approaches. The results show that DEMO has the best
+average MPE, achieving the lowest MPE in 6 out of 8
+scenes. Compared to other methods that incorporate image
+modalities, among which EVI-SAM (Guan et al. 2024b)
+achieves the best MPE (0.213), DEMO demonstrates that
+high localization accuracy can be achieved without using
+image data, reaching an MPE of 0.047 in challenging
+scenarios characterized by motion blur and HDR. In
+particular, DEMO attains a 32.4% reduction in average MPE
+compared to DEIO (Guan et al. 2025), which also uses both
+
+
+14
+Preprint
+Table 4. Accuracy Comparison [MPE (%)] of DEMO with Other Baselines on UZH-FPV (Delmerico et al. 2019) (346×260)
+Methods
+Venue
+Modality
+indoor forward
+Avg.
+Image Event IMU
+3
+5
+6
+7
+9
+10
+VINS-Fusion (Qin et al. 2019)
+arXiv
+✓2
+✓
+0.84
+failed
+1.45
+0.61
+2.87
+4.48
+2.050
+ORB-SLAM3 (Campos et al. 2021)
+TRO
+✓2
+✓
+0.55
+1.19
+failed
+0.36
+0.77
+1.02
+0.778
+Ultimate-SLAM (Vidal et al. 2018)
+RAL
+✓
+✓
+✓
+failed
+failed
+failed
+failed
+failed
+failed
+—
+VINS-MONO (Qin et al. 2018)
+TRO
+✓
+✓
+0.65
+1.07
+0.25
+0.37
+0.51
+0.92
+0.628
+DPVO (Teed et al. 2023)
+NIPS
+✓
+failed
+failed
+failed
+failed
+failed
+failed
+—
+RAMP-VO (Pellerito et al. 2024)
+IROS
+✓
+✓
+failed
+failed
+failed
+failed
+failed
+failed
+—
+PL-EVIO (Guan et al. 2024a)
+TASE
+✓
+✓
+✓
+0.38
+0.9
+0.3
+0.55
+0.44
+1.06
+0.605
+DBA-Fusion (Zhou et al. 2024)
+RAL
+✓
+✓
+failed
+failed
+failed
+failed
+failed
+failed
+—
+DEVO (Klenk et al. 2024)
+3DV
+✓
+0.37
+0.4
+0.31
+0.5
+0.61
+0.52
+0.452
+DEIO (Guan et al. 2025)
+ICCVW
+✓
+✓
+0.39
+0.36
+0.33
+0.32
+0.59
+0.55
+0.423
+Choi et al. (Choi et al. 2025)
+RAL
+✓
+✓
+✓
+0.19
+1.05
+0.14
+0.21
+0.32
+0.33
+0.373
+DEMO
+Ours
+✓
+✓
+0.067
+0.095
+0.063
+0.153
+0.104
+0.071
+0.092
+✓2 indicates the setting of stereo input.
+event and IMU data, and a 79.8% reduction compared to
+DEVO (Klenk et al. 2024), which relies solely on event data.
+6.2.3
+Stereo-HKU: Stereo-HKU (Chen et al. 2023) offers
+346×260 stereo event and image data under rapid 6-DoF
+motion and challenging HDR scenarios. Table 3 compares
+our DEMO with 13 baseline methods, covering stereo and
+monocular approaches with different modality configura-
+tions. Our DEMO outperforms all baseline methods across
+all nine sequences and achieves the best average MPE of
+0.048, followed by DEIO (Guan et al. 2025) (0.144) and
+EVI-SAM (Guan et al. 2024b) (0.254). ESVO (Zhou et al.
+2021), ESVIO AA (Niu et al. 2024), and ESVO2 (Niu et al.
+2025), which are stereo-based methods, fail to produce valid
+results on all sequences, despite the latter two incorporating
+IMU data. On the challenging sequences agg flip, agg walk,
+and dark norm, our DEMO achieves marked reductions in
+MPE of 43.0%, 84.1%, and 79.6%, respectively, compared
+to the second-best DEIO (Guan et al. 2025), which employs
+the same modality setup.
+6.2.4
+UZH-FPV: UZH-FPV (Delmerico et al. 2019) is a
+dataset for drone racing and provides a series of aggressive
+flight scenarios, captured at a resolution of 346×260. Table 4
+presents the MPE results of our DEMO and 10 SOTA
+methods on six challenging sequences. The presence of
+large accelerations and rapid rotations in the dataset severely
+degrades the performance of image-based methods such as
+VINS-Fusion (Qin et al. 2019) and ORB-SLAM3 (Campos
+et al. 2021), as well as learning-based approaches like
+DPVO (Teed et al. 2023) and DBA-Fusion (Zhou et al.
+2024). In contrast, our DEMO, which leverages event and
+IMU data, achieves the lowest MPE across all sequences.
+Particularly, DEMO reduces the average MPE by 75.3%
+and 78.2% compared to the second- and third-best methods,
+Choi et al. (Choi et al. 2025) and DEIO (Guan et al. 2025),
+respectively, where the former uses image, event, and IMU
+data, and the latter adopts the same event and IMU setup as
+DEMO.
+In addition to MPE, Table 5 reports the translational
+ATE
+(RMSE,
+cm),
+translational
+drift
+(%),
+and
+rotational
+drift
+(deg/m)
+of
+DEVO (Klenk et al. 2024),
+DEIO (Guan et al. 2025),
+and
+DEMO.
+Following
+the
+evaluation definition used by the UZH-FPV benchmark,
+we evaluate available subtrajectories with nominal lengths
+of 40, 60, 80, 100, and 120 m. Translational drift (%) and
+Table 5. Translational ATE (RMSE, cm), Translational Drift (%),
+and Rotational Drift (deg/m) on UZH-FPV
+indoor forward
+Metric
+DEVO
+DEIO
+DEMO
+3
+ATE
+118.628
+126.693
+23.360
+Trans.
+2.133
+2.158
+0.955
+Rot.
+0.060
+0.060
+0.047
+5
+ATE
+25.228
+21.505
+5.255
+Trans.
+1.955
+1.000
+1.236
+Rot.
+0.049
+0.065
+0.035
+6
+ATE
+72.077
+76.765
+16.724
+Trans.
+2.232
+2.304
+1.517
+Rot.
+0.108
+0.106
+0.091
+7
+ATE
+173.582
+114.050
+54.047
+Trans.
+2.927
+1.914
+1.062
+Rot.
+0.176
+0.128
+0.042
+9
+ATE
+83.667
+86.467
+13.986
+Trans.
+1.713
+1.712
+0.426
+Rot.
+0.024
+0.026
+0.030
+10
+ATE
+84.791
+84.134
+9.985
+Trans.
+1.975
+2.026
+0.275
+Rot.
+0.028
+0.024
+0.024
+Avg.
+ATE
+92.995
+84.936
+20.560
+Trans.
+2.156
+1.852
+0.912
+Rot.
+0.074
+0.068
+0.045
+rotational drift (deg/m) are computed by averaging the
+relative translation error and rotation angle, respectively,
+each normalized by the nominal segment length. For
+each sequence, we average over valid subtrajectories and
+omit unsupported lengths. DEMO achieves the lowest
+ATE on all six sequences, with an average of 20.560 cm,
+which is 77.9% lower than DEVO and 75.8% lower than
+DEIO. It also achieves the lowest translational drift on
+five sequences and the lowest rotational drift on four,
+with comparable rotational results on the other two. The
+average translational and rotational drifts are 0.912% and
+0.045 deg/m, respectively. Compared with DEVO and
+DEIO, these represent reductions of 57.7% and 50.8%
+in translational drift, and 39.5% and 34.3% in rotational
+drift, respectively. These improvements provide additional
+evidence of DEMO’s positional accuracy and rotational
+consistency under aggressive motion conditions.
+
+
+Lin et al.
+15
+−0.8
+−0.4
+0.0
+0.4
+x (m)
+0.4
+0.8
+1.2
+1.6
+z (m)
+DEVO
+VECtor: mountain fast
+−0.9
+−0.6
+−0.3
+0.0
+y (m)
+1.2
+1.5
+1.8
+2.1
+z (m)
+DAVIS240C: hdr poster
+0.0
+0.4
+0.8
+1.2
+y (m)
+0.0
+0.4
+0.8
+1.2
+1.6
+z (m)
+Stereo-HKU: agg ﬂip
+6
+12
+18
+24
+x (m)
+−12
+−6
+0
+6
+12
+y (m)
+UZH-FPV: indoor forward 7
+−0.9
+−0.6
+−0.3
+0.0
+0.3
+x (m)
+0.3
+0.6
+0.9
+1.2
+1.5
+z (m)
+DEIO
+−0.9
+−0.6
+−0.3
+0.0
+y (m)
+0.9
+1.2
+1.5
+1.8
+2.1
+z (m)
+0.0
+0.4
+0.8
+1.2
+y (m)
+0.0
+0.4
+0.8
+1.2
+1.6
+z (m)
+5
+10
+15
+20
+25
+x (m)
+−10
+−5
+0
+5
+10
+y (m)
+−0.9
+−0.6
+−0.3
+0.0
+0.3
+x (m)
+0.3
+0.6
+0.9
+1.2
+1.5
+z (m)
+DEMO (Ours)
+−0.9
+−0.6
+−0.3
+0.0
+y (m)
+1.2
+1.5
+1.8
+2.1
+z (m)
+0.0
+0.4
+0.8
+1.2
+y (m)
+0.0
+0.4
+0.8
+1.2
+1.6
+z (m)
+5
+10
+15
+20
+25
+x (m)
+−10
+−5
+0
+5
+10
+y (m)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.00
+0.04
+0.08
+0.12
+0.16
+0.20
+0.0
+0.4
+0.8
+1.2
+1.6
+2.0
+Figure 7. Trajectory comparisons of our DEMO and two top-performing methods, DEVO (Klenk et al. 2024) and DEIO (Guan et al.
+2025), across diverse scenarios. Colored and dashed lines represent estimated and ground truth trajectories, respectively. The
+color bar indicates the magnitude of instantaneous MPE along the trajectory.
+DEMO Score
+Patch Proposals
+VECtor
+desk_fast
+DAVIS240C
+boxes_6dof
+Stereo-HKU
+hdr_circle
+UZH-FPV
+indoor_forward_5
+Figure 8. Visualization of score maps, event patch proposals, and patch trajectories. The score maps predicted by PPN exhibit
+strong discriminative responses, and the resulting patch proposals are concentrated in regions with significant events. Each patch
+is then tracked across frames, with its trajectory formed by reprojections into multiple frames, rather than repeated use of the
+original patch region.
+
+
+16
+Preprint
+Table 6. Ablation Study [MPE (%)] of Scoring Architecture, Score Supervision, and Patch Sampling
+Variants
+Score Predictor
+Sampling
+UZH-FPV
+Stereo-HKU
+Avg.
+Structure
+Loss
+PPN Loss
+Aggregation
+Training
+Inference
+DEMO V0
+Scorer
+Scorer
+—
+3P-Random
+PG-Multinomial
+0.678
+0.382
+0.530
+DEMO V0-RF51
+Scorer-RF51
+Scorer
+—
+3P-Random
+PG-Multinomial
+0.636
+0.348
+0.492
+DEMO V1
+PPN
+Scorer
+—
+3P-Random
+PG-Multinomial
+0.525
+0.338
+0.432
+DEMO V2
+PPN
+PPN
+min
+3P-Random
+PG-Multinomial
+0.571
+0.376
+0.473
+DEMO V3
+PPN
+PPN
+min
+NMS
+PG-Multinomial
+0.581
+0.305
+0.443
+DEMO V4
+PPN
+PPN
+min
+NMS
+NMS
+0.514
+0.286
+0.400
+DEMO B-MD
+PPN
+PPN
+median
+NMS
+CasNMS
+0.415
+0.390
+0.403
+DEMO B
+PPN
+PPN
+min
+NMS
+CasNMS
+0.403
+0.258
+0.331
+6.2.5
+Qualitative Evaluations: Fig. 7 illustrates a qualita-
+tive comparison of the estimated trajectories from the pro-
+posed DEMO and the two top-performing SOTA methods,
+i.e., DEVO (Klenk et al. 2024) and DEIO (Guan et al. 2025).
+In these challenging scenarios characterized by low light-
+ing and rapid motion, the trajectories estimated by DEMO
+align more closely with the ground truth. Additionally, as
+depicted in Fig. 8, our proposed PPN effectively extracts
+discriminative event patches and ensures stable tracking
+across consecutive frames. The resulting trajectory consists
+of reprojections of the same patch into multiple frames,
+rather than the original patch regions themselves. More video
+demos, including the challenges presented by our evaluated
+sequence and the estimated trajectory, are available on our
+project website.
+6.3
+Ablation Study
+To ensure a fair comparison across all experimental variants,
+we standardized the system initialization by uniformly
+setting the inverse depths of all event patches to 1, thereby
+eliminating potential biases introduced by random depth
+initialization.
+6.3.1
+Impact of PPN Design and Patch Sampling:
+Table
+6
+evaluates
+the
+effects
+of
+scorer
+architecture,
+score supervision, and patch sampling on the UZH-
+FPV (Delmerico et al. 2019) and Stereo-HKU (Chen et al.
+2023) datasets. The Avg. column reports the mean of
+the two dataset-level MPE values. DEMO V0 follows the
+DEVO training scheme and applies pooled-grid multinomial
+sampling for patch selection during inference.
+We first evaluate the effects of receptive-field size and
+scoring architecture on odometry accuracy. DEMO V0-
+RF51 enlarges the independent scorer’s receptive field from
+12×12 to 51×51 by adjusting its convolution kernels and
+dilations with only 224 additional parameters (6465 vs.
+6689), while retaining the original voxel-based scoring
+branch, score loss, and sampling strategy. This reduces the
+average MPE from 0.530 to 0.492. With the same receptive-
+field size, loss, and sampling settings, DEMO V1 reuses
+the matching feature encoder and employs a PPN scoring
+head with only 4161 parameters, further reducing the average
+MPE to 0.432. These results support the proposed PPN
+architecture, which scores shared matching features to ensure
+receptive-field consistency while achieving lower odometry
+error with fewer additional scoring parameters.
+The benefit of the proposed PPN supervision also depends
+on how the predicted scores are used for patch selection.
+0
+10
+20
+30
+40
+50
+60
+70
+80
+Top-Score Locations Masked (%)
+0.00
+0.06
+0.12
+0.18
+ΔMPE (%)
+DEMO_V0 (MPE at 0%: 0.382)
+DEMO_V2 (MPE at 0%: 0.376)
+DEMO_B (MPE at 0%: 0.258)
+Figure 9. Effect of excluding high-scoring locations from patch
+selection on Stereo-HKU. Curves show changes in MPE (%)
+relative to each variant’s unmasked baseline, whose MPE is
+given in the legend. Refer to Table 6 for detailed configurations
+of each variant.
+With Grid-Multinomial sampling during inference, replacing
+the scorer loss with the PPN loss in DEMO V2 increases
+the average MPE from 0.432 to 0.473 compared with
+DEMO V1. Using NMS during training in DEMO V3
+lowers the average MPE to 0.443, but it remains above
+that of DEMO V1. Applying NMS during inference as
+well in DEMO V4 reduces the average MPE to 0.400,
+yielding lower error than DEMO V1 on both datasets.
+This configuration combines the proposed PPN supervision
+with spatial suppression during patch selection. Replacing
+standard inference NMS with the proposed CasNMS in
+DEMO B further reduces the average MPE to 0.331,
+demonstrating the additional gain from the cascaded
+selection strategy.
+Within-patch residual aggregation also affects the effec-
+tiveness of PPN supervision. DEMO B-MD constructs the
+PPN confidence target in Eq. (6) using the median instead of
+the within-patch minimum defined in Eq. (5), while retaining
+the flow loss and all other configurations of DEMO B. This
+increases the average MPE from 0.331 to 0.403, with higher
+errors on both datasets. These results suggest that emphasiz-
+ing the strongest local agreement between the ground-truth
+and optimized projections within each patch provides more
+effective PPN supervision than using the typical agreement
+across its pixels. Overall, DEMO B achieves the lowest error
+on both datasets among the evaluated variants.
+6.3.2
+Utility of Learned Patch Scores: We further exam-
+ine whether the predicted scores identify locations useful
+for odometry by selectively excluding high-scoring locations
+during inference. We evaluate DEMO V0, DEMO V2, and
+
+
+Lin et al.
+17
+DEMO B, whose configurations are defined in Table 6,
+on Stereo-HKU. For each predicted score map, locations
+are ranked by their scores, and the highest-scoring fraction
+is excluded from patch selection. The number of selected
+patches per frame is fixed at 96 for all variants and mask
+ratios. Fig. 9 shows the resulting changes in MPE relative to
+each variant’s unmasked baseline for mask ratios from 0% to
+80%.
+DEMO V0
+uses
+the
+scorer
+architecture
+and
+score
+supervision
+adopted
+in
+DEVO
+(Klenk
+et
+al.
+2024).
+DEMO V2 adopts the proposed PPN architecture and
+supervision while retaining the same training and inference
+sampling strategies. As the mask ratio grows, DEMO V0’s
+MPE fluctuates around its unmasked baseline without a
+sustained increase. In contrast, DEMO V2’s MPE generally
+increases as more high-scoring locations are excluded. This
+contrast suggests that the scores learned with PPN and
+its supervision better reflect the usefulness of candidate
+locations for accurate odometry.
+DEMO B further combines the PPN architecture and
+supervision with NMS during training and CasNMS
+during inference. It achieves its lowest MPE without
+masking. Across all tested mask ratios from 10% to 80%,
+excluding high-scoring locations increases its MPE, with
+a larger increase than that observed for DEMO V2. This
+stronger sensitivity is consistent with the sampling process
+in DEMO B relying more strongly on the high-scoring
+locations identified by PPN. Together, these results support
+the role of learned PPN scores in guiding patch selection
+towards locations useful for odometry.
+6.3.3
+Run-to-Run
+Stability: We further evaluate how
+patch sampling during inference affects the run-to-run
+stability of odometry estimates. We compare DEMO V0,
+DEMO V3, and DEMO B, whose configurations are defined
+in Table 6, over five inference runs on each of six UZH-
+FPV sequences. For each variant, the input sequence, trained
+model weights, and initialization are held fixed across
+runs, with inference restarted for every trial. DEMO V0
+and DEMO V3 use stochastic pooled-grid multinomial
+sampling, whereas DEMO B uses deterministic CasNMS.
+DEMO V3 and DEMO B share the PPN architecture and
+training configuration, allowing us to examine their behavior
+under different inference sampling strategies.
+Fig. 10 shows the individual MPE values and their
+mean with one sample standard deviation. The mean
+of the per-sequence sample standard deviations across
+the six sequences is 0.170 and 0.246 percentage points
+for DEMO V0 and DEMO V3, respectively. DEMO B
+exhibits negligible variation: the observed standard deviation
+is zero on five sequences and approximately 3.4×10-5
+percentage points on the remaining sequence. The near-
+zero variation observed with CasNMS is consistent with
+its deterministic patch selection, supporting improved
+repeatability of odometry estimates under the evaluated
+conditions.
+6.3.4
+Impact
+of
+R1
+in
+CasNMS: We
+analyze
+the
+sensitivity of DEMO to the CasNMS radius R1 using the full
+configuration defined in Table 7. The experiment varies R1
+from 1 to 9 on UZH-FPV and Stereo-HKU while keeping
+all other settings fixed. Fig. 11 reports the average ATE
+0.824±0.372
+0.491±0.154
+0.463±0
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+UZH-FPV: indoor forward 3
+0.508±0.064
+0.675±0.439
+0.357±0
+0.25
+0.50
+0.75
+1.00
+1.25
+UZH-FPV: indoor forward 5
+1.087±0.372
+1.313±0.368
+0.690±0
+0.50
+0.75
+1.00
+1.25
+1.50
+1.75
+UZH-FPV: indoor forward 6
+0.448±0.056
+0.488±0.377
+0.310±0.00003
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+UZH-FPV: indoor forward 7
+0.659±0.065
+0.492±0.087
+0.312±0
+0.3
+0.4
+0.5
+0.6
+0.7
+UZH-FPV: indoor forward 9
+0.553±0.089
+0.378±0.053
+0.296±0
+0.3
+0.4
+0.5
+0.6
+0.7
+UZH-FPV: indoor forward 10
+DEMO V0
+DEMO V3
+DEMO B
+Mean ± SD
+Figure 10. Run-to-run variability of MPE (%) over five inference
+runs on each of six UZH-FPV sequences. Circles show
+individual runs, diamonds indicate the mean, and error bars
+represent one sample standard deviation above and below the
+mean. Refer to Table 6 for detailed configurations of each
+variant.
+1
+2
+3
+4
+5
+6
+7
+8
+9
+R1 in CasNMS Sampling
+9
+12
+15
+18
+21
+24
+27
+30
+ATE/RMSE (cm)
+UZH-FPV
+Stereo-HKU
+0
+3
+6
+9
+12
+15
+18
+21
+ATE/RMSE (cm)
+Figure 11. Sensitivity of accuracy [ATE/RMSE (cm)] to the
+radius R1 in CasNMS sampling using the full DEMO
+configuration across datasets of different resolutions.
+across the evaluated sequences of each dataset. Both datasets
+achieve their lowest ATE at R1 = 3, with 20.56 cm on
+UZH-FPV and 3.974 cm on Stereo-HKU. The ATE varies
+non-monotonically with R1, and increasing the suppression
+radius beyond 3 provides no consistent improvement on
+either dataset. Based on these results, we use a setting of
+R1 = 3 in this work.
+6.3.5
+Multi-Factor Ablation: Table 7 compares the indi-
+vidual and combined contributions of proximity and
+IMU factors on Stereo-HKU (Chen et al. 2023) and
+DAVIS240C (Mueggler et al. 2017). In addition to MPE, we
+report 20-m relative translation and rotation errors (RTE and
+RRE) and scale drift. For each starting pose, the endpoint is
+the first pose at which the ground-truth trajectory distance
+exceeds 20 m. RTE (%) and RRE (deg/m) are the mean
+
+
+18
+Preprint
+Table 7. Ablation Study of Multi-Factor Graph Based on MPE (%), Relative Translation Error (RTE, %), Relative Rotation Error
+(RRE, deg/m), and RMS Log-Scale Drift
+Variants
+Event
+Factor
+Proximity
+Factor
+IMU
+Factor
+Stereo-HKU
+DAVIS240C
+MPE
+RTE
+RRE
+Scale Drift
+MPE
+RTE
+RRE
+Scale Drift
+DEMO B
+✓
+0.258
+1.413
+0.356
+0.240
+0.359
+1.424
+1.001
+0.772
+DEMO P
+✓
+✓
+0.217
+1.201
+0.342
+0.183
+0.228
+0.874
+0.792
+0.515
+DEMO I
+✓
+✓
+0.091
+0.590
+0.213
+0.053
+0.061
+0.221
+0.095
+0.047
+DEMO
+✓
+✓
+✓
+0.048
+0.397
+0.171
+0.035
+0.041
+0.148
+0.069
+0.037
+DEMO I†
+✓
+✓
+0.118
+0.717
+0.213
+0.053
+0.061
+0.221
+0.095
+0.047
+DEMO†
+✓
+✓
+✓
+0.055
+0.413
+0.171
+0.035
+0.039
+0.145
+0.069
+0.037
+† denotes variants evaluated without scale refinement.
+relative translation and rotation errors over valid segments,
+normalized by the nominal segment length. Scale drift is the
+root mean square log-ratio of each segment’s estimate-to-
+ground-truth scale to that of the first segment valid across
+all variants and trials.
+DEMO B includes only the sparse event factor and
+serves as the baseline. DEMO P reduces the mean MPE
+across the two datasets by 28.0% relative to DEMO B, and
+DEMO I reduces it by 75.4%. With both factors enabled,
+DEMO achieves an 85.5% reduction. Averaged over the two
+datasets, RTE decreases from 1.418% to 0.273%, while RRE
+decreases from 0.678 to 0.120 deg/m between DEMO B
+and DEMO. The corresponding mean scale drift follows
+the same overall trend. Each factor-enabled variant reduces
+scale drift relative to DEMO B, with DEMO achieving a
+92.8% reduction from 0.506 to 0.036. These results indicate
+that both factors contribute to scale consistency, with the
+largest reduction associated with adding the IMU factor. The
+dagger-marked variants, evaluated without scale refinement,
+achieve MPE and RTE values comparable to their scale-
+refined counterparts. Their RRE and scale drift are identical
+to those of the corresponding scale-refined variants because
+global scaling does not affect relative rotations and cancels
+in the local-to-reference scale ratios.
+These results highlight that our proposed learning-
+optimization backend architecture enables flexible factor
+configuration, allowing the integration of multiple optimiza-
+tion constraints to enhance performance, while fully lever-
+aging the generalization capability of the end-to-end trained
+frontend without requiring retaining or fine-tuning.
+6.3.6
+Impact of Marginalization Strategy: The fixed-
+pose and full-state marginalization strategies correspond to
+the optimization problems defined in Eqs. (25) and (26),
+respectively. Fig. 12 compares these two strategies using
+sequence-wise translational ATE (cm) on UZH-FPV and
+Stereo-HKU. Fixed-pose marginalization holds the departing
+pose at its optimized estimate and eliminates only its velocity
+and bias, whereas full-state marginalization eliminates the
+complete departing state, allowing its pose increment to
+contribute to the prior at the new boundary.
+On UZH-FPV, full-state marginalization yields lower
+ATE on four of the six sequences and reduces the mean
+across sequences from 26.10 to 20.56 cm, with the largest
+reductions
+on
+indoor forward 6
+and
+indoor forward 7
+at 18.15 and 18.37 cm, respectively. On Stereo-HKU,
+ATE remains similar between the strategies on seven
+sequences, while full-state marginalization markedly reduces
+it on agg translation and agg walk by 10.3% and 8.5%,
+IF3
+15.79 / 23.36
+IF5
+9.62 / 5.26
+IF6
+34.87 / 16.72
+IF7
+72.42 / 54.05
+IF9
+15.41 / 13.99
+IF10
+8.51 / 9.98
+(a) UZH-FPV
+48
+36
+24
+12
+9.75
+7.5
+5.25
+3
+32
+24
+16
+8
+85
+70
+55
+40
+18
+16
+14
+12
+18
+14
+10
+6
+agg_
+translation
+2.03 / 1.82
+agg_
+rotation
+1.77 / 1.73
+agg_
+flip
+6.37 / 6.39
+agg_
+walk
+8.76 / 8.02
+hdr_
+circle
+4.34 / 4.41
+hdr_
+slow
+3.29 / 3.39
+hdr_
+tran_rota
+3.62 / 3.67
+hdr_
+agg
+3.91 / 4.00
+dark_
+normal
+2.33 / 2.33
+(b) Stereo-HKU
+2.2
+2
+1.8
+1.6
+1.85
+1.8
+1.75
+1.7
+8
+7.2
+6.4
+5.6
+10
+9
+8
+7
+5.2
+4.8
+4.4
+4
+4.2
+3.8
+3.4
+3
+4.7
+4.2
+3.7
+3.2
+4.8
+4.4
+4
+3.6
+2.9
+2.6
+2.3
+2
+Fixed-Pose
+Full-State
+Figure 12. Effect of the marginalization strategy on
+sequence-wise translational ATE (cm) on UZH-FPV and
+Stereo-HKU. Each sequence has its own radial range, with
+lower ATE mapped farther from the center.
+respectively. These results support retaining the departing
+pose as a variable when constructing the IMU boundary
+prior. In our implementation, we form this prior through
+a separate IMU-only marginalization, so the visual factors
+remain in the patch-graph optimization and are not included
+in the boundary-prior elimination.
+6.3.7
+Impact of Proximity Association Threshold: To
+evaluate the sensitivity of proximity association to its
+threshold, we vary the threshold from 8 to 96 feature pixels
+on DAVIS240C and UZH-FPV. We report the mean ATE,
+the mean number of frame-pair observations upon proximity
+activation, and an offline proxy false association rate. The
+mean pair count is computed by dividing the total number of
+admitted frame-pair observations by the number of distinct
+input frames at which proximity adds at least one frame pair,
+pooling both counts across sequences.
+As shown in Fig. 13, DAVIS240C exhibits limited
+sensitivity to the threshold, with the mean ATE remaining
+between 2.6 and 2.75 cm for Origin. UZH-FPV is more
+sensitive to restrictive association settings: increasing the
+threshold from 8 to 48 reduces the mean ATE from 50.28 to
+21.14 cm, accompanied by an increase in the mean pair count
+from 14.0 to 588.1. Further increasing the threshold from 48
+to 96 produces smaller gains in association count, while the
+mean ATE remains within 19.95–21.80 cm. Increasing the
+threshold from 64 to 96 raises the mean pair count by only
+1.4% on DAVIS240C and 2.2% on UZH-FPV. These results
+support the threshold setting of 64 feature pixels, which lies
+within the stable accuracy range and is close to saturation in
+the number of admitted associations.
+
+
+Lin et al.
+19
+8
+16
+32
+48
+64
+80
+96
+0.0
+0.8
+1.6
+2.4
+3.2
+4.0
+ATE/RMSE (cm)
+DAVIS240C
+GT-Filter
+Origin
+8
+16
+32
+48
+64
+80
+96
+0.0
+15.0
+30.0
+45.0
+ATE/RMSE (cm)
+UZH-FPV
+GT-Filter
+Origin
+8
+16
+32
+48
+64
+80
+96
+0
+88
+175
+262
+350
+Mean Pairs per Proximity
+8
+16
+32
+48
+64
+80
+96
+0
+188
+375
+562
+750
+Mean Pairs per Proximity
+0.0
+5.0
+10.0
+15.0
+20.0
+False Association Rate [%]
+False-Rate
+GT-Filter
+Origin
+0.0
+6.0
+12.0
+18.0
+24.0
+False Association Rate [%]
+False-Rate
+GT-Filter
+Origin
+Proximity Association Threshold (feature pixels)
+Figure 13. Effect of the proximity association threshold. Top:
+mean ATE/RMSE (cm) across sequences. Bottom: mean pair
+count and the proxy false association rate. Origin denotes the
+full DEMO system, while GT-filter additionally rejects candidate
+associations using a lookup constructed from ground-truth
+poses and estimated patch depths.
+To examine association consistency, we recompute the
+flow score of each admitted pair offline using ground-truth
+camera poses and the estimated patch depths recorded when
+the association is established. An observation is labeled
+false if its recomputed score violates the same geometric
+acceptance criterion, and the rate is computed over evaluable
+observations. Since ground-truth depths are unavailable, this
+rate serves as a threshold-dependent geometric proxy. The
+proxy false association rate decreases overall as the threshold
+increases, reaching 0.09% on DAVIS240C and 2.98% on
+UZH-FPV at the threshold of 64. This trend is interpreted
+together with the progressively relaxed acceptance criterion
+as the threshold increases.
+We additionally evaluate GT-filter, which reruns the
+system using a fixed lookup of pseudo flow magnitudes
+computed offline from ground-truth camera poses and patch
+depths triangulated from network-predicted correspondences
+recorded in a reference run. Candidate frame pairs are
+rejected when their lookup values are greater than or equal to
+the association threshold. GT-filter yields mean ATE values
+close to those of Origin across the tested thresholds. The
+comparable accuracy suggests that DEMO is tolerant of the
+geometric inconsistencies identified by this proxy evaluation.
+6.4
+Runtime Analysis
+Runtime performance is analyzed from three complementary
+perspectives: (1) variant-wise comparison among DEMO
+configurations to examine the overhead of different design
+choices, (2) inter-method module-wise comparison with
+DEVO (Klenk et al. 2024) and RAMP-VO (Pellerito et al.
+2024) to identify the main sources of computational cost,
+and (3) sequence-level resource utilization to characterize
+per-input processing time, GPU memory, and frame-pair
+growth. All experiments are conducted on a workstation with
+an Intel Xeon Gold 6226R CPU and NVIDIA RTX-3090
+GPU. The variant-wise and module-wise comparisons are
+averaged over three trials across five datasets (Mueggler et al.
+2017; Klenk et al. 2021; Gao et al. 2022; Chen et al. 2023;
+Delmerico et al. 2019) at varying resolutions.
+TUM-VIE
+(1280×720)
+VECtor
+(640×480)
+UZH-FPV
+(346×260)
+Stereo-HKU
+(346×260)
+DAVIS240C
+(240×180)
+0
+5
+10
+15
+20
+25
+VPS (Voxels Per Second)
+15.3
+19.2
+20.5
+20.9
+22.7
+14.5
+18.2
+18.1
+20.2
+21.8
+13.3
+16.4
+17.5
+18.1
+19.0
+12.7
+15.7
+14.1
+17.5
+18.3
+DEMO B
+DEMO P
+DEMO I
+DEMO
+Figure 14. Runtime performance of different system variants
+evaluated on multiple datasets with varying input resolutions.
+Refer to Table 7 for detailed configurations of each variant.
+6.4.1
+Variant-Wise Performance: Fig. 14 presents the
+runtime performance of different DEMO variants. Across
+all
+resolutions,
+most
+variants
+exceed
+15
+voxels
+per
+second (VPS). The incremental overhead from incorporating
+inertial constraints and proximity factors remains limited,
+demonstrating the scalability and efficiency of the proposed
+framework. As resolution increases, a slight decrease in
+speed is observed across all variants, primarily due to the
+growing computational cost of extracting high-resolution
+event features. Even at 1280×720, the proposed DEMO
+system still runs at 12.7 VPS. The UZH-FPV dataset
+remains an exception: DEMO runs at 14.1 VPS, below
+DEMO I (17.5 VPS) and DEMO on Stereo-HKU (17.5
+VPS), although UZH-FPV and Stereo-HKU share the
+same input resolution (346×260). This discrepancy is
+primarily attributable to denser keyframe scheduling under
+aggressive motion: UZH-FPV uses a keyframe threshold of
+5 feature pixels, compared with 15 feature pixels for the
+other datasets. The DEMO-specific module-wise breakdown
+further illustrates this effect.
+6.4.2
+Module-Wise Decomposition: Fig. 15 illustrates the
+per-module runtime in milliseconds per voxel (MSPV)
+of DEMO compared with DEVO and RAMP-VO. Major
+computational modules are grouped by function, while
+the “Others” module captures all remaining operations,
+including
+bidirectional
+GPU–CPU
+data
+transfers
+and
+miscellaneous tasks. For TUM-VIE and VECtor, RAMP-
+VO is not evaluated because its event-frame fusion assumes
+spatially aligned inputs, whereas TUM-VIE and VECtor
+provide event and image streams from different camera
+viewpoints.
+The comparison shows that DEVO and DEMO exhibit
+similar runtime profiles in their GPU-based frontends:
+optical flow prediction is the dominant component, averaging
+23.5 MSPV across datasets, while patch graph construction
+and keyframe determination together cost 9.4 MSPV in
+DEVO and 11.0 MSPV in DEMO. RAMP-VO exhibits
+a different profile, with a larger feature extraction cost
+associated with its event-frame fusion. At 1280×720, high-
+resolution event feature extraction costs 8.9 MSPV in DEVO
+and 8.2 MSPV in DEMO, compared with averages of 3.4
+and 3.7 MSPV, respectively, at the other resolutions. This
+accounts for the resolution-dependent slowdown observed in
+variant-wise analysis. The proposed PPN requires 7.5 MSPV
+on average. The main additional computation in DEMO
+comes from graph optimization, which incorporates inertial
+
+
+20
+Preprint
+TUM-VIE
+(1280×720)
+VECtor
+(640×480)
+UZH-FPV
+(346×260)
+Stereo-HKU
+(346×260)
+DAVIS240C
+(240×180)
+0
+10
+20
+30
+40
+50
+60
+70
+80
+MSPV (Milliseconds Per Voxel)
+8.9
+7.0
+8.0
+6.2
+9.9
+6.6
+26.1
+22.4
+24.7
+23.9
+19.4
+8.8
+8.1
+6.7
+8.9
+6.3
+22.2
+22.6
+22.7
+5.8
+5.9
+13.2
+26.0
+21.3
+8.2
+4.7
+11.6
+7.5
+6.1
+6.2
+6.1
+8.4
+9.5
+7.0
+8.2
+8.0
+26.9
+22.6
+25.6
+22.6
+19.8
+8.6
+7.5
+17.2
+7.5
+7.7
+11.6
+9.0
+8.8
+6.9
+7.2
+N/A
+N/A
+Feature Extraction
+PPN
+Patch Graph
+Keyframe
+Flow Prediction
+Graph Optimization
+Others
+DEVO
+RAMP-VO
+DEMO
+Figure 15. Module-based runtime performance of DEVO,
+RAMP-VO, and DEMO on multiple datasets with varying input
+resolutions. Values under 4 milliseconds per voxel are not
+annotated on the bars. “N/A” indicates that results are not
+applicable.
+and proximity constraints absent from DEVO and RAMP-
+VO. This module costs 9.7 MSPV on average across all five
+datasets, but only 7.8 MSPV when UZH-FPV is excluded.
+Its cost on UZH-FPV is 17.2 MSPV. This is attributed to
+the tighter keyframe threshold, which triggers more frequent
+keyframe updates and accumulates a larger historical
+buffer. During camera-proximity association, more historical
+keyframes are retrieved and incorporated as constraints into
+the factor graph, substantially increasing the optimization
+workload. This explains the speed drop observed in the
+variant-wise analysis and shows that DEMO’s additional
+runtime mainly stems from scene-dependent multi-factor
+optimization. Nonetheless, these results demonstrate that
+DEMO preserves practical runtime in most scenarios while
+allocating additional computation in aggressive-motion cases
+to maintain high accuracy.
+Overall, DEMO achieves practical performance across a
+range of resolutions, offering a scalable solution adaptable
+to various backend configurations and providing a solid
+foundation for further optimization.
+6.4.3
+Sequence-Level Resource Utilization: We record
+the per-input processing time, peak GPU tensor memory,
+and directed frame-pair counts over the 2645 event voxels
+in the dark normal sequence from Stereo-HKU. The frame-
+pair statistics distinguish ordinary directed frame pairs from
+additional pairs induced by proximity.
+The first two processing-time spikes correspond to visual-
+odometry and IMU initialization. Before the first proximity-
+triggered update, the 42 ordinary updates from event voxels
+200 to 241 have a mean processing time of 60.6 ms and a
+mean per-frame peak GPU tensor memory of 781.8 MiB.
+Over the full sequence, the mean and 95th-percentile
+processing times are 57.8 ms and 60.6 ms, respectively,
+while the maximum reaches 339.9 ms. The largest update
+adds 611 pairs and coincides with the maximum processing
+time of 339.9 ms and a peak GPU tensor memory
+of 1375.2 MiB. Overall, ordinary patch-graph updates
+maintain stable processing time and GPU memory, whereas
+proximity-triggered updates introduce additional factors and
+coincide with higher per-update resource peaks, with larger
+0
+150
+300
+Processing
+Time (ms)
+Processing time
+400
+800
+1200
+GPU Tensor
+Memory (MiB)
+GPU memory (peak per frame)
+0
+500
+1000
+1500
+2000
+2500
+Event Voxel
+0
+500
+1000
+Directed
+Frame Pairs
+Ordinary frame pairs
+Proximity-induced pairs
++1 pairs
++611 pairs
+Figure 16. Sequence-level resource utilization in a
+representative run on the dark normal sequence. Orange
+markers indicate proximity-triggered updates, and the bottom
+panel shows the corresponding proximity-induced pairs.
+pair additions associated with more pronounced peaks.
+The additional optimization workload can cause transient
+increases in processing time and GPU memory, suggesting
+scope for further backend optimization.
+7
+Conclusion
+In this paper, we propose DEMO, a unified framework
+for EIO that combines a learning-based frontend with a
+flexible multi-factor optimization backend. By introducing a
+novel PPN with shared backbone encoding and the CasNMS
+sampling strategy, our system achieved robust and efficient
+event data association. The proposed sparse learning-
+optimization backend further decouples the frontend through
+a DBA layer and models the system state estimation as
+a factor graph optimization problem, allowing seamless
+integration of additional constraints such as inertial and
+proximity factors. Extensive experiments on diverse real-
+world benchmarks showed that DEMO achieves state-of-
+the-art accuracy, while demonstrating robust generalization
+across diverse scenarios without retraining and flexible
+adaptation to different backend configurations. We believe
+that DEMO offers a promising foundation for building future
+event-based SLAM systems that are scalable, adaptable, and
+capable of integrating diverse sensing modalities, while fully
+leveraging the power of deep learning.
+Acknowledgements
+The authors are grateful to Prof. Guillermo Gallego for his valuable
+discussions and constructive feedback on this work.
+Funding
+This work was supported by the General Research Fund under
+Grant 17204222 and 17217726.
+
+
+Lin et al.
+21
+Declaration of conflicting interests
+The authors declared no potential conflicts of interest with respect
+to the research, authorship, and/or publication of this article.
+References
+Alzugaray I and Chli M (2019) Asynchronous multi-hypothesis
+tracking of features with event cameras.
+In: International
+Conference on 3D Vision (3DV). pp. 269–278.
+Bryner S, Gallego G, Rebecq H and Scaramuzza D (2019) Event-
+based, direct camera tracking from a photometric 3d map
+using nonlinear optimization. In: International Conference on
+Robotics and Automation (ICRA). pp. 325–331.
+Burkhardt Y, Schaefer S and Leutenegger S (2025) Superevent:
+Cross-modal learning of event-based keypoint detection.
+Campos C, Elvira R, Rodriguez JJG, M Montiel JM and D Tardos J
+(2021) Orb-slam3: An accurate open-source library for visual,
+visual–inertial, and multimap slam.
+IEEE Transactions on
+Robotics 37(6): 1874–1890.
+Chamorro W, Sol`a J and Andrade-Cetto J (2022) Event-based line
+slam in real-time. IEEE Robotics and Automation Letters 7(3):
+8146–8153.
+Chamorro W, Sol`a J and Andrade-Cetto J (2023) Event-imu
+fusion strategies for faster-than-imu estimation throughput.
+In: IEEE/CVF Conference on Computer Vision and Pattern
+Recognition Workshops (CVPRW). pp. 3976–3983.
+Chen P, Guan W and Lu P (2023) Esvio: Event-based stereo visual
+inertial odometry. IEEE Robotics and Automation Letters 8(6):
+3661–3668.
+Chen P, Lin F, Guan W and Lu P (2025) Supereio: Self-supervised
+event feature learning for event inertial odometry.
+Choi B, Lee H and Gook Park C (2025) Event-frame-inertial
+odometry using point and line features based on coarse-to-fine
+motion compensation. IEEE Robotics and Automation Letters
+10(3): 2622–2629.
+Dai B, Gentil CL and Vidal-Calleja T (2022) A tightly-coupled
+event-inertial odometry using exponential decay and linear
+preintegrated measurements.
+In: IEEE/RSJ International
+Conference on Intelligent Robots and Systems (IROS). pp.
+9475–9482.
+Dellaert F and Contributors G (2022) borglab/gtsam.
+https:
+//github.com/borglab/gtsam.
+Dellaert F and Kaess M (2017) Factor graphs for robot perception.
+Foundations and Trends in Robotics 6(1-2): 1–139.
+Delmerico J, Cieslewski T, Rebecq H, Faessler M and Scaramuzza
+D (2019) Are we ready for autonomous drone racing? the
+uzh-fpv drone racing dataset. In: International Conference on
+Robotics and Automation (ICRA). pp. 6713–6719.
+DeTone D, Malisiewicz T and Rabinovich A (2018) Superpoint:
+Self-supervised interest point detection and description.
+In:
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition Workshops (CVPRW). pp. 337–349.
+Engel J, Koltun V and Cremers D (2018) Direct sparse
+odometry. IEEE Transactions on Pattern Analysis and Machine
+Intelligence 40(3): 611–625.
+Forster C, Zhang Z, Gassner M, Werlberger M and Scaramuzza
+D (2017) Svo: Semidirect visual odometry for monocular and
+multicamera systems. IEEE Transactions on Robotics 33(2):
+249–265.
+Gallego G, Delbruck T, Orchard G, Bartolozzi C, Taba B, Censi
+A, Leutenegger S, Davison AJ, Conradt J, Daniilidis K and
+Scaramuzza D (2022) Event-based vision: A survey.
+IEEE
+Transactions on Pattern Analysis and Machine Intelligence
+44(1): 154–180.
+Gallego G, Lund JE, Mueggler E, Rebecq H, Delbruck T and
+Scaramuzza D (2018) Event-based, 6-dof camera tracking
+from photometric depth maps. IEEE Transactions on Pattern
+Analysis and Machine Intelligence 40(10): 2402–2412.
+Gao L, Liang Y, Yang J, Wu S, Wang C, Chen J and Kneip L (2022)
+Vector: A versatile event-centric benchmark for multi-sensor
+slam. IEEE Robotics and Automation Letters 7(3): 8217–8224.
+Grupp M (2017) evo: Python package for the evaluation of odome-
+try and slam. https://github.com/MichaelGrupp/
+evo.
+Guan W, Chen P, Xie Y and Lu P (2024a) Pl-evio: Robust
+monocular event-based visual inertial odometry with point and
+line features. IEEE Transactions on Automation Science and
+Engineering 21(4): 6277–6293.
+Guan W, Chen P, Zhao H, Wang Y and Lu P (2024b) Evi-
+sam: Robust, real-time, tightly-coupled event–visual–inertial
+state estimation and 3d dense mapping. Advanced Intelligent
+Systems 6(12): 2400243.
+Guan W, Lin F, Chen P and Lu P (2025) Deio: Deep event inertial
+odometry. In: ICCVW. pp. 4665–4674.
+Guan W and Lu P (2022) Monocular event visual inertial odometry
+based on event-corner using sliding windows graph-based
+optimization.
+In: IEEE/RSJ International Conference on
+Intelligent Robots and Systems (IROS). pp. 2438–2445.
+Guo S and Gallego G (2024) Cmax-slam: Event-based rotational-
+motion bundle adjustment and slam system using contrast
+maximization. IEEE Transactions on Robotics 40: 2442–2461.
+He K, Zhang X, Ren S and Sun J (2016) Deep residual learning for
+image recognition. In: IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR). pp. 770–778.
+Hidalgo-Carri´o J, Gallego G and Scaramuzza D (2022) Event-
+aided direct sparse odometry. In: IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR). pp. 5771–
+5780.
+Jung JH, Choe Y and Park CG (2022) Photometric visual-
+inertial navigation with uncertainty-aware ensembles.
+IEEE
+Transactions on Robotics 38(4): 2039–2052.
+Jung JH and Gook Park C (2020) Constrained filtering-based
+fusion of images, events, and inertial measurements for pose
+estimation. In: IEEE International Conference on Robotics and
+Automation (ICRA). pp. 644–650.
+Klenk S, Chui J, Demmel N and Cremers D (2021) Tum-vie:
+The tum stereo visual-inertial event dataset.
+In: IEEE/RSJ
+International Conference on Intelligent Robots and Systems
+(IROS). pp. 8601–8608.
+Klenk S, Motzet M, Koestler L and Cremers D (2024) Deep event
+visual odometry. In: International Conference on 3D Vision
+(3DV). pp. 739–749.
+Lee MS, Jung JH, Kim YJ and Park CG (2024) Event-and frame-
+based visual-inertial odometry with adaptive filtering based on
+8-dof warping uncertainty.
+IEEE Robotics and Automation
+Letters 9(2): 1003–1010.
+Lipson L, Teed Z and Deng J (2024) Deep patch visual slam. In:
+European Conference on Computer Vision (ECCV), volume
+15060. pp. 424–440.
+
+
+22
+Preprint
+Loshchilov I and Hutter F (2019) Decoupled weight decay
+regularization.
+In: International Conference on Learning
+Representations (ICLR). pp. 1–11.
+Mahlknecht F, Gehrig D, Nash J, Rockenbauer FM, Morrell B,
+Delaune J and Scaramuzza D (2022) Exploring event camera-
+based odometry for planetary robots.
+IEEE Robotics and
+Automation Letters 7(4): 8651–8658.
+Mueggler E, Gallego G, Rebecq H and Scaramuzza D (2018)
+Continuous-time visual-inertial odometry for event cameras.
+IEEE Transactions on Robotics 34(6): 1425–1440.
+Mueggler E, Rebecq H, Gallego G, Delbruck T and Scaramuzza D
+(2017) The event-camera dataset and simulator: Event-based
+data for pose estimation, visual odometry, and slam.
+The
+International Journal of Robotics Research 36(2): 142–149.
+Mur-Artal R, Montiel JMM and Tardos JD (2015) Orb-slam:
+A versatile and accurate monocular slam system.
+IEEE
+Transactions on Robotics 31(5): 1147–1163.
+Niu J, Zhong S, Lu X, Shen S, Gallego G and Zhou Y (2025) Esvo2:
+Direct visual-inertial odometry with stereo event cameras.
+IEEE Transactions on Robotics 41: 2164–2183.
+Niu J, Zhong S and Zhou Y (2024) Imu-aided event-based stereo
+visual odometry.
+In: IEEE International Conference on
+Robotics and Automation (ICRA). pp. 11977–11983.
+Paszke A, Gross S, Massa F, Lerer A, Bradbury J, Chanan G,
+Killeen T, Lin Z, Gimelshein N, Antiga L, Desmaison A, K¨opf
+A, Yang E, DeVito Z, Raison M, Tejani A, Chilamkurthy
+S, Steiner B, Fang L, Bai J and Chintala S (2019) Pytorch:
+An imperative style, high-performance deep learning library.
+In: Advances in Neural Information Processing Systems
+(NeurIPS). pp. 8024–8035.
+Pellerito R, Cannici M, Gehrig D, Belhadj J, Dubois-Matra O,
+Casasco M and Scaramuzza D (2024) Deep visual odometry
+with events and frames. In: IEEE/RSJ International Conference
+on Intelligent Robots and Systems (IROS). pp. 8966–8973.
+Posch
+C,
+Serrano-Gotarredona
+T,
+Linares-Barranco
+B
+and
+Delbruck T (2014) Retinomorphic event-based vision sensors:
+Bioinspired cameras with spiking output. Proceedings of the
+IEEE 102(10): 1470–1484.
+Qin T, Li P and Shen S (2018) Vins-mono: A robust and versatile
+monocular visual-inertial state estimator. IEEE Transactions
+on Robotics 34(4): 1004–1020.
+Qin T, Pan J, Cao S and Shen S (2019) A general optimization-
+based framework for local odometry estimation with multiple
+sensors.
+Rebecq H, Gallego G, Mueggler E and Scaramuzza D (2018a)
+Emvs: Event-based multi-view stereo—3d reconstruction with
+an event camera in real-time.
+International Journal of
+Computer Vision 126(12): 1394–1414.
+Rebecq H, Gehrig D and Scaramuzza D (2018b) Esim: An open
+event camera simulator.
+In: Conference on Robot Learning
+(CoRL), volume 87. pp. 969–982.
+Rebecq H, Horstschaefer T, Gallego G and Scaramuzza D (2017a)
+Evo: A geometric approach to event-based 6-dof parallel
+tracking and mapping in real time.
+IEEE Robotics and
+Automation Letters 2(2): 593–600.
+Rebecq H, Horstschaefer T and Scaramuzza D (2017b) Real-time
+visual-inertial odometry for event cameras using keyframe-
+based nonlinear optimization.
+In: British Machine Vision
+Conference (BMVC). pp. 1–12.
+Soliman A, Bonardi F, Sidib´e D and Bouchafa S (2024) Dh-ptam: A
+deep hybrid stereo events-frames parallel tracking and mapping
+system. IEEE Transactions on Intelligent Vehicles : 1–10.
+Sturm J, Engelhard N, Endres F, Burgard W and Cremers D (2012)
+A benchmark for the evaluation of rgb-d slam systems.
+In:
+IEEE/RSJ International Conference on Intelligent Robots and
+Systems. pp. 573–580.
+Tang K, Lang X, Ma Y, Huang Y, Li L, Liu Y and Lv J (2024)
+Monocular event-inertial odometry with adaptive decay-based
+time surface and polarity-aware tracking.
+In: IEEE/RSJ
+International Conference on Intelligent Robots and Systems
+(IROS). pp. 12544–12551.
+Teed Z and Deng J (2021) Droid-slam: Deep visual slam for
+monocular, stereo, and rgb-d cameras. In: Advances in Neural
+Information Processing Systems (NeurIPS). pp. 16558–16569.
+Teed Z, Lipson L and Deng J (2023) Deep patch visual odometry.
+In: Advances in Neural Information Processing Systems
+(NeurIPS). pp. 1–19.
+Triggs B, McLauchlan PF, Hartley RI and Fitzgibbon AW
+(2000) Bundle adjustment – a modern synthesis.
+In: Vision
+Algorithms: Theory and Practice, volume 1883. pp. 298–372.
+Vidal AR, Rebecq H, Horstschaefer T and Scaramuzza D (2018)
+Ultimate slam? combining events, images, and imu for robust
+visual slam in hdr and high-speed scenarios. IEEE Robotics
+and Automation Letters 3(2): 994–1001.
+Wang W, Zhu D, Wang X, Hu Y, Qiu Y, Wang C, Hu Y, Kapoor A
+and Scherer S (2020) Tartanair: A dataset to push the limits
+of visual slam.
+In: IEEE/RSJ International Conference on
+Intelligent Robots and Systems (IROS). pp. 4909–4916.
+Ye C, Mitrokhin A, Fermuller C, Yorke JA and Aloimonos Y
+(2020) Unsupervised learning of dense optical flow, depth
+and egomotion with event-based sensors.
+In: IEEE/RSJ
+International Conference on Intelligent Robots and Systems
+(IROS). pp. 5831–5838.
+Zhang Z, Song Y, Huang S, Xiong R and Wang Y (2023) Toward
+consistent and efficient map-based visual-inertial localization:
+Theory framework and filter design.
+IEEE Transactions on
+Robotics 39(4): 2892–2911.
+Zhou T, Brown M, Snavely N and Lowe DG (2017) Unsupervised
+learning of depth and ego-motion from video.
+In: IEEE
+Conference on Computer Vision and Pattern Recognition
+(CVPR). pp. 6612–6619.
+Zhou Y, Gallego G and Shen S (2021) Event-based stereo visual
+odometry. IEEE Transactions on Robotics 37(5): 1433–1450.
+Zhou Y, Li X, Li S, Wang X, Feng S and Tan Y (2024) Dba-
+fusion: Tightly integrating deep dense visual bundle adjustment
+with multiple sensors for large-scale localization and mapping.
+IEEE Robotics and Automation Letters 9(7): 6138–6145.
+Zhu AZ, Atanasov N and Daniilidis K (2017) Event-based visual
+inertial odometry. In: IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR). pp. 5816–5824.
+Zhu AZ, Yuan L, Chaney K and Daniilidis K (2019) Unsupervised
+event-based learning of optical flow, depth, and egomotion.
+In: IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR). pp. 989–997.
+Zuo YF, Xu W, Wang X, Wang Y and Kneip L (2024) Cross-modal
+semidense 6-dof tracking of an event camera in challenging
+conditions. IEEE Transactions on Robotics 40: 1600–1616.

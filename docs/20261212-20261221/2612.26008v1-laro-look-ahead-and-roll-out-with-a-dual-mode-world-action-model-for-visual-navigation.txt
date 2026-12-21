@@ -1,0 +1,1309 @@
+LARO: Look-Ahead and Roll-Out with a Dual-Mode World-Action
+Model for Visual Navigation
+Zonghui Hua1,∗, Hao Su1,∗, Yuehao Huang1, Jingke Wang1, Xiaoman Wang1, Yong Liu1, and Jiajun Lv1,†
+Planning efficiency
+ATE ↓
+1
+2
+3
+4
+5 ms
+0.1 s
+1 s
+10 s
+100 s
+10³ s
+Latency (log scale)
+≥ 10 Hz
+GNM
+NoMaD
+OpenNWM
+RAE-NWM
+LiteNWM
+LARO (TRT FP16)
+50.3 Hz · 104M
+Size
+Params
+Navigation latent space
+Stage I
+Learn spatiotemporal features
+RGB history
+Encoder
+VGGT 3D
+distillation
+Compact latents
+Stage II
+Jointly train model and policy
+Frozen copy
+Stable targets
+World model
+Policy
+Shared latent world model
+Look-Ahead
+Actions masked
+Shared weights
+Roll-Out
+Goal masked
+Goal image
+Action draft
+Goal features
+Goal similarity
+Diffusion policy
+Fusion
+Fused candidates
+Four-dataset averages
+ATE ↓
+0
+1
+2
+3
+4 3.48 3.19
+2.15
+1.13
+RPE ↓
+0
+0.2
+0.4
+0.6
+0.8
+0.80
+0.72
+0.52
+0.33
+NWM
+SkipWorld
+LiteNWM
+LARO
+Zero-shot deployment
+Goal Image
+Start Image
+86.7% success
+10 Hz onboard
+Fig. 1. Overview of LARO. A shared latent world model guides trajectory generation and evaluation. In Look-Ahead mode, a goal-conditioned draft guides
+diffusion sampling and is fused with each sampled trajectory. In Roll-Out mode, the model masks the goal and predicts visual outcomes in parallel for
+ranking by similarity to the goal image. Two-stage training constructs a compact, navigation-aligned spatiotemporal latent space. LARO achieves the lowest
+mean ATE and RPE across four datasets, runs at 50 Hz on an RTX 3090, and achieves 86.7% zero-shot success at 10 Hz on a quadruped.
+Abstract— Image-goal visual navigation requires balancing
+fast reactive control with forward planning: end-to-end policies
+lack action verification, whereas generative world models incur
+high diffusion latency. We propose LARO (Look-Ahead and Roll-
+Out), a dual-mode world-action model that uses one latent world
+model to guide trajectory generation and evaluate candidates in
+real time. Look-Ahead predicts goal-conditioned future states
+and decodes a draft via inverse dynamics to guide diffusion
+sampling and fusion. Roll-Out masks the goal to predict all
+candidates’ visual outcomes in one pass, then ranks them by
+similarity to the goal image. To avoid costly pixel reconstruction,
+we learn a compact latent space for navigation in two stages.
+Stage I combines spatiotemporal fusion, navigation supervision,
+and VGGT distillation to encode ego-motion and 3D geometry.
+Stage II freezes an encoder copy to provide stable future
+latent targets. LARO reaches 1.13/0.33 macro ATE/RPE across
+four real-world navigation datasets, 41.5% simulation and
+86.7% zero-shot quadruped success rates with substantially
+fewer collisions, and 10 Hz onboard deployment. Project page:
+https://laronav.github.io/.
+Index Terms— Vision-Based Navigation, Deep Learning Meth-
+ods, World Models, Representation Learning.
+∗These authors contributed equally to this work. 1All authors are with
+Zhejiang University, Hangzhou, China. †J. Lv is the corresponding author.
+This work has been submitted to the IEEE for possible publication.
+Copyright may be transferred without notice, after which this version may
+no longer be accessible.
+I. INTRODUCTION
+Image-goal visual navigation requires predicting safe,
+dynamically feasible local trajectories solely from onboard
+monocular RGB history observations and a target image,
+without pre-built metric maps or external localization. End-
+to-end visuomotor policies, such as GNM [1], ViNT [2],
+NoMaD [3], and NavDP [4], enable real-time control but
+lack explicit forward dynamics to anticipate action conse-
+quences, particularly under large viewpoint changes, complex
+terrain, and ambiguous intersections. Navigation world mod-
+els, including NWM [5], OpenNWM [6], RAE-NWM [7],
+SkipWorld [8], and SWAM [9], introduce visual foresight
+by predicting future observations or latent representations.
+However, visual generation and trajectory optimization often
+incur substantial computational overhead. Balancing real-
+time responsiveness with visual foresight therefore remains a
+central challenge in visual navigation.
+Modeling world dynamics in a compact latent space
+can substantially reduce the computational cost of future
+prediction by avoiding pixel-level reconstruction. In JEPA-
+style latent predictive architectures [10], jointly updating
+the target encoder can introduce representation collapse
+and target drift. Supervising with frozen general-purpose
+single-frame features preserves stationarity, but lacks explicit
+inter-frame ego-motion cues, 3D geometry, and traversability
+arXiv:2612.26008v1  [cs.RO]  16 Dec 2026
+
+
+priors, while leaving an asymmetry between multi-frame
+roll-outs and single-frame goal matching. Constructing a
+compact, stationary latent space that captures navigation-
+relevant spatiotemporal and geometric information therefore
+remains challenging.
+Recent advances in lightweight world models and world-
+action models (WAMs) have improved inference efficiency.
+LiteNWM [11] accelerates latent roll-outs but serves only
+as a passive scorer over external proposals without directly
+leveraging world-model foresight to guide action generation,
+whereas Fast-WAM [12] drops test-time future roll-outs
+altogether in exchange for throughput. InJePA [13] uses
+predicted action outcomes to guide each subsequent intention.
+How to reduce sequential computation while using world
+models for both trajectory generation and evaluation remains
+an open question.
+To address these challenges, we propose LARO (Look-
+Ahead and Roll-Out, Fig. 1), a dual-mode world-action
+model that reuses a single lightweight latent world model
+through complementary conditioning masks to guide diffusion-
+based trajectory generation and evaluate candidates in paral-
+lel, thereby balancing real-time responsiveness with visual
+foresight. In Look-Ahead (LA) mode, the model masks
+actions and predicts goal-conditioned future latents, decoding
+a trajectory draft via inverse dynamics to guide diffusion
+sampling and fusion. In Roll-Out (RO) mode, it masks the
+goal and predicts all candidates’ visual outcomes in parallel
+for goal-similarity ranking.
+Furthermore, we adopt a two-stage training strategy to
+construct a compact, navigation-aligned latent space for
+efficient world modeling. Stage I combines multi-frame
+spatiotemporal fusion, navigation supervision, and training-
+only VGGT [14] distillation to encode ego-motion and 3D
+geometric priors. Stage II freezes a copy of the encoder to
+provide stationary future latent targets, mitigating the risk of
+representation collapse and target drift while enabling efficient
+latent prediction without pixel reconstruction. A lightweight
+projection further aligns multi-frame latent predictions with
+single-frame goal features for trajectory evaluation.
+The main contributions of this work are summarized as
+follows.
+• We propose LARO, a dual-mode world-action model that
+uses complementary action and goal masks to switch a
+single latent world model between full-horizon action
+drafting and parallel candidate evaluation.
+• We develop a two-stage training strategy that constructs a
+compact, navigation-aligned spatiotemporal latent space en-
+riched with ego-motion and 3D geometric priors, enabling
+stable and efficient future prediction without pixel-level
+reconstruction.
+• We validate LARO in open-loop tests on four datasets
+and zero-shot closed-loop experiments in simulation and
+on a real quadruped. LARO consistently outperforms the
+evaluated baselines, achieving success rates of 41.5% in
+simulation and 86.7% on the quadruped while supporting
+10 Hz onboard deployment.
+II. RELATED WORK
+A. Cross-Embodiment Visual and Image-Goal Navigation
+Policies
+Learning-based visual navigation has evolved from
+environment-specific policies toward generalizable naviga-
+tion policies across diverse robot embodiments. GNM [1]
+and ViNT [2] demonstrated the effectiveness of learning
+shared navigation representations from heterogeneous robotic
+datasets. NoMaD [3] introduced goal masking into diffusion
+policies to unify goal-directed navigation and goal-agnostic
+exploration. NavDP [4] combined diffusion-based trajectory
+generation with a learned critic for trajectory selection,
+enabling zero-shot sim-to-real transfer. STRNet [15] further
+enhanced spatiotemporal representations through dynamic
+graph aggregation and multi-scale temporal differencing.
+These policies, however, generally lack explicit prediction of
+the visual consequences of candidate actions.
+B. Navigation World Models and World-Action Models
+Navigation world models introduce visual foresight by
+explicitly modeling action-conditioned future observations.
+NWM [5] generates future views conditioned on actions,
+while OpenNWM [6] extends world-model pretraining to
+unlabeled videos through latent actions. RAE-NWM [7] shifts
+dynamics modeling from pixel space to dense visual represen-
+tations. To improve planning efficiency, SkipWorld [8] adopts
+a coarse-to-fine evaluation strategy, screening candidates
+with a distilled multi-step predictor before autoregressive
+reranking.
+Another line of research improves planning efficiency by
+predicting future states directly in compact latent spaces.
+CompACT [16] encodes each visual observation as a small
+set of discrete tokens for action-conditioned prediction. ReL-
+NWM [17] performs trajectory optimization by matching
+predicted terminal representations with goal-image features.
+LiteNWM [11] shares visual encoding across candidates
+and jointly predicts their action-conditioned latent states
+at multiple horizons for efficient trajectory scoring. While
+enabling efficient visual foresight, these approaches primarily
+use world-model predictions to evaluate or refine proposed
+actions.
+Recent world-action models further integrate future pre-
+diction into action generation. NavWM [18] generates mul-
+timodal trajectories through anchor-based forecasting and
+leverages visual foresight for selection. SWAM [9] jointly
+generates intermediate RGB-D observations and trajectories.
+InJePA [13] couples goal-conditioned intention prediction
+with action-conditioned consequence prediction to progres-
+sively construct trajectories through stepwise feedback. In
+robotic manipulation and autonomous driving, Fast-WAM [12]
+uses video prediction as a training objective but omits future
+roll-outs at inference, whereas GeoWAM [19] predicts future
+scene geometry for ego-trajectory estimation. Efficiently
+integrating visual foresight into both trajectory generation
+and evaluation remains challenging for real-time navigation.
+
+
+C. 3D Geometric Priors and Predictive Representation
+Learning
+Recent visual foundation models provide rich geometric
+priors for embodied perception. Depth Anything V2 [20] pro-
+vides robust monocular depth estimation, while VGGT [14]
+captures multi-view geometric relationships directly from
+RGB observations. Such geometric priors can complement
+temporal motion cues to improve spatial understanding in
+visual navigation.
+Predictive representation learning offers an efficient alter-
+native to pixel-level future reconstruction. I-JEPA [10] learns
+predictive representations using a target encoder updated
+through an exponential moving average. DINO-WM [21]
+adopts a frozen pretrained visual encoder and performs goal-
+conditioned planning by minimizing the distance between
+predicted terminal features and goal-image features.
+III. METHODOLOGY
+A. Problem Formulation and Overall Framework
+Given a history window of M = 8 monocular RGB frames
+Ot = {It−M+1,...,It} and a single target image Ig, image-
+goal visual navigation aims to predict a sequence of H =
+8 relative SE(2) waypoint increments a1:H ∈RH×3, where
+ak = (∆xk,∆yk,∆ψk) for k = 1,...,H, in the robot’s current
+local frame without metric maps or external localization.
+As illustrated in Fig. 2, LARO comprises a spatiotemporal
+visual frontend, a diffusion action policy π, and a lightweight
+latent world model W. Stage I jointly trains the visual
+frontend and π to establish a compact navigation latent space
+S. Stage II introduces W and jointly optimizes the world
+model and policy under stationary latent supervision. At
+inference, W interacts with π through goal-conditioned Look-
+Ahead and action-conditioned Roll-Out to guide trajectory
+generation and evaluate candidate plans.
+B. Stage I: Compact Navigation Spatiotemporal Latent Space
+and Policy Pretraining
+Stage I establishes a compact spatiotemporal latent space
+S shared by navigation policy learning and world-model
+prediction. Through joint policy pretraining and 3D geometric
+distillation, the spatiotemporal encoder learns to compress
+multi-frame observations into navigation-relevant represen-
+tations that capture ego-motion and scene geometry. We
+subsequently reuse a frozen copy of this encoder to transform
+future observation windows into stationary latent targets for
+Stage II.
+Visual Encoding and Policy Pretraining.
+Given Ot and
+Ig, LARO employs a frozen visual backbone Ergb together
+with a trainable spatiotemporal frontend organized along two
+specialized pathways:
+• History Spatiotemporal Encoding (Memory ht): Ergb
+extracts a patch grid per frame. Following STRNet [15],
+the spatiotemporal encoder E uses two fusion blocks. Each
+block aggregates spatial neighbors on the patch grid and
+captures motion via temporal convolutions and multiscale
+frame differences. The encoder then pools each frame into
+a 4×4 grid of L = 16 spatial tokens to form the history
+memory ht.
+• Dual-Path Goal Representation (gt and zg): We use a
+relative goal representation gt to condition Look-Ahead
+prediction and action generation, and a single-frame goal
+representation zg to score predicted outcomes. To obtain
+gt, a trainable encoder processes the channel-concatenated
+goal and current images (Ig,It) and pools the resulting
+features to a 4×4 grid. To obtain zg, we encode Ig with
+the frozen backbone Ergb, pool its features to a 4×4 grid,
+and apply layer normalization.
+Stage I jointly trains E, the relative goal encoder, the temporal-
+distance head, and π under three objectives. (i) The diffusion
+policy π uses a 16-layer causal Transformer decoder with
+384-dimensional embeddings and 8 attention heads. It cross-
+attends to (ht,gt) to denoise H-step trajectories under the
+DDPM [22] noise-prediction loss Lact. (ii) The temporal-
+distance head uses 8-head cross-attention over current-frame
+tokens from ht and goal tokens gt, followed by a two-layer
+MLP that predicts the step distance ˆτ to the goal (Ldist). (iii)
+A frozen VGGT [14] teacher extracts dense 3D-aware patch
+features from history, current, and goal views. We distill
+these features into E and the relative goal encoder via cosine
+alignment (Lgeo):
+LI = Lact +λτLdist +λgLgeo,
+(1)
+where λτ and λg balance the auxiliary losses. All VGGT
+branches are discarded at inference with zero test-time
+overhead.
+Freezing the Navigation Latent Space.
+After Stage I, we
+freeze a copy ¯E of the spatiotemporal encoder. To construct
+training targets, we slide an eight-frame window forward one
+frame at a time. For future step k, the window Wk ends at
+time t +k. We encode Wk with ¯E and use its layer-normalized
+token grid for the final frame as the target s∗
+k ∈S. For the
+single-frame goal feature zg ∈Z, Pool denotes the same
+spatial pooling followed by layer normalization.
+s∗
+k = ¯E(Ergb(Wk)),
+zg = Pool(Ergb(Ig)).
+(2)
+Freezing ¯E keeps the target for each window fixed throughout
+Stage II. The online encoder E continues to adapt and provides
+the history memory ht for π and W. We denote the current
+state by s0.
+C. Stage II: Dual-Mode Latent World Model and Co-Training
+Stage II formulates Look-Ahead and Roll-Out as two
+complementary conditional prediction tasks within the same
+latent space S. Given a common observation history, both
+modes learn to predict the same future latent trajectory under
+different conditioning signals. Look-Ahead conditions on the
+goal while masking actions, whereas Roll-Out conditions on
+actions while masking the goal. This formulation enables
+a single lightweight world model W to learn both modes
+through shared parameters and supervision while remaining
+parameterized independently of the diffusion policy π.
+
+
+(a) Visual Encoding
+(b) Goal-Conditioned Look-Ahead & Proposal
+Noise 
+Action Diffusion (π)
+Transformer
+Block (16×)
+Causal Mask
+10×
+10-Step DDPM
+Look-Ahead 
+Block-Causal
+Inv. Dynamics 
+Latent 
+ Action
+Frozen 
+16-Frame Visual Features
+(c) Goal-Masked Roll-Out & Selection
+Goal-Masked Roll-Out 
+Block-Causal
+ (
+ )
+Terminal-state
+projection 
+Latent Matching & Ranking
+,
+LARO Selected Plan
+(8 RGB)
+ 
+Goal 
+Future 
+RGB Encoder
+Frozen Backbone · Patch Grid
+4
+4 Pool 
+ 
+ 
+Single-Frame 
+Spatiotemp. Encoder 
+Spatial
+2D Grid
+Temporal
+Motion Δ
+Patch-Grid Fusion
+Spatiotemp. Context
+VGGT 3D Sup.
+Frozen Teacher
+3D Geo. Distill.
+(Train-Only)
+Time-Dist. 
+Cross-Attn + MLP
+zt−7
+zt z*t+1
+z*t+8
+W₀ W₁
+W₇ W₈
+stride 1
+8-frame slide
+Transformer
+Block (4×)
+Transformer Block (2×)
+Transformer
+Block (4×)
+Stage I & II (Shared)
+Stage II Only
+Stop-Grad
+Trainable
+Frozen
+Frozen S1 Weights
+Shared Weights
+Fig. 2. Overview of the LARO Architecture and Two-Stage Pipeline. Stage I trains the spatiotemporal encoder and diffusion policy on top of a frozen
+visual backbone with action diffusion, temporal-distance regression, and training-only VGGT 3D distillation to build a compact navigation latent space.
+Stage II freezes a Stage-I encoder replica for stationary future targets, co-training the shared dual-mode world model (LA/RO), inverse dynamics, and
+projection P, where foresight conditioning feeds detached LA states and drafts into the policy via gated inputs and cross-attention. At inference, training-only
+branches are removed, running (a) visual encoding →(b) LA draft and diffusion fusion →(c) parallel goal-masked RO scoring and ranking.
+Block-Causal Dual-Mode Architecture.
+W is a 4-layer
+block-causal Transformer decoder with 384-dimensional
+embeddings and 8 attention heads. Each future step k ∈
+{1,...,H} forms a block with one action slot and L spatial
+query slots. Block-causal self-attention allows all tokens in
+block k to attend to one another and to all preceding blocks.
+Cross-attention reads history memory ht and optional goal
+context. By changing the action-slot embedding and exposing
+or masking the goal context in cross-attention, W switches
+between two complementary modes with shared weights:
+1) Look-Ahead—Goal-Conditioned Action Drafting: In
+Look-Ahead mode, a learned mask token a∅fills all H
+action slots, and the world model attends to the history
+memory ht and goal condition gt. A single forward pass
+predicts the future latent states ˆsLA
+1:H. The inverse-dynamics
+head I, a 2-layer Transformer encoder with 6 attention
+heads, predicts each action aLA
+k
+from adjacent latent pairs
+(ˆsLA
+k−1,ˆsLA
+k ) anchored at ˆsLA
+0
+= s0 to produce a deterministic
+action draft aLA:
+ˆsLA
+1:H = W(a∅,ht,gt),
+aLA = I(s0,ˆsLA
+1:H).
+(3)
+For foresight conditioning, we concatenate the spatially
+pooled Look-Ahead prediction at each step with its
+draft action and stop gradients through both inputs. The
+diffusion policy π receives these features through a learned
+gate on its per-step action embeddings and as additional
+cross-attention tokens. At inference, the action draft aLA
+is fused with the sampled action sequences.
+2) Goal-Masked Roll-Out—Predictive Candidate Scoring:
+In Roll-Out mode, the candidate actions ˜a fill the action
+slots, and the goal condition gt is masked (∅) in cross-
+attention. Given the history memory ht and the candidate
+actions, the same world model predicts the resulting latent
+trajectory. The terminal-state projection P : S →Z uses a
+separate two-layer MLP to map ˆsRO
+H
+into the single-frame
+feature space:
+ˆsRO
+1:H = W(˜a,ht,∅),
+˜zH = P(ˆsRO
+H ).
+(4)
+We score the candidate by averaging the cosine similarity
+between the projected terminal features ˜zH and goal
+features zg over corresponding spatial tokens:
+c(˜a) = 1
+L
+L
+∑
+ℓ=1
+cos(˜zH,ℓ, zg,ℓ).
+(5)
+Stage-II Co-Training Objective.
+Keeping ¯E permanently
+frozen, Stage II fine-tunes the Stage-I modules (E, rel-
+ative goal encoder, temporal-distance head, and π) at a
+reduced learning rate while jointly optimizing (W,I,P)
+and the parameters used for foresight conditioning. Let
+M = {LA,RO} (with ˆsRO
+1:H unrolled under recorded actions
+a∗
+1:H during training), z∗
+1:H = Pool(Ergb(It+1:t+H)) ∈Z denote
+the frozen single-frame features of observed future frames,
+and U = {s∗
+1:H,ˆsLA
+1:H,ˆsRO
+1:H}:
+Lwm = 1
+2 ∑
+m∈M
+[︁
+1−cos(ˆsm
+1:H,s∗
+1:H)+ 1
+2 MSE(ˆsm
+1:H,s∗
+1:H)
+]︁
+,
+Lproj = 1
+2 ∑
+m∈M
+(︁
+1−cos(P(ˆsm
+1:H),z∗
+1:H)
+)︁
+,
+Lid = 1
+3 ∑
+˜s∈U
+MSE(I(s0,˜s),a∗
+1:H).
+(6)
+We average token-wise cosine similarities over H steps and
+L spatial tokens. Mean squared error (MSE) averages over
+all H × L × 384 latent elements in Lwm and H × 3 action
+elements in Lid. We combine the dynamics, projection, and
+inverse dynamics losses with the Stage I objective and future
+VGGT cosine distillation as follows:
+LII = LI +λwLwm +λpLproj +λiLid +λf Lfut
+geo,
+(7)
+where λw,λp,λi,λ f weight the respective loss terms. At
+inference, future-window supervision (W1:H) is omitted, while
+the frozen replica ¯E runs once on the cached patch grid
+Ergb(Ot) alongside E to extract s0 ∈S in the same locked
+space as ˆsLA
+1:H.
+
+
+TABLE I. Main Image-Goal Planning Comparison Across Four Real-Robot Datasets. Official NWM-protocol normalized ATE and RPE (↓).
+Method
+RECON
+SCAND
+SACSoN / HuRoN
+TartanDrive
+ATE
+RPE
+ATE
+RPE
+ATE
+RPE
+ATE
+RPE
+GNM [1]
+1.870
+0.730
+2.120
+0.610
+3.710
+1.000
+6.650
+1.620
+NoMaD [3]
+1.950
+0.530
+2.240
+0.490
+3.730
+0.960
+6.320
+1.310
+NWM + NoMaD ×16 [5]
+1.880
+0.510
+2.180
+0.480
+3.730
+0.950
+6.260
+1.300
+NWM + NoMaD ×32 [5]
+1.790
+0.490
+2.190
+0.470
+3.680
+0.950
+6.250
+1.290
+CompACT [16]
+1.330
+0.390
+1.358
+0.336
+—
+—
+—
+—
+DINO-Reg [7]
+1.460
+0.360
+1.440
+0.330
+3.140
+0.750
+—
+—
+RAE-NWM [7]
+1.360
+0.370
+1.140
+0.280
+2.910
+0.700
+5.990
+1.250
+SkipWorld [8]
+1.190
+0.340
+0.980
+0.280
+4.860
+1.040
+5.740
+1.200
+OpenNWM [6]
+1.120
+0.350
+0.980
+0.270
+5.699‡
+1.225‡
+5.530
+1.160
+SWAM [9]
+0.930
+0.430
+1.150
+0.340
+—
+—
+1.550
+0.680
+LiteNWM† [11]
+0.944
+0.265
+2.604
+0.564
+1.400
+0.478
+3.637
+0.790
+LARO
+0.866
+0.238
+0.922
+0.258
+1.346
+0.455
+1.366
+0.363
+Bold and underlined values mark the best and second-best results per column. †We re-evaluated LiteNWM from official weights trained without TartanDrive.
+‡We obtained the marked results using the official OpenNWM checkpoint.
+D. Unified Dual-Mode Planning Pipeline
+LARO achieves efficient online planning by reusing visual
+features and restricting world-model computation to two
+forward passes per navigation query. A single Look-Ahead
+pass predicts a full-horizon latent trajectory and provides
+a shared action draft for diffusion sampling, followed by
+a single batched Roll-Out pass that evaluates all candidate
+trajectories in parallel. As illustrated in Fig. 2(a)–(c), the
+planning pipeline consists of three steps.
+1) Single-Pass Visual Encoding and Look-Ahead.
+We
+encode the observation history and goal image once per
+query. In Look-Ahead mode, W uses the history memory ht
+and relative goal condition gt to predict one latent trajectory.
+Given the current state s0 and this trajectory, the inverse-
+dynamics head produces a single action draft aLA shared
+by all candidates (Eq. (3)). We cache the single-frame goal
+features zg for scoring.
+2) Multimodal Diffusion Sampling and Look-Ahead
+Fusion.
+The diffusion policy π initializes K = 16 action
+sequences with independent Gaussian noise. It denoises each
+sequence over 10 DDPM steps using the same cached visual
+context and foresight conditioning to obtain {a(k)}K
+k=1. After
+denoising, we fuse each sampled sequence with the shared
+Look-Ahead draft. At each waypoint step j = 1,...,H, the
+fused action increment for candidate k is the equal-weight
+average ˜a(k)
+j
+= 0.5a(k)
+j +0.5aLA
+j .
+3) Goal-Masked Roll-Out.
+We evaluate all K candidates
+in a single batched Roll-Out pass. With the goal condition
+masked, W predicts each candidate’s outcome from its action
+sequence and the cached history. We apply the terminal-
+state projection P to each predicted terminal state and rank
+candidates by spatial cosine similarity to zg (Eq. (5)).
+IV. EXPERIMENTS AND ANALYSIS
+A. Datasets and Experimental Setup
+Open-Loop Planning. We follow NWM’s unified open-loop
+evaluation protocol [5]–[9] to evaluate image-goal planning
+on four real-robot datasets spanning outdoor navigation
+(RECON [23], TartanDrive [24]) and social navigation
+(SCAND [25], SACSoN/HuRoN [26]). Each LARO query
+comprises M = 8 RGB history frames and a goal image,
+with H = 8 future local waypoints as the reference. Absolute
+trajectory error (ATE) measures the root-mean-square planar
+position error over the eight waypoints. Relative pose error
+(RPE) measures the root-mean-square error in the seven
+displacements between consecutive waypoints. We normalize
+both errors by each dataset’s waypoint spacing and report
+three-seed means for LARO and for LiteNWM [11], which
+we re-evaluate from its official checkpoint. Table I covers
+navigation policies, video and dense-feature world models,
+compact latent world models, and world-action models.
+Closed-Loop
+Simulation.
+Following the open-source
+NavDP Isaac Sim benchmark setup [4] (wheeled robot,
+MPC tracker, and termination criteria), we evaluate LARO,
+GNM [1], NoMaD [3], and LiteNWM [11] using monocular
+RGB observations and checkpoints trained on real data. The
+benchmark comprises 200 Easy and Hard episodes across 20
+cluttered scenes, with start-to-goal distances of 3–10 m. An
+episode succeeds when the robot comes within 1.0 m of the
+goal. We report success rate (SR), success weighted by path
+length (SPL), minimum distance to the goal, and the fraction
+of episodes classified as stuck.
+Closed-Loop Quadruped Trials.
+We test LARO, GNM,
+and NoMaD zero-shot on a quadruped with a forward-facing
+monocular RGB camera. All three use the same low-level
+controller. Each trial uses a single fixed goal image. Long-
+range goals are initially out of view, requiring autonomous
+exploration and obstacle avoidance. We report SR and total
+collisions over 10 trials per method in each of six indoor and
+outdoor scenarios. We count each distinct collision and allow
+navigation to continue unless the robot gets stuck. LARO
+runs on a Jetson Orin NX Super with TensorRT FP16.
+Implementation Details. We train a single navigation model
+on approximately 13K trajectory segments from the official
+training splits of the four datasets. We resize input images
+to 224×224 and use Depth Anything V2 [20] ViT-S as the
+frozen visual backbone. We initialize the trainable relative
+
+
+RECON
+Current 𝗜𝘵
+Goal 𝗜𝘨
+−1
+0
+1
+0
+1
+2
+Fwd (m)
+Local BEV Trajectory
+SCAND
+−2
+0
+0
+2
+Fwd (m)
+SACSoN
+−2
+−1
+0
+0
+1
+Fwd (m)
+TartanDrv
+−10
+0
+Lat. 𝘺 (m)
+0
+10
+Fwd (m)
+GT
+LARO (Top-4)
+LARO Cands. (RO)
+OpenNWM
+RAE-NWM
+LiteNWM
+Fig. 3. Qualitative Open-Loop Comparisons Across Four Real-Robot
+Datasets. LARO’s K = 16 candidates are colored from blue to red by RO
+score. RAE-NWM has no official TartanDrive checkpoint.
+goal encoder with the same pretrained weights. We use
+eVGGT [27] as the frozen teacher for training-only geometric
+distillation. Both stages use AdamW and BF16. Stage I uses
+a learning rate of 10−4 with loss weights (λτ,λg) = (0.2,0.1).
+In Stage II, the target encoder remains frozen, newly intro-
+duced modules use 10−4, pretrained modules use 2.5×10−5,
+and the loss weights are (λw,λp,λi,λ f ) = (0.5,0.5,0.5,0.2).
+Unless otherwise specified, we use 10 DDPM steps and rank
+K = 16 candidates by Roll-Out score. Based on our empirical
+evaluation, we average the four highest-scoring candidates at
+each time step to obtain the final plan ˆa1:H.
+B. Open-Loop Planning Results and Inference Cost
+As shown in Table I, LARO achieves the lowest ATE and
+RPE on all four real-robot datasets, with macro averages
+of 1.125 and 0.328, respectively, outperforming end-to-end
+navigation policies, video and dense-feature world models,
+and compact latent world models. Across the three datasets
+evaluated by SWAM, namely RECON, SCAND, and Tartan-
+Drive, LARO reduces mean ATE from 1.210 to 1.051 and
+mean RPE from 0.483 to 0.286. These results suggest that
+combining Look-Ahead draft fusion with goal-masked Roll-
+Out verification improves local waypoint consistency across
+diverse embodiments. Fig. 3 shows qualitative trajectories
+colored by Roll-Out score.
+Inference Cost. With 16 candidates and 10 DDPM denoising
+steps, LARO takes 19.87 ms per planning query on a single
+RTX 3090 using TensorRT 10.9 with mixed FP16 precision
+(50.33 queries/s). We average latency over 100 CUDA-
+synchronized queries after 20 warm-up runs. Timing covers
+visual encoding, Look-Ahead drafting, diffusion sampling,
+TABLE II. Component Ablations Across Four Datasets. Normalized
+macro ATE and RPE. ✓enabled, × disabled, — not applicable. The four
+marked rows use the same Stage II weights and correspond to Fig. 4.
+Single plan
+VGGT
+LA fusion
+ATE↓RPE↓
+Stage I diffusion
+×
+—
+1.505
+0.432
+Stage I diffusion
+✓
+—
+1.433
+0.415
+Stage II diffusion
+✓
+×
+1.359
+0.392
+LA draft only
+✓
+—
+1.277
+0.355
+Fused plan
+✓
+✓
+1.247
+0.355
+Stage II (K = 16)
+LA fusion RO selection ATE↓RPE↓
+■
+Sample mean
+×
+×
+1.236
+0.354
+♦
+LA fusion
+✓
+×
+1.179
+0.339
+•
+RO selection
+×
+✓
+1.175
+0.343
+▲
+LARO
+✓
+✓
+1.125
+0.328
+Independent LA + RO
+✓
+✓
+1.139
+0.330
+VGGT denotes geometric distillation. The LA draft is the action sequence decoded
+from predicted latent states via inverse dynamics. LA fusion averages each diffusion
+sample with the draft. RO selection averages the four highest-scoring candidates.
+1
+4
+8
+16
+32
+1.1
+1.2
+1.3
+Macro ATE ↓
+1
+4
+8
+16
+32
+0.32
+0.34
+0.36
+0.38
+0.40
+Macro RPE ↓
+Number of candidates  K
+Sample mean
+RO selection
+LA fusion
+LA fusion + RO selection
+Fig. 4. LA fusion and RO selection jointly yield the lowest errors at 8, 16,
+and 32 candidates. At 1 and 4, RO retains all candidates, so the curves
+overlap in pairs. Vertical dashed lines mark the default of 16 candidates.
+candidate fusion, and batched Roll-Out scoring, and excludes
+host-side image preprocessing and data transport.
+C. Component Ablations and Candidate Budget
+• Geometric distillation and co-training. VGGT distilla-
+tion reduces Stage I ATE and RPE by 4.8% and 3.9%,
+respectively (Table II). The 3D priors may help the visual
+encoder capture scene layout, providing spatial cues for
+trajectory generation. After Stage II co-training with the
+world model, the diffusion policy achieves a further 5.2%
+reduction in ATE and 5.5% in RPE even without additional
+conditioning at inference. This suggests that co-training
+improves the diffusion policy’s own ability to generate
+trajectories.
+• LA draft generation and fusion. Decoding predicted
+LA states via inverse dynamics alone yields 6.0% lower
+ATE and 9.4% lower RPE than a single Stage II diffusion
+sample. This suggests that predicted states encode useful
+action cues, providing a motion prior. Fusing the draft
+with a diffusion sample further lowers ATE to 1.247 at the
+same RPE of 0.355. LA fusion reduces both errors relative
+to the sample mean at all five candidate budgets (Fig. 4).
+The deterministic draft thus complements diverse diffusion
+
+
+TABLE III. Zero-Shot Closed-Loop Navigation in Isaac Sim. Each
+method is evaluated on 200 episodes with a 1.0 m goal radius. Bold and
+underlined values mark the best and second-best results per metric.
+Method
+SR↑(%) SPL↑(%) MinDist↓(m) Stuck↓(%)
+GNM [1]
+29.5
+28.4
+3.491
+52.5
+NoMaD [3]
+33.0
+32.9
+3.032
+51.0
+LiteNWM [11]
+24.5
+24.5
+3.721
+69.5
+LARO inference variants
+No fusion or selection
+34.5
+34.4
+2.967
+47.5
+LA fusion only
+36.0
+35.9
+3.003
+38.0
+RO selection only
+39.5
+39.4
+2.902
+40.5
+LARO (full)
+41.5
+40.8
+2.866
+44.5
+−15
+−10
+−5
+0
+ (m)
+−10
+−5
+0
+5
+ (m)
+(a) Cluttered Easy
+−10
+0
+ (m)
+0
+10
+20
+ (m)
+(b) Cluttered Hard
+Start
+LARO (Ours)
+Goal (1m)
+GNM
+Obstacle
+NoMaD
+Failed
+LiteNWM
+Fig. 5. Zero-Shot Closed-Loop Trajectories in Isaac Sim. Representative
+episodes on (a) Cluttered Easy and (b) Cluttered Hard.
+samples with consistent goal guidance.
+• RO selection and candidate budget. At K = 16, LA fusion
+and RO selection each reduce planning errors and work best
+together. Compared with averaging all fused candidates,
+RO selection lowers ATE from 1.179 to 1.125 and RPE
+from 0.339 to 0.328. This suggests that matching predicted
+visual outcomes to the goal helps the world model select
+more accurate trajectories. We use K = 16 since doubling
+it to 32 reduces each error by less than 1%.
+• Parameter sharing. We train both Stage II variants from
+the same Stage I checkpoint. In the independent variant, LA
+and RO are trained jointly but have separate world model
+decoders, inverse dynamics heads, and projection heads.
+Under identical settings, the shared model yields lower
+macro ATE and RPE with fewer parameters (Table II). This
+suggests that parameter sharing may improve coordination
+between LA and RO and regularize training by encouraging
+both modes to jointly learn navigation dynamics.
+D. Closed-Loop Navigation in Simulation
+In 200 zero-shot Isaac Sim episodes, LARO reaches the
+goal 83 times (41.5%), exceeding NoMaD (33.0%) by 8.5
+percentage points (Table III). SPL rises from 32.9% to 40.8%
+and MinDist falls from 3.032 to 2.866 m. For goals 7–10 m
+away, SR is 29.2% for LARO versus 18.8% for NoMaD.
+LARO achieves 49.0% SR on Easy and 34.0% on Hard
+episodes (Fig. 5).
+Closed-loop ablations.
+LA draft fusion and RO selection
+individually raise SR from 34.5% to 36.0% and 39.5%,
+TABLE IV. Real-Robot Zero-Shot Closed-Loop Deployment. Six
+indoor/outdoor scenarios (10 trials per method per scenario; SR: success
+rate in %, Coll.: collision count). Bold and underlined values mark the best
+and second-best results per metric in each row.
+Env.
+Complexity
+GNM [1]
+NoMaD [3]
+LARO
+SR↑
+Coll.↓
+SR↑
+Coll.↓
+SR↑
+Coll.↓
+Indoor
+Easy
+100
+0
+60
+3
+80
+0
+Cluttered
+10
+8
+60
+7
+80
+2
+Long-Range
+0
+10
+70
+2
+100
+0
+Outdoor
+Easy
+70
+2
+70
+2
+90
+1
+Cluttered
+10
+7
+60
+4
+80
+2
+Long-Range
+0
+3
+90
+0
+90
+0
+Overall (60 Trials)
+31.7
+30
+68.3
+18
+86.7
+5
+LARO (Ours)
+GNM
+NoMaD
+Failed (Col./Miss)
+(a) Indoor Easy
+(b) Outdoor Easy
+(c) Indoor Cluttered
+(d) Outdoor Cluttered
+(e) Indoor Long-Range
+(f) Outdoor Long-Range
+Start
+Goal
+Collision
+Start
+Goal
+Start
+Goal
+Miss
+Start
+Goal
+Start
+Goal
+Collision
+Collision
+Start
+Goal
+Start
+Goal
+Collision
+Collision
+Start
+Goal
+Start
+Goal
+Collision
+Miss
+Start
+Goal
+Start
+Goal
+Miss
+Start
+Goal
+Fig. 6. Real-Robot Zero-Shot Closed-Loop Trajectories. Qualitative
+comparisons across six indoor and outdoor quadruped scenarios.
+respectively. Together they yield the highest SR (41.5%)
+and SPL (40.8%) and lowest MinDist (2.866 m). Action-
+conditioned RO scoring raises SR by 5.0 percentage points
+without fusion and 5.5 with fusion.
+Across the four variants, lower open-loop ATE (Table II)
+corresponds to higher closed-loop SR. LA draft fusion alone
+yields the lowest stuck rate (38.0%).
+
+
+E. Real-Robot Closed-Loop Deployment
+Overall deployment results.
+Across the six quadruped
+scenarios, LARO reaches the goal in 52 of 60 trials (86.7%),
+compared with 41 of 60 for NoMaD (68.3%) and 19 of 60
+for GNM (31.7%). LARO records five collisions, compared
+with 18 for NoMaD and 30 for GNM (Table IV).
+Performance by scenario.
+Across the indoor and outdoor
+cluttered routes, LARO succeeds in 16 of 20 trials with four
+collisions, compared with 12 of 20 and 11 collisions for
+NoMaD. On long-range routes, LARO succeeds in 10/10
+indoor and 9/10 outdoor trials with zero collisions. GNM
+performs best on the indoor easy route, completing all ten
+trials compared with eight for LARO. Fig. 6 shows example
+runs from all six scenarios.
+Field observations also reveal remaining failure modes:
+goal-position overshoots and over-turning during sharp bends
+toward obstacles or grass.
+V. CONCLUSION AND LIMITATIONS
+We introduced LARO for image-goal navigation, using
+a shared latent world model to draft and evaluate local
+trajectories. A frozen encoder supplies spatiotemporal training
+targets, and the world model predicts candidate outcomes in
+this feature space without decoding future images. Ablations
+show that Look-Ahead draft fusion and Roll-Out selection
+complement each other. Together, they reduce open-loop ATE
+from 1.236 to 1.125 and raise simulated closed-loop success
+from 34.5% to 41.5%. In open-loop tests, LARO achieved
+the lowest reported ATE and RPE on all four datasets. In
+zero-shot quadruped trials, it reached the goal in 52 of 60
+runs with five collisions, compared with 41 successes and 18
+collisions for NoMaD.
+Limitations.
+When the current and goal views differ by
+nearly 180◦and overlap minimally, goal similarity can
+provide an ambiguous directional cue. Monocular relative
+waypoints remain susceptible to metric scale drift during
+high-speed off-road driving (TartanDrive). In our current
+implementation, the impact of averaging the four highest-
+scoring trajectories on preserving distinct motion modes
+remains to be investigated. Future work will explore multi-
+view memory to resolve directional ambiguity and visual
+odometry to calibrate waypoint scale.
+REFERENCES
+[1] D. Shah, A. Sridhar, A. Bhorkar, N. Hirose, and S. Levine, “GNM: A
+general navigation model to drive any robot,” in Proc. IEEE Int. Conf.
+Robot. Autom. (ICRA), 2023, pp. 7226–7233.
+[2] D. Shah, et al., “ViNT: A foundation model for visual navigation,” in
+Proc. Conf. Robot Learn. (CoRL), 2023, pp. 711–733.
+[3] A. Sridhar, D. Shah, C. Glossop, and S. Levine, “NoMaD: Goal masked
+diffusion policies for navigation and exploration,” in Proc. IEEE Int.
+Conf. Robot. Autom. (ICRA), 2024, pp. 63–70.
+[4] W. Cai, et al., “NavDP: Learning sim-to-real navigation diffusion policy
+with privileged information guidance,” in Proc. IEEE Int. Conf. Robot.
+Autom. (ICRA), 2026, pp. 5233–5240.
+[5] A. Bar, G. Zhou, D. Tran, T. Darrell, and Y. LeCun, “Navigation world
+models,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit.
+(CVPR), 2025, pp. 15 791–15 801.
+[6] D. Nie, et al., “OpenNWM: A generalist navigation world model with
+latent action pretraining,” arXiv preprint arXiv:2611.01844, 2026.
+[7] M. Zhang, W. Shen, F. Zhang, H. Qin, Z. Pei, and Z. Meng, “RAE-
+NWM: Navigation world model in dense visual representation space,”
+in Proc. Eur. Conf. Comput. Vis. (ECCV), 2026, pp. 455–473.
+[8] Y. Yang, Z. Fan, Z. Yan, Z. Li, and Y. Wang, “SkipWorld: Latent skip
+planning with distilled world models for efficient visual navigation,”
+arXiv preprint arXiv:2610.18135, 2026.
+[9] H. Chen, et al., “Pondering the way: Spatial-perceiving world action
+model for embodied navigation,” in Proc. Eur. Conf. Comput. Vis.
+(ECCV), 2026, pp. 454–472.
+[10] M. Assran, et al., “Self-supervised learning from images with a joint-
+embedding predictive architecture,” in Proc. IEEE/CVF Conf. Comput.
+Vis. Pattern Recognit. (CVPR), 2023, pp. 15 619–15 629.
+[11] L. Liu, et al., “LiteNWM: Efficient latent world models for onboard
+visual navigation in the wild,” arXiv preprint arXiv:2610.12368, 2026.
+[12] T. Yuan, Z. Dong, Y. Liu, and H. Zhao, “Fast-WAM: Do world
+action models need test-time future imagination?” arXiv preprint
+arXiv:2603.16666, 2026.
+[13] S. Zhou, et al., “InJePA: Intention-first latent planning with cou-
+pled JEPA world models for visual navigation,” arXiv preprint
+arXiv:2610.23896, 2026.
+[14] J. Wang, M. Chen, N. Karaev, A. Vedaldi, C. Rupprecht, and
+D. Novotny, “VGGT: Visual geometry grounded transformer,” in Proc.
+IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2025, pp.
+5294–5306.
+[15] H. Ren, Z. Bi, Y. Zeng, Z. Wan, L. Qi, and H. Cheng, “STRNet: Visual
+navigation with spatio-temporal representation through dynamic graph
+aggregation,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit.
+(CVPR), 2026, pp. 42 464–42 473.
+[16] D. Kim, G. Seo, J. Lee, M. Cho, and S. Kwak, “Planning in 8 tokens: A
+compact discrete tokenizer for latent world model,” in Proc. IEEE/CVF
+Conf. Comput. Vis. Pattern Recognit. (CVPR), 2026, pp. 8183–8193.
+[17] Z. Zhang, H. Zhang, K. Huang, C. Shi, and H. Lu, “Efficient image-
+goal navigation with representative latent world model,” arXiv preprint
+arXiv:2511.11011, 2025.
+[18] Y. Mei, L. Guo, M.-M. Yu, G. Zhao, X. He, and J. Liu, “NavWM: A
+unified navigation world model for foresight-driven planning,” in Proc.
+Eur. Conf. Comput. Vis. (ECCV), 2026, pp. 381–398.
+[19] Y. Lu, et al., “GeoWAM: Visual geometry world action models for
+autonomous driving,” arXiv preprint arXiv:2608.23486, 2026.
+[20] L. Yang, et al., “Depth anything V2,” in Proc. Adv. Neural Inf. Process.
+Syst. (NeurIPS), 2024, pp. 21 875–21 911.
+[21] G. Zhou, H. Pan, Y. LeCun, and L. Pinto, “DINO-WM: World models
+on pre-trained visual features enable zero-shot planning,” in Proc. Int.
+Conf. Mach. Learn. (ICML), 2025, pp. 79 115–79 135.
+[22] J. Ho, A. Jain, and P. Abbeel, “Denoising diffusion probabilistic models,”
+in Proc. Adv. Neural Inf. Process. Syst. (NeurIPS), 2020, pp. 6840–
+6851.
+[23] D. Shah, B. Eysenbach, N. Rhinehart, and S. Levine, “Rapid exploration
+for open-world navigation with latent goal models,” in Proc. 5th Conf.
+Robot Learn. (CoRL), 2021, pp. 674–684.
+[24] S. Triest, M. Sivaprakasam, S. J. Wang, W. Wang, A. M. Johnson, and
+S. Scherer, “TartanDrive: A large-scale dataset for learning off-road
+dynamics models,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA),
+2022, pp. 2546–2552.
+[25] H. Karnan, et al., “Socially compliant navigation dataset (SCAND):
+A large-scale dataset of demonstrations for social navigation,” IEEE
+Robot. Autom. Lett., vol. 7, no. 4, pp. 11 807–11 814, Oct. 2022.
+[26] N. Hirose, D. Shah, A. Sridhar, and S. Levine, “SACSoN: Scalable
+autonomous control for social navigation,” IEEE Robot. Autom. Lett.,
+vol. 9, no. 1, pp. 49–56, Jan. 2024.
+[27] A. D. Vuong, M. N. Vu, and I. Reid, “eVGGT: An efficient geometry-
+aware vision encoder for visuomotor policies,” in Proc. IEEE/RSJ Int.
+Conf. Intell. Robots Syst. (IROS), 2026, pp. 7086–7093.

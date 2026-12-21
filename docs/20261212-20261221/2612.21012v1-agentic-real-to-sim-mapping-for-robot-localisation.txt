@@ -1,0 +1,914 @@
+Agentic Real-to-Sim Mapping for Robot
+Localisation
+Shaohong Zhong1,2,†, Junghyun Kim1,3, Ngseo Kim1,3, Wenjin Fu1, Boyuan Chen1, Yifu Tao4 and Jan Liphardt1,5
+Abstract—Mobile robots rely on accurate and descriptive maps
+of their environment to localise. However, storing and processing
+such maps can be costly, especially on robots with limited
+onboard computational resources. This calls for compact and
+interpretable maps that preserve localisation-relevant details.
+We present an agentic real-to-sim mapping pipeline that uses
+localisation feedback to guide agents with complementary roles in
+constructing a compact computer-aided design (CAD) map from
+a single mapping sequence. The pipeline assigns agents the roles
+of planner, drafter, or checker, and tasks the agents to model
+the site as a 3D scene composed of named building elements.
+It also provides map evaluation tools that focus on assessing the
+fidelity and geometric constraints of the agent-built map, to guide
+the agents to iteratively refine the geometry of the map. Across
+different tasks such as pose tracking, localisation with a narrow
+lidar, and global start-up, the agent-built maps reduce storage by
+a factor of 630-820 relative to the lidar maps used for localisation
+while achieving comparable accuracy and robustness. Compared
+to other compression baselines, the pipeline reduces storage by
+an additional factor of 10 without compromising performance.
+Results also demonstrate that agent-built maps provide accurate
+semantic labels that allow easy interpretability by operators.
+I. INTRODUCTION
+Reliable and efficient localisation is key for enabling mobile
+robots to carry out tasks such as site inspection success-
+fully [17]. In these tasks, an accurate and informative map
+of the environment is important to facilitate robot localisa-
+tion and operator inspection. Typically, these maps are built
+beforehand using range sensors such as lidar and stored as
+3D maps. However, such dense maps can be costly to store
+and process [21, 12]. Given the computational constraints on
+board, this creates a trade-off between the compactness of
+the map and the amount of detail it can capture for accurate
+localisation.
+To localise against such a lidar map, a robot typically
+estimates its pose by aligning scans from the onboard lidar
+sensor with surfaces in the map [1]. Thus, map compres-
+sion should preserve the shape, position, and orientation
+of surfaces that constrain this alignment, while simplifying
+geometry that has limited contribution to alignment [12]. It
+should also distinguish between permanent and temporary
+1 OpenMind, San Francisco, United States
+2 University of Oxford, Oxford, United Kingdom
+3 Seoul National University, Seoul, South Korea
+4 The Hong Kong Polytechnic University, Hong Kong, China
+5 Stanford University, Stanford, United States
+† This paper describes work Shaohong Zhong performed at OpenMind and is
+not associated with the University of Oxford.
+structures [17]. Prior methods have constructed explicit maps
+from lidar measurements, retaining points according to ob-
+servation frequency [21] or applying filters tailored to the
+localisation task [1]. Learning-based methods have attempted
+to encode surface geometry in a compact neural representation
+fitted to the scans [26]. Another family uses the structure of
+the built environment directly, drawing on existing building
+models [22, 17] or representing the scene as a graph of points
+and lines [25]. These approaches draw on different priors and
+knowledge for map compression, but they share a common
+challenge in determining which structures can be simplified
+while maintaining localisation accuracy, and how to detect
+when specific modelling choices degrade the pose estimate.
+Additional steps are also typically required to make the maps
+interpretable to operators, limiting their direct applicability in
+inspection and analysis.
+Large language model (LLM) agents can draw on prior
+knowledge to propose which structures to retain in a com-
+pact map. They have also demonstrated the ability to create
+labelled, editable CAD elements in simulation [8, 13] that are
+efficient to store and interpretable for operators. However, for
+localisation, visual similarity or overall reconstruction fidelity
+do not guarantee accurate pose estimates. Robot localisation
+accuracy depends on preserving surfaces that constrain lidar-
+based pose estimates and features that remain observable
+across different lidar sensors. Thus, using agents for map
+compression requires feedback that guides them towards pre-
+serving the geometric details useful for localisation.
+We present an agentic real-to-sim mapping pipeline that
+uses localisation feedback to guide the construction of a
+compact CAD map from a single lidar mapping sequence. The
+pipeline uses a multi-agent structure in which agents take on
+complementary roles to build and refine the map using lidar
+measurements. The pipeline also identifies different factors
+of the localisation performance of the agent-drawn map via
+map quality evaluation tools, which yield targeted feedback for
+agents to refine the map geometry iteratively. We hypothesise
+that these task-driven feedbacks can help agents retain the
+geometry needed for localisation when compressing a lidar
+map into an editable CAD model. Additionally, the CAD
+elements are segmented and labelled by design, facilitating
+downstream inspection tasks. As far as the authors are aware,
+this is the first pipeline that successfully leverages agents to
+build maps for localisation from lidar mapping sequences. Our
+contributions are:
+arXiv:2612.21012v1  [cs.RO]  13 Dec 2026
+
+
+Fig. 1.
+Overview of the agentic mapping pipeline. From the input mapping sequence, the planner identifies structures to retain, the drafter creates the CAD
+model, and the checker reviews the resulting map. A map quality evaluation is used to guide the agents for iterative map refinement.
+1) An agentic real-to-sim mapping pipeline in which agents
+take on complementary roles to construct a compact, ed-
+itable CAD map from a single lidar mapping sequence;
+2) A map quality evaluation that identifies where compres-
+sion affects the estimated pose or prevents localisation,
+and guides revisions to the map geometry;
+3) Evaluation of agent-built maps on tasks including
+pose tracking, global start-up, lidar generalisability, and
+downstream tasks.
+II. RELATED WORK
+We review prior works in constructing compact maps for
+lidar localisation, and how agentic approaches to real-to-sim
+reconstruction and building modelling use sensor observations
+to construct 3D models.
+Compact and structural 3D map construction. Prior work
+has explored which features a map needs to retain for accurate
+localisation. Liu et al. [12] select lidar points according to
+their observability and the sensitivity of the pose estimate
+to each point. Other methods use the structure of the built
+environment directly. Graph-Loc [25] tracks against a compact
+graph of points and lines, while BIM-Loc [24] localises
+against an existing building information model and accounts
+for discrepancies between the model and the site. However,
+point selection and predefined structural priors offer limited
+guidance on how much geometric detail each building element
+needs for localisation. In contrast, our pipeline uses map qual-
+ity evaluation to guide agents for targeted map improvements.
+Agentic real-to-sim reconstruction. Recent work uses agents
+to reconstruct scenes from real observations so that robot inter-
+actions can be reproduced in simulation [3, 19]. WorldMirror
+checks whether a recorded robot trajectory can be replayed in
+the reconstructed scene, while SceneAgent uses visual inspec-
+tion in the simulator to identify and repair reconstruction er-
+rors [7]. LiteReality-Agent [9] constructs an interactive model
+of a room from RGB-D scans, using measurements from the
+scans to iteratively revise a Python program that specifies the
+scene. However, these works mostly focus on reconstruction
+of room-scale or tabletop scenes with visual observations. Our
+pipeline leverages lidar scans and localisation performance for
+guiding the agentic reconstruction.
+Agentic building model construction. Recent works have
+also used LLM agents to construct and verify building models
+from point clouds. Pan et al. [15] check connections between
+building elements, while S2Bench [4] uses distances between
+measured points and modelled surfaces to guide geometric
+repairs. However, even close surface fits can mask a pose
+error during localisation, and our pipeline leverages map
+evaluation tests to guide agents to focus on features important
+for localisation.
+III. METHOD
+We construct a compact CAD map for lidar localisation
+using mapping data D from a single mapping sequence. The
+sequence is assumed to provide lidar scans and their reference
+poses, (Si, Ti)N
+i=1, together with posed camera images I along
+the route. The index i runs over all N scans in acquisition
+order. Each scan Si is a point cloud in the lidar frame, and its
+reference pose Ti ∈SE(3) transforms its points into the map
+frame. The scans are first merged into a full lidar map Mlidar.
+The agents use the mapping data D = {Si, Ti, I, Mlidar} to
+construct the CAD map (MCAD) as a set of named, editable
+elements. The pipeline also leverages a set of map evaluation
+tests based on D to identify issues with MCAD in feedback
+F and task the agents to resolve the issues. An overview of
+the methodology is shown in Fig. 2.
+A. Agentic map construction
+In the proposed pipeline, a CAD map MCAD is represented
+by a program P. The pipeline organises map construction into
+successive planning, drafting and checking stages. At round r,
+it executes the current program Pr to generate the CAD map
+and applies the map quality evaluation to obtain feedback Fr.
+Specifically, the planner is tasked to prepare a high-level
+site guide G describing the layout of the site. G identifies the
+different areas and the main building elements in the images,
+measures their dimensions in the lidar map and recommends a
+primitive formula for each family of repeated elements. It also
+proposes a permanence policy for deciding which structures
+to treat as fixed. To prioritise detail, it also ranks element
+families by how strongly their surfaces constrain poses along
+and across the route relative to their expected storage cost.
+The drafter uses the site guide G and mapping data D
+to write the initial CAD program P0, which represents each
+building element as a named object. For repeated elements
+suggested by G, it defines the geometry once as a primitive
+
+
+Fig. 2.
+Method overview of the agentic real-to-sim mapping pipeline. Using data from a single mapping sequence D, the planner identifies structures relevant
+to localisation and prepares a site guide G. The drafter uses G to construct a compact CAD map, which the checker independently evaluates. During drafting
+and checking, we register full and partial lidar scans against both the CAD and full lidar maps. The resulting map quality feedback F guides the agents to
+inspect the corresponding scans and images, iteratively refine the CAD program P and update the review record R.
+and places each instance at its measured position. The drafter
+also uses Fr to locate issues in MCAD and consults the
+corresponding lidar scans and images in D to revise Pr and
+produce Pr+1. For each issue flagged in Fr, the drafter also
+documents its resolution in a review record R.
+The checker rebuilds the CAD map from the program Pf
+produced at the drafter’s final round and independently applies
+the same map evaluation to obtain F for refinement, before
+consulting R to verify how the drafter addressed each issue.
+Three principles guide the agentic map construction. Geo-
+metric prioritisation encourages the agents to retain structures
+that provide strong pose constraints relative to their storage
+cost. Evidence-based modelling requires the agents to justify
+geometric revisions using the mapping observations. Specifi-
+cally, the localisation feedback Fr identifies where to inspect
+the map, while the corresponding lidar scans and images in
+D inform whether and how the geometry should be revised.
+Independent verification combines the checker’s review with
+a separate evaluation of the map rebuilt by the operator script
+from the CAD program.
+B. Map quality evaluation
+In the proposed pipeline, the drafter and checker agents are
+guided by a map quality evaluation to preserve localisation-
+relevant details while writing the compressed map representa-
+tion. The evaluation focuses on testing whether the compact
+CAD map captures geometric features in the full lidar map
+that constrain pose estimates from lidar observations. For
+map evaluation, we select keyframes at intervals from the
+full mapping sequence in D and denote their indices by
+K ⊆{1, . . . , N}, where the keyframe index is k ∈K.
+1) Per-scan evaluation: For each keyframe, we register
+the scan Sk to the CAD map MCAD using point-to-plane
+iterative closest point (ICP), starting from the reference pose
+Tk. The registration yields an estimate of the robot’s pose
+in the map frame, which is used to subsequently correct
+odometric drift. We apply four criteria to evaluate each scan
+registration. Fitness measures the fraction of scan points
+in Sk that are captured by surfaces in MCAD. Horizontal
+conditioning measures whether the normals of the registered
+surfaces in MCAD can constrain translation in both horizontal
+directions. We also bound the changes in height and tilt from
+the reference pose to reject implausible movement estimates.
+2) Map-level consistency: To assess map-level consistency,
+we run the same scan registration using the full lidar map
+Mlidar and compare results with those from MCAD.
+Full-scan consistency. This checks whether all keyframe
+scans Sk can be registered successfully to MCAD. Addi-
+tionally, we also evaluate whether the pose corrections from
+MCAD agree with those from registering with Mlidar.
+Partial scan. We repeat the registration pipeline using
+angular sectors of each scan Sk to identify regions in MCAD
+that may be overlooked by checking registration with the full
+scan. We then evaluate the differences in pose estimates in
+MCAD from Mlidar under the partial scans.
+
+
+Acceptance and conditioning margins. This check aims to
+prevent local agentic revisions from degrading localisation
+performance across MCAD. We evaluate each revision to limit
+any decrease in the number of registered partial scans and
+increase in weakly registered scans.
+3) Diagnostics for map revision: We use additional diag-
+nostics to identify where localisation may be unreliable and
+which elements of MCAD the agent should inspect.
+Error recovery. At each selected keyframe k, we perturb
+the reference pose Tk to obtain several initial poses ˜︁T(j)
+k . For
+each perturbation, we register the scan to both MCAD and
+Mlidar using ˜︁T(j)
+k
+as initialisation, and compare the number
+of successful registrations. This is used to flag locations where
+the robot may have difficulty recovering from odometric drift.
+Global start-up. We render novel lidar scans at different lo-
+cations in Mlidar and use Scan Context descriptors to retrieve
+similar scans from MCAD [11]. This evaluates whether the
+robot can recognise areas correctly. Separately, to test whether
+MCAD can support pose verification during start-up, we select
+subsets of the input data D, merge the scans, and evaluate the
+resulting point cloud’s fit to MCAD.
+Geometric diagnosis. We check for both surfaces in MCAD
+that are unsupported by the input lidar scans, and for fixed
+surfaces in Mlidar that could constrain localisation but are
+missing from MCAD.
+Element-wise attribution of pose discrepancies. To identify
+which CAD elements contribute to pose discrepancies, we
+initialise Sk at the pose estimated from Mlidar and register
+it to MCAD. At each ICP iteration, we group point-to-plane
+correspondences by CAD element and decompose the pose
+correction into contributions from individual elements. We de-
+fine each element’s contribution as its pull, which depends on
+its geometric residuals and the pose constraints provided by all
+matched surfaces. We accumulate these pulls over successive
+iterations and flag for agent review the CAD elements that
+contribute most to the observed discrepancy between the pose
+estimates obtained from the two maps.
+The map-level consistency criteria determine whether the
+map passes the quality evaluation. The diagnostics flag issues
+in the review record R for the agent to review without
+requiring full resolution.
+IV. EXPERIMENTS
+The experiments examine whether the agent-built map
+MCAD can preserve the performance of the lidar map Mlidar
+across localisation tasks on held-out mapping sequences.
+A. Datasets
+We
+evaluate
+localisation
+using
+the
+Oxford
+Spires
+dataset
+[18],
+specifically
+Christ
+Church
+(Site
+1)
+and
+Keble (Site 2). At each site, we use the data D from
+one mapping sequence for map construction and evaluate
+localisation on separate held-out mapping sequences of the
+same site. Different sequences cover mostly the same areas
+of the site at different times, with different trajectories and
+observations. The dataset obtains the reference poses by
+registering the mobile lidar scans to an independent terrestrial
+laser survey [18]. Within a mapping sequence, keyframes are
+selected for each 1 m of translation or 20◦of rotation. Each
+agent-built map MCAD is stored as a Python program P that
+reconstructs the site in a Blender scene, and we measure map
+size from the compressed program. For scan registration, we
+sample the reconstructed surfaces in Blender at an average
+density of one point per 0.01 m2 and retain the surface
+normal at each point.
+B. Agent configurations
+At each site, we separately run the pipeline with Claude
+Fable 5.2 and GPT-Astra 6.2 at xhigh effort, using the same
+mapping data D, role prompts and map quality evaluation
+tools. The planner prompt requests a measured site guide G,
+the drafter prompt requests a Blender program guided by the
+site guide G and map evaluation feedback F, and the checker
+prompt requests an independent review of the delivered map
+program Pf by the drafter.
+We allow up to three rounds for planning and five each for
+drafting and checking. After each drafting or checking round,
+an operator script independently rebuilds the resultant program
+P, runs the map quality evaluation and checks the review
+record R. It returns the findings to the agent and initiates the
+next round if the map fails the map-level consistency criteria.
+C. Scan registration and map consistency criteria
+For keyframe scans Sk in the mapping sequence, we accept
+a registration when at least half the scan points have a map
+correspondence within 0.15 m, horizontal conditioning is at
+least 0.25, and the height and tilt corrections are within 0.20
+m and 3◦. To compute horizontal conditioning, we project the
+normals of the matched map surfaces onto the horizontal plane,
+sum their outer products and take the ratio of the smallest to
+the largest eigenvalue. For full scan consistency, we require a
+median horizontal pose difference of at most 1 cm and a 90th-
+percentile difference of at most 2.5 cm between registration to
+MCAD and Mlidar. For partial scans, this threshold is 10 cm
+compared to the full-scan pose estimate on Mlidar.
+D. Evaluation
+At each site, the agents construct the map using only the
+observations from a single mapping sequence. We evaluate
+the resulting map MCAD on separate, held-out evaluation
+mapping sequences from the same site. We compare its
+localisation performance with that of the full lidar map Mlidar
+in pose tracking, localisation with a narrow lidar, and global
+start-up. The performance comparison is done with the lidar
+map for fairness because the CAD map is built from it.
+1) Pose tracking: We evaluate how well the map corrects
+odometric drift through pose tracking. Specifically, for each
+held-out sequence of the site, FAST-LIO [20] is used to
+estimate relative motion from the raw lidar and IMU mea-
+surements. Starting from the reference pose of the first scan,
+we accumulate these relative motions to obtain the odometry
+trajectory, with pose ˆTodom
+k
+at each keyframe k. This pose
+
+
+is then used to initialise point-to-plane ICP registration for
+each scan Sk in the held-out sequence against the map of the
+site. We apply the same fitness and horizontal conditioning
+thresholds for registration as the per-scan evaluation when
+building MCAD. An accepted registration adds an absolute
+pose constraint to the pose graph, which we optimise together
+with the relative odometry constraints. If a registration is re-
+jected, the tracker continues on odometry until the subsequent
+accepted keyframe.
+We also repeat the pose tracking experiment with controlled
+odometric drift to test how well each map corrects errors.
+Specifically, we perturb the reference pose with a heading
+bias of 0.05◦per metre, a 1% translation scale error and a
+random walk to obtain ˆ︁Tdrift
+k
+and use that to initialise ICP.
+We compute horizontal absolute trajectory error (ATE) as the
+root-mean-square horizontal position error over all keyframes,
+then average the ATEs for each evaluation sequence with equal
+weight at each site. The pose tracking evaluation is performed
+on both MCAD and on Mlidar.
+2) Narrow lidars: A robot may use a range sensor with
+a narrower field of view for localisation deployment than
+the lidar used for mapping. To evaluate robustness to this
+change, we test localisation with a narrow lidar. We divide
+every second keyframe scan Sk of the evaluation sequence
+into four 90◦azimuth sectors spanning ±35◦in elevation, and
+register each partial scan independently to each map. We then
+count successful registrations and evaluate whether these yield
+plausible pose estimates.
+3) Global start-up: We also evaluate global start-up lo-
+calisation without an initial pose estimate. For each site, we
+first render virtual lidar scans from MCAD and Mlidar at
+the same locations on a 1 m grid over walkable ground, and
+compute a Scan Context descriptor for each rendered scan
+to build a retrieval database for each map [11]. For every
+second keyframe scan in the evaluation sequence, we compute
+its Scan Context descriptor and retrieve the top five similar
+candidates from the database. To verify each candidate, we
+merge preceding scans of the query keyframe and register the
+resulting cloud to the map with ICP using the candidates’
+grid poses as the initial poses. We select the candidate with
+the highest ICP fitness and count the query as successful if
+the ICP-refined pose is within 2 cm horizontally and 0.2◦in
+yaw of the reference pose.
+E. Semantic labelling
+We additionally evaluate whether the agent-built maps are
+able to correctly label the building elements in the program
+P. For each site, we build a reference object list from camera
+images I across the mapping sequences. We use SAM 3 [2] to
+segment objects and project their masks into lidar point clouds,
+and compare with each named building element in MCAD
+for precision and recall. Precision is the fraction of building
+elements corresponding to a real object of the assigned class
+in the lidar map. Recall is the fraction of eligible reference
+objects represented by an element in MCAD.
+TABLE I
+MEAN HORIZONTAL ABSOLUTE TRAJECTORY ERROR (ATE) AND
+START-UP SUCCESS RATES BY SITE. START-UP TOLERANCES ARE 2 CM
+HORIZONTALLY AND 0.2◦IN YAW.
+ATE (cm)
+Map
+Size
+FAST-LIO
+Drift
+Start-up (%)
+Site 1
+Odometry
+—
+3.20
+—
+—
+Mlidar
+52.7 MB
+0.94
+1.07
+90.4
+MCAD
+64.0 kB
+1.04
+1.30
+89.6
+Site 2
+Odometry
+—
+2.66
+—
+—
+Mlidar
+62.5 MB
+0.68
+0.89
+97.3
+MCAD
+99.2 kB
+1.05
+1.23
+93.3
+F. Baselines
+We compare the agent-built CAD map with six lidar map
+compression baselines using the same mapping sequence as
+inputs and identical localisation pipeline. G-PCC [6] and
+RENO [23] encode voxel occupancy, while PIN-SLAM [16]
+represents surfaces using features stored at neural points. We
+also include three geometric baselines as observation-ranked
+surfels [21], budget-tuned plane polygons [14] and a screened
+Poisson mesh [10] simplified using quadric error metrics [5].
+V. RESULTS
+This section discusses the evaluation results of the agent-
+built maps. Across the two sites, the compressed CAD
+programs occupy 64.0 kB and 99.2 kB, whereas the lidar
+maps used for localisation occupy 52.7 MB and 62.5 MB,
+respectively. Thus, relative to the localisation maps, the CAD
+programs reduce storage by a factor of approximately 820 and
+630.
+A. Pose tracking
+Across the two sites, corrections from the CAD maps reduce
+mean horizontal ATE from 2.93 cm with FAST-LIO odometry
+alone to 1.05 cm, close to that achieved using the full lidar
+maps at 0.81 cm, as seen in Table I. With injected odometric
+drift, mean ATE is 1.27 cm for the CAD maps and 0.98 cm for
+the full lidar maps, leaving a similar gap between the two. This
+is achieved with a much lower storage requirement, demon-
+strating that the pipeline is able to perform map compression
+without compromising on localisation performance.
+Additionally, pose tracking error is lower with the CAD
+maps than with any of the 100 kB baselines at either site, seen
+from Fig. 3. The best 100 kB baseline at each site gives an
+ATE of 1.43 cm on average. Within the compression baselines,
+the RENO is closest, achieving an error similar to that of the
+CAD maps at an average map size of 872.6 kB, 10.7 times
+the CAD maps’ average size of 81.6 kB. This illustrates the
+effectiveness of the pipeline for map compression.
+As seen in Fig. 4, the agent-built CAD is able to capture
+geometric details such as stairs and doorways that help locali-
+sation, while removing textural details and mobile items such
+as vehicles and pedestrians in the scene.
+
+
+Fig. 3.
+Mean horizontal ATE versus stored map size. Stars mark the CAD
+maps and dashed lines the full lidar maps.
+Fig. 4.
+Camera images (left) and corresponding views rendered from the
+agent-built CAD maps (right) at both sites. The maps retain geometric features
+such as steps and doorways while simplifying surface appearance.
+B. Localisation with a narrow lidar
+With the lidar scan field of view restricted to 90◦, the CAD
+maps register 67.3% of all partial scans and return a pose
+estimate within 10 cm of the reference for 66.4%, at a similar
+level to the full lidar map. Most of the difference comes from
+the full lidar maps registering more partial scans. As seen
+in Table II, within the 100 kB baselines, RENO registers
+the largest share of partial scans (70.1%), yet only 42.9%
+of its partial scans are localised within 10 cm. These results
+demonstrate the robustness of the agent-built CAD against
+changes in the localisation lidar.
+TABLE II
+LOCALISATION RATES (%) AVERAGED ACROSS SITES. OFF-ROUTE
+QUERIES LIE 2-15 M FROM THE NEAREST MAPPING KEYFRAME.
+Partial scans
+Start-up
+Map
+Registered
+Localised
+In-map
+Off-route
+Mlidar
+75.7
+74.9
+93.8
+85.1
+MCAD
+67.3
+66.4
+91.5
+90.8
+100 kB baselines
+Surfels [21]
+27.0
+26.9
+51.1
+39.6
+QEM mesh [10, 5]
+62.8
+59.3
+81.1
+74.6
+Plane polygons [14]
+61.9
+58.3
+71.9
+55.1
+G-PCC [6]
+67.9
+39.2
+3.9
+2.9
+RENO [23]
+70.1
+42.9
+3.7
+3.7
+PIN-SLAM [16]
+11.1
+1.2
+3.1
+5.2
+C. Global start-up
+Fig. 5.
+In-map global start-up success versus stored map size. Stars mark
+the CAD maps and dashed lines the full lidar maps.
+As seen in Table II, without an initial pose estimate, the
+CAD maps localise 91.5% of in-map queries within 2 cm
+
+
+TABLE III
+ABLATION RESULTS AVERAGED ACROSS SITES.
+Fable
+Astra
+Single agent
+Metric
+Drafter
+Checker
+Map size (kB)
+67.7
+81.6
+99.6
+41.5
+Mean horizontal ATE (cm)
+FAST-LIO
+1.11
+1.05
+1.03
+2.01
+Drift
+1.75
+1.27
+1.64
+2.15
+Start-up (%)
+91.0
+91.5
+92.9
+68.6
+Partial-scan localisation (%)
+Registered
+61.3
+67.3
+64.1
+60.1
+Localised
+60.7
+66.4
+62.9
+56.4
+horizontally and 0.2◦in yaw, compared with 93.8% for the
+full lidar maps and 81.1% for the strongest 100 kB baseline.
+As seen in Fig. 5, the baselines only approach the start-up
+localisation performance of the CAD maps at a size of around
+500 kB. For queries 2-15 m from the mapping route, the CAD
+maps achieve a 90.8% success rate, compared with 85.1% for
+the full lidar maps. It should be noted that the agents construct
+and refine the CAD maps using observations from a single
+mapping sequence. The results suggest that the geometric
+features captured by the agents also support localisation from
+viewpoints away from the mapping trajectory, demonstrating
+the utility of the agent-built map for global start-up localisa-
+tion.
+D. Ablation
+To evaluate the full pipeline, we compare with a single
+Fable agent prompted to reconstruct the site accurately. As
+seen in Table III, the full pipeline with Fable reduces tracking
+error from 2.01 to 1.05 cm and increases start-up success from
+68.6% to 91.5% compared to the single agent, demonstrating
+the utility of the pipeline for guiding the agents. We addition-
+ally ablate by removing the checker agent, which also leads
+to a decrease in the localisation performance, indicating the
+value of the multi-agent pipeline. Comparing the drafter and
+checker map results in Table III, mean ATE falls from 1.75
+to 1.27 cm under injected drift and from 1.11 to 1.05 cm with
+FAST-LIO. The fraction of partial scans localised increases
+by 5.7 percentage points, while start-up success increases by
+0.5 percentage points. These improvements come with an
+increase in mean map size from 67.7 to 81.6 kB. Switching
+the agent between GPT Astra and Claude Fable did not lead
+to significant performance differences.
+E. Semantic labelling
+Across the two sites, the agent-built map achieves 98.5%
+precision and 85.1% recall in semantic labelling for windows,
+doors and steps, indicating an ability to supply accurate labels
+that are potentially useful for downstream tasks. These se-
+mantic labels make the compressed maps more interpretable to
+human operators and facilitate the identification and inspection
+of individual building elements.
+VI. CONCLUSION
+We presented an agentic real-to-sim mapping pipeline that
+uses map evaluation tools to guide the construction of a
+compact, editable CAD map from a single lidar mapping
+sequence with multiple agents. Across different sites, the CAD
+maps reduced storage by a factor of 630-820 relative to the full
+lidar maps while maintaining localisation performance. The
+CAD maps also achieve robustness to narrow lidar sensors
+and high start-up localisation success rates, while providing
+useful semantic labels. The framework is shown to outperform
+prior baselines for map compression, illustrating a promising
+approach for map building for localisation.
+REFERENCES
+[1] Jose Luis Blanco-Claraco.
+A flexible framework for
+accurate LiDAR odometry, map manipulation, and local-
+ization. The International Journal of Robotics Research,
+44(9):1553–1599, August 2025. ISSN 0278-3649, 1741-
+3176. doi: 10.1177/02783649251316881. URL https://
+journals.sagepub.com/doi/10.1177/02783649251316881.
+[2] Nicolas Carion, Laura Gustafson, Yuan-Ting Hu, Shoub-
+hik Debnath, Ronghang Hu, Didac Suris, Chaitanya
+Ryali, Kalyan Vasudev Alwala, Haitham Khedr, An-
+drew Huang, Jie Lei, Tengyu Ma, Baishan Guo, Arpit
+Kalla, Markus Marks, Joseph Greer, Meng Wang, Peize
+Sun, Roman R¨adle, Triantafyllos Afouras, Effrosyni
+Mavroudi, Katherine Xu, Tsung-Han Wu, Yu Zhou,
+Liliane Momeni, Rishi Hazra, Shuangrui Ding, Sagar
+Vaze, Francois Porcher, Feng Li, Siyuan Li, Aishwarya
+Kamath, Ho Kei Cheng, Piotr Doll´ar, Nikhila Ravi, Kate
+Saenko, Pengchuan Zhang, and Christoph Feichtenhofer.
+SAM 3: Segment Anything with Concepts, 2025. URL
+https://arxiv.org/abs/2511.16719. Version Number: 2.
+[3] Guanxiong Chen, Qianjun Xia, Jiawei Peng, Heng
+Zhang, Pengyu Jing, Bole Ma, Justin Qian, Yixian
+Cheng, Ziyi Jiao, Bingyang Zhou, Yiduo Qu, Luoxin
+Ye, Kaifeng Zhang, Kunyi Wang, Weijia Zeng, Yunuo
+Chen, Pengzhi Yang, Ziqiu Zeng, Siyuan Luo, Huamin
+Wang, Chao Liu, Alan Yuille, Fan Shi, Changxi Zheng,
+Yunzhu Li, Chenfanfu Jiang, and Peter Yichen Chen.
+Agentic Real2Sim: Physics-based World Modeling with
+Vision-Language Agents, October 2026.
+URL https:
+//arxiv.org/abs/2607.19190. Version Number: 5.
+[4] Changyu Du, Stavros Nousias, Syed Salman Ahmed, Kai
+Dietmair, Mohammad Alrabab’h, and Andr´e Borrmann.
+From Point Clouds to Engineering Models: Benchmark-
+ing Agentic 3D Reconstruction in the Built Environment,
+November 2026. URL https://arxiv.org/abs/2611.28197.
+Version Number: 1.
+[5] Michael Garland and Paul S. Heckbert.
+Surface sim-
+plification using quadric error metrics. In Proceedings
+of the 24th annual conference on Computer graphics
+and interactive techniques - SIGGRAPH ’97, pages 209–
+216, Not Known, 1997. ACM Press.
+ISBN 978-0-
+89791-896-1. doi: 10.1145/258734.258849. URL http:
+//portal.acm.org/citation.cfm?doid=258734.258849.
+
+
+[6] D. Graziosi, O. Nakagami, S. Kuma, A. Zaghetto,
+T. Suzuki, and A. Tabatabai. An overview of ongoing
+point cloud compression standardization activities: video-
+based (V-PCC) and geometry-based (G-PCC). APSIPA
+Transactions on Signal and Information Processing, 9
+(1), 2020. ISSN 2048-7703, 2048-7703. doi: 10.1017/
+ATSIP.2020.12.
+URL http://www.nowpublishers.com/
+article/Details/SIP-149.
+[7] Luke Hollis, Tianxing Fan, and Heng Yang. SceneAgent:
+An Agentic Pipeline from 3D and 4D Captures to
+Simulation Environments, October 2026.
+URL https:
+//arxiv.org/abs/2610.34745. Version Number: 1.
+[8] Ziniu Hu, Ahmet Iscen, Aashi Jain, Thomas Kipf, Yisong
+Yue, David A. Ross, Cordelia Schmid, and Alireza Fathi.
+SceneCraft: An LLM Agent for Synthesizing 3D Scene
+as Blender Code, 2024. URL https://arxiv.org/abs/2403.
+01248. Version Number: 1.
+[9] Zhening Huang, Yueyan Li, Johnathan Chiu, Xiaoyang
+Lyu, Matt Zhou, Yuxin Yao, Joan Lasenby, and Shangzhe
+Wu.
+LiteReality-Agent: An Agentic System for Inter-
+actable 3D Indoor Scene Reconstruction, October 2026.
+URL https://arxiv.org/abs/2610.01863. Version Number:
+1.
+[10] Michael Kazhdan and Hugues Hoppe. Screened poisson
+surface reconstruction. ACM Transactions on Graphics,
+32(3):1–13, June 2013.
+ISSN 0730-0301, 1557-7368.
+doi: 10.1145/2487228.2487237. URL https://dl.acm.org/
+doi/10.1145/2487228.2487237.
+[11] Giseop Kim and Ayoung Kim. Scan Context: Egocentric
+Spatial Descriptor for Place Recognition Within 3D Point
+Cloud Map. In 2018 IEEE/RSJ International Conference
+on Intelligent Robots and Systems (IROS), pages 4802–
+4809, Madrid, October 2018. IEEE. ISBN 978-1-5386-
+8094-0. doi: 10.1109/IROS.2018.8593953. URL https:
+//ieeexplore.ieee.org/document/8593953/.
+[12] Ying Liu, Junyi Tao, Bin He, Yu Zhang, and We-
+ichen Dai.
+Error Analysis-Based Map Compression
+for Efficient 3-D Lidar Localization.
+IEEE Trans-
+actions on Industrial Electronics, 70(10):10323–10332,
+October 2023.
+ISSN 0278-0046, 1557-9948.
+doi:
+10.1109/TIE.2022.3219077. URL https://ieeexplore.ieee.
+org/document/9942930/.
+[13] Sining Lu, Guan Chen, Nam Anh Dinh, Itai Lang, Ari
+Holtzman, and Rana Hanocka. LL3M: Large Language
+3D Modelers, 2025.
+URL https://arxiv.org/abs/2508.
+08228. Version Number: 1.
+[14] Sven Oesau, Yannick Verdie, Cl´ement Jamin, Pierre Al-
+liez, Florent Lafarge, Simon Giraudot, Thien Hoang, and
+Dmitry Anisimov. Shape detection. In CGAL user and
+reference manual. CGAL Editorial Board, 5.6 edition,
+2023.
+URL https://doc.cgal.org/5.6/Manual/packages.
+html#PkgShapeDetection.
+[15] Yuandong Pan, Mudan Wang, Jiechao Gao, Jie Wang,
+Michael D. Lepech, and Ioannis Brilakis. LLM-enabled
+multi-agent framework for automated Scan-to-BIM and
+Scan-to-Graph reconstruction. Automation in Construc-
+tion, 188:107003, August 2026. ISSN 09265805. doi:
+10.1016/j.autcon.2026.107003. URL https://linkinghub.
+elsevier.com/retrieve/pii/S092658052600244X.
+[16] Yue Pan, Xingguang Zhong, Louis Wiesmann, Thorbj¨orn
+Posewsky, Jens Behley, and Cyrill Stachniss.
+PIN-
+SLAM: LiDAR SLAM Using a Point-Based Implicit
+Neural Representation for Achieving Global Map Con-
+sistency.
+IEEE Transactions on Robotics, 40:4045–
+4064, 2024.
+ISSN 1552-3098, 1941-0468.
+doi: 10.
+1109/TRO.2024.3422055.
+URL https://ieeexplore.ieee.
+org/document/10582536/.
+[17] Jan St¨uhrenberg and Kay Smarsly.
+LIO-BIM –
+Coupling lidar inertial odometry with building in-
+formation modeling for robot localization and map-
+ping.
+Advanced Engineering Informatics, 66:103477,
+July 2025.
+ISSN 14740346.
+doi: 10.1016/j.aei.2025.
+103477. URL https://linkinghub.elsevier.com/retrieve/pii/
+S1474034625003702.
+[18] Yifu Tao, Miguel ´Angel Mu˜noz-Ba˜n´on, Lintong Zhang,
+Jiahao Wang, Lanke Frank Tarimo Fu, and Mau-
+rice Fallon.
+The Oxford Spires Dataset: Benchmark-
+ing large-scale LiDAR-visual localisation, reconstruc-
+tion and radiance field methods.
+The International
+Journal of Robotics Research, 45(6):839–857, May
+2026.
+ISSN 0278-3649, 1741-3176.
+doi: 10.1177/
+02783649251369905. URL https://journals.sagepub.com/
+doi/10.1177/02783649251369905.
+[19] Tianling Xu, Weijie Wan, Honghao Su, Kailun Su, Jun-
+yuan Tang, Huichi Zhou, Haozheng Zhang, Qi Xiong,
+Ping Luo, Wenbo Ding, Tianxing Chen, and Yue Chen.
+WorldMirror: Agentic Real-to-Sim Generation of Inter-
+active Worlds from In-the-Wild Robot Demonstrations,
+October 2026.
+URL https://arxiv.org/abs/2610.31834.
+Version Number: 1.
+[20] Wei Xu and Fu Zhang.
+FAST-LIO: A Fast, Robust
+LiDAR-Inertial Odometry Package by Tightly-Coupled
+Iterated Kalman Filter. IEEE Robotics and Automation
+Letters, 6(2):3317–3324, April 2021. ISSN 2377-3766,
+2377-3774.
+doi: 10.1109/LRA.2021.3064227.
+URL
+https://ieeexplore.ieee.org/document/9372856/.
+[21] Huan Yin, Yue Wang, Li Tang, Xiaqing Ding, Shoudong
+Huang, and Rong Xiong. 3D LiDAR Map Compression
+for Efficient Localization on Resource Constrained Ve-
+hicles. IEEE Transactions on Intelligent Transportation
+Systems, 22(2):837–852, February 2021.
+ISSN 1524-
+9050, 1558-0016.
+doi: 10.1109/TITS.2019.2961120.
+URL https://ieeexplore.ieee.org/document/8949733/.
+[22] Huan Yin, Zhiyi Lin, and Justin K.W. Yeoh. Semantic
+localization on BIM-generated maps using a 3D LiDAR
+sensor. Automation in Construction, 146:104641, Febru-
+ary 2023. ISSN 09265805. doi: 10.1016/j.autcon.2022.
+104641. URL https://linkinghub.elsevier.com/retrieve/pii/
+S0926580522005118.
+[23] Kang You, Tong Chen, Dandan Ding, M. Salman Asif,
+and Zhan Ma. RENO: Real-Time Neural Compression
+for 3D LiDAR Point Clouds. In 2025 IEEE/CVF Con-
+
+
+ference on Computer Vision and Pattern Recognition
+(CVPR), pages 22172–22181, Nashville, TN, USA, June
+2025. IEEE. ISBN 979-8-3315-4364-8. doi: 10.1109/
+CVPR52734.2025.02065.
+URL https://ieeexplore.ieee.
+org/document/11092504/.
+[24] Yinqiang Zhang, Liang Lu, Yipeng Pan, Maolin Lei,
+Yuhan Xie, Zhanteng Xie, Xiaowei Luo, and Jia Pan.
+BIM-Loc: BIM-integrated discrepancy-aware LiDAR-
+based indoor localization.
+The International Journal
+of Robotics Research, page 02783649261462593, July
+2026.
+ISSN 0278-3649, 1741-3176.
+doi: 10.1177/
+02783649261462593. URL https://journals.sagepub.com/
+doi/10.1177/02783649261462593.
+[25] Wentao Zhao, Yihe Niu, Zikun Chen, Rui Li, Yanbo
+Wang, Tianchen Deng, and Jingchuan Wang.
+Graph-
+Loc: Robust Graph-Based LiDAR Pose Tracking with
+Compact Structural Map Priors under Low Observability
+and Occlusion, July 2026.
+URL https://arxiv.org/abs/
+2602.08417. Version Number: 2.
+[26] Xingguang Zhong, Yue Pan, Jens Behley, and Cyrill
+Stachniss.
+SHINE-Mapping: Large-Scale 3D Mapping
+Using Sparse Hierarchical Implicit Neural Represen-
+tations.
+In 2023 IEEE International Conference on
+Robotics and Automation (ICRA), pages 8371–8377,
+London, United Kingdom, May 2023. IEEE.
+ISBN
+979-8-3503-2365-8.
+doi: 10.1109/ICRA48891.2023.
+10160907.
+URL https://ieeexplore.ieee.org/document/
+10160907/.

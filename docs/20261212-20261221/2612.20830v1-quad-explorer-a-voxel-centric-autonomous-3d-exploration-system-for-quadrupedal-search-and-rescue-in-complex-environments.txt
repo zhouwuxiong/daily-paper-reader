@@ -1,0 +1,1513 @@
+Quad-Explorer: A Voxel-Centric Autonomous 3D
+Exploration System for Quadrupedal Search and
+Rescue in Complex Environments
+Zhe Chen1, Han Zheng1, Yifan Zhang1, Yudong Huang1, Ming Yang1, Tong Qin1,*
+Fig. 1. Quad-Explorer enables autonomous 3D exploration for search-and-rescue operations in a complex multi-level rubble environment. (a) Ascending to the
+second floor via a staircase. (b) Exploring a cluttered balcony. (c) Reconstructed global 3D map and exploration trajectory, with a side view illustrating the
+inter-floor transition. (d) Detecting the designated victim target through visual perception. (e) Traversing rough terrain.
+Abstract—Autonomous 3D exploration is a fundamental ca-
+pability for robots performing search-and-rescue operations
+in unknown and complex environments. The superior terrain
+adaptability of quadruped robots makes them particularly promis-
+ing for such applications. However, exploiting their locomotion
+capabilities for autonomous exploration requires identifying
+traversable and reachable terrain from incomplete observations
+and coordinating exploration across different elevations. In this
+work, we present Quad-Explorer, a voxel-centric autonomous 3D
+exploration system for quadruped robots. We introduce a terrain-
+aware voxel mapping method that integrates environmental
+geometry, terrain traversability, and reachability into a shared
+3D voxel map. Building upon this representation, we propose
+a reachability-guided global exploration planning method that
+employs dual-source frontier generation and working-band-guided
+task scheduling to coordinate the discovery of unknown terrain,
+further observation of partially observed terrain, and exploration
+across different elevations. Extensive simulations and real-world
+experiments demonstrate the effectiveness and robustness of Quad-
+Explorer, as well as its potential for autonomous search-and-rescue
+operations in complex unknown environments. Our project page
+is https://zhechen003.github.io/Quad-Explorer/, and the code will
+be made publicly available.
+Index Terms—Autonomous exploration, quadruped robots,
+search and rescue, terrain traversability, volumetric mapping,
+motion planning.
+I. INTRODUCTION
+R
+OBOTS deployed for search and rescue, industrial in-
+spection, and underground facility surveying often need
+1Shanghai Jiao Tong University, Shanghai, China.
+{Zhe_Chen, qintong}@sjtu.edu.cn.
+*is the Corresponding author.
+to operate autonomously in complex environments without
+prior maps. Recent advances in locomotion control and terrain
+adaptation have enabled quadruped robots to negotiate stair-
+cases, ramps, and irregular terrain, extending their operational
+range to areas that are difficult for conventional ground
+robots to access [1], [2]. However, locomotion capability
+alone is insufficient for autonomous operation. In unknown
+environments, robots must actively acquire environmental
+information, identify terrain that supports locomotion, and
+make exploration decisions based on their evolving knowledge
+of the environment. Autonomous 3D exploration is therefore
+essential to exploiting the locomotion capabilities of quadruped
+robots in complex real-world environments.
+Environmental mapping forms the foundation of autonomous
+exploration. For quadruped robots, environmental occupancy
+alone is insufficient to determine where the robot can move.
+Supporting surfaces must be distinguished from surrounding
+obstacles, and motion connectivity must be established be-
+tween terrain surfaces at different elevations [3], [4]. During
+exploration, however, occlusions and sparse measurements
+may leave terrain traversability undetermined and interrupt the
+establishment of terrain connectivity [5]. A mapping method
+for autonomous quadruped exploration must therefore jointly
+represent environmental geometry, terrain traversability, and
+reachability, allowing these properties to be updated as new
+observations become available.
+Frontier-based exploration and hierarchical planning have
+substantially advanced autonomous exploration in large-scale
+environments [6]–[8]. For quadruped robots, terrain information
+determines both which exploration targets are reachable and
+1
+arXiv:2612.20830v1  [cs.RO]  13 Dec 2026
+
+
+where additional observations are required. Further observation
+of partially observed terrain may reveal new motion connections
+and extend the accessible region. Moreover, exploration tasks
+distributed across different elevations introduce additional
+challenges in global task organization. Frequent transitions
+between elevations increase travel costs and repeated traversal
+of complex terrain, while ramps and staggered platforms make
+fixed floor divisions inadequate for describing general terrain
+connectivity. Recent studies on terrain-aware and multi-floor
+exploration have incorporated traversability and spatial connec-
+tivity into exploration decisions [4], [9], [10]. Coordinating the
+discovery of unknown terrain, further observation of partially
+observed terrain, and exploration across different elevations
+remains an important problem in autonomous quadruped
+exploration.
+To address these challenges, we present Quad-Explorer, a
+voxel-centric autonomous 3D exploration system for quadruped
+robots operating in large-scale, complex environments. Envi-
+ronmental mapping and global exploration planning rely on
+common information about environmental geometry, observa-
+tion states, and terrain connectivity. We therefore adopt a shared
+3D voxel map in which these properties are associated with
+their corresponding spatial units. This representation allows the
+global exploration planner to directly exploit terrain information
+accumulated during mapping to identify exploration opportuni-
+ties, generate reachable targets, and organize exploration across
+different elevations.
+The core of Quad-Explorer consists of two components:
+Terrain-Aware Voxel Mapping and Reachability-Guided Global
+Exploration Planning. Built upon Boundary Map [11], the
+mapping method incorporates terrain traversability and directed
+reachability analysis into incremental volumetric mapping. A
+terrain-aligned body collision model and extended motion
+transitions facilitate terrain assessment and connectivity es-
+tablishment under incomplete observations. The global explo-
+ration planner generates two complementary types of frontiers
+from reachable terrain and introduces working-band-guided
+task scheduling to coordinate exploration within individual
+terrain regions and transitions across elevations. The resulting
+global paths are executed using SCAN-Planner [12], and new
+observations acquired during robot motion continuously update
+the map and exploration tasks.
+We evaluate Quad-Explorer through comparative simulations,
+ablation studies, computational performance analysis, and ex-
+tensive real-world experiments. The system enables quadruped
+robots to autonomously explore large-scale multi-floor build-
+ings using onboard computational resources. Furthermore, by
+incorporating visual perception, Quad-Explorer supports target
+search during autonomous exploration, as demonstrated by the
+search-and-rescue application in a complex multi-level rubble
+environment shown in Fig. 1.
+The main contributions of this work are summarized as
+follows:
+• A complete voxel-centric autonomous 3D exploration
+system for quadruped robots. By integrating environ-
+mental and terrain understanding with global exploration
+planning through a shared 3D voxel map, the system
+enables autonomous exploration in large-scale, complex
+3D environments.
+• A terrain-aware voxel mapping method for au-
+tonomous quadruped exploration. A terrain-aligned
+body collision model and directed motion transitions
+establish terrain traversability and reachability from in-
+complete observations, integrating terrain information with
+incremental volumetric mapping.
+• A reachability-guided global exploration planning
+method. Dual-source frontier generation and working-
+band-guided task scheduling coordinate the discovery of
+unknown terrain, further observation of partially observed
+terrain, and exploration across different elevations.
+The remainder of this paper is organized as follows. Sec-
+tion II reviews related work. Section III presents the system
+overview of Quad-Explorer. Sections IV and V describe terrain-
+aware voxel mapping and reachability-guided global explo-
+ration planning, respectively. Section VI presents experimental
+results and practical applications, followed by conclusions in
+Section VII.
+II. RELATED WORK
+A. Volumetric Mapping
+Autonomous exploration requires a spatial representation
+that distinguishes observed structures, free space, and un-
+known regions. Three-dimensional occupancy maps preserve
+environmental geometry and observation states and have
+been widely used in robotic navigation and exploration. As
+the explored environment grows, computational and storage
+requirements become increasingly important. Approaches such
+as OctoMap, UFOMap, and Wavemap employ hierarchical
+representations and multiresolution compression to improve
+volumetric mapping efficiency [13]–[15]. Boundary Map rep-
+resents the environment through spatial boundaries, combining
+sparse global storage with dense local processing to support
+large-scale occupancy mapping. Its successor, D-BDM, further
+improves the efficiency of map updates [11], [16].
+While volumetric occupancy maps preserve the geometry
+of complex environments, occupancy states alone do not
+distinguish obstacles from surfaces that support locomotion
+or describe motion connectivity between these surfaces. For
+autonomous quadruped exploration, environmental observations
+must therefore be associated with terrain properties relevant
+to robot motion. In this work, we build upon Boundary Map
+and incorporate terrain traversability and reachability analysis
+into incremental volumetric mapping, allowing environmental
+geometry and terrain information to be maintained within a
+shared representation.
+B. Terrain Representation and Analysis for Ground Robots
+Environmental maps for ground robots need to represent
+both surrounding geometry and the terrain that supports
+locomotion. Elevation maps organize terrain heights through
+two-dimensional spatial indexing, providing a compact repre-
+sentation for terrain analysis and motion planning [17], [18].
+However, in environments containing staircases, overlapping
+2
+
+
+Fig. 2. System overview of Quad-Explorer. Terrain-aware voxel mapping integrates environmental geometry, terrain traversability, and reachability into a
+shared 3D voxel map. Reachability-guided global exploration planning exploits this representation to generate exploration tasks, coordinate in-band touring and
+cross-level tracking, and search for global paths along reachable terrain. The resulting paths are executed by SCAN-Planner, with newly acquired observations
+continuously updating the map and closing the autonomous exploration loop.
+passages, and multiple floors, several supporting surfaces may
+coexist at the same horizontal location. Multi-level surface
+maps and point-cloud tomography address this limitation
+by preserving terrain surfaces at different elevations and
+their spatial relationships [3], [19]. Volumetric representations
+provide an alternative that directly retains both multi-level
+terrain and its surrounding occupancy geometry.
+Terrain traversability depends on the relationship between
+environmental geometry and the locomotion capabilities of
+the robot. Existing approaches evaluate traversability through
+terrain geometry, support conditions, body clearance, and
+motion risks [2], [20]. Learning-based methods further exploit
+locomotion policies and terrain interaction experience to
+estimate traversability in relation to the capabilities of a
+particular robot [21], [22].
+Beyond local traversability, terrain connectivity determines
+whether a traversable surface can be reached from the robot’s
+current position. This distinction is particularly important in
+multi-level environments, where spatially adjacent surfaces may
+belong to disconnected motion regions. Multi-Floor Exploration
+incrementally expands reachable terrain from the robot’s current
+support and maintains graph connectivity for exploration in
+complex 3D environments [4]. In this work, terrain properties
+and motion connections are established directly on measured
+support voxels. Terrain-aligned collision evaluation and directed
+motion transitions accommodate terrain inclination and local
+observation gaps, allowing traversability and reachability to be
+updated together with environmental occupancy.
+C. Autonomous Exploration in Complex 3D Environments
+Autonomous exploration determines where additional envi-
+ronmental observations are required and organizes robot motion
+to acquire them. Frontier-based methods generate exploration
+targets along boundaries between known and unknown space
+[6], while next-best-view methods select observation poses ac-
+cording to their expected information gain [23]. As the explored
+environment grows, individual observation decisions must be
+coordinated with global travel to reduce redundant motion.
+Hierarchical approaches such as FUEL and TARE coordinate
+local information acquisition and global task organization at
+different planning scales [7], [8], while FALCON incorporates
+coverage paths over unexplored regions to guide local frontier
+visits [24].
+For ground and legged robots, exploration decisions are
+additionally governed by terrain-dependent motion conditions.
+Existing systems incorporate terrain support, traversability, and
+motion risks into exploration target selection and planning [1],
+[9], [25]. In unknown environments, incomplete observations
+may also affect the assessment of terrain traversability. CUTE-
+Planner incorporates terrain estimation confidence alongside
+volumetric information gain, encouraging additional observa-
+tions to improve terrain estimation [5]. Exploration in complex
+terrain therefore involves both discovering unknown regions
+and acquiring further measurements to determine the motion
+properties of partially observed terrain.
+The terrain adaptability of quadruped robots further extends
+autonomous exploration to environments connected by stair-
+cases, ramps, and multi-level structures. RAEM employs an
+elevation-aware topology to organize multi-floor exploration
+and incorporates staircase-specific planning mechanisms to
+facilitate inter-floor transitions [10]. Multi-Floor Exploration
+organizes exploration through an incremental reachable graph
+and exploits structural priors across floors [4]. For embod-
+ied object search, TravExplorer similarly utilizes traversable
+terrain through support-based frontiers and cross-floor task
+organization [26].
+In this work, we generate spatial and observation frontiers
+directly from the shared voxel map to address complementary
+exploration demands around reachable terrain. To coordinate
+exploration across different elevations, we establish a working
+band from actual robot motion rather than predefined floor
+boundaries. The working band constrains both exploration task
+classification and connecting paths, coordinating exploration
+within terrain regions with continuous cross-level transitions.
+3
+
+
+Fig. 3. Terrain traversability analysis using a terrain-aligned body collision
+model. (a) Local terrain normal estimation from neighboring measured surface
+heights. (b) A finite cylindrical body model aligned with the estimated terrain
+normal. (c) Traversability classification through body collision evaluation,
+distinguishing obstructed terrain from admissible supporting surfaces such as
+stair treads.
+III. SYSTEM OVERVIEW
+The overall architecture of Quad-Explorer is illustrated
+in Fig. 2. The system consists of two core components:
+Terrain-Aware Voxel Mapping and Reachability-Guided Global
+Exploration Planning, which share a common 3D voxel map.
+A. Voxel-Centric Spatial Representation
+Quad-Explorer adopts three-dimensional voxels as the funda-
+mental spatial units for representing environmental information.
+The map distinguishes occupied, free, and unknown space
+while preserving terrain surfaces at different elevations within
+the same horizontal location. To support online mapping in
+large-scale environments, we adopt the sparse global storage
+and dense local processing scheme of Boundary Map [11].
+In addition to occupancy states, terrain properties are asso-
+ciated with their corresponding support voxels. Traversability
+characterizes whether a locally observed terrain support satisfies
+the robot’s motion requirements. Candidate supports with
+insufficient measurement evidence are retained in a pending
+observation state for further assessment. Reachability is further
+determined from the connectivity of traversable supports
+relative to the robot’s current position.
+These properties describe different aspects of the envi-
+ronment. A traversable support is represented by occupied
+terrain geometry, while only supports connected to the robot’s
+current position through admissible motion transitions are
+considered reachable. Pending terrain represents observed
+supports requiring additional measurements, whereas unknown
+space has not yet been sufficiently observed.
+By associating environmental geometry, observation states,
+and terrain attributes within the same voxel representation, the
+global exploration planner can directly identify exploration
+opportunities around reachable terrain and organize exploration
+tasks according to terrain connectivity.
+Fig. 4.
+Illustration of the distinction between terrain traversability and
+reachability. (a) Both elevated platforms satisfy the local traversability
+requirements. (b) Reachability depends on terrain connectivity from the robot’s
+current position. The platform connected by stairs is reachable, whereas the
+other remains traversable but unreachable.
+B. System Architecture
+The system takes LiDAR point clouds and odometry as its
+primary inputs. The Terrain-Aware Voxel Mapping module
+(Section IV) integrates incoming observations into the volu-
+metric map and accumulates measurements of terrain supports.
+Traversability analysis evaluates local terrain properties, fol-
+lowed by reachability analysis that establishes directed motion
+connections between traversable supports and determines the
+regions accessible from the robot’s current position.
+Based on the continuously updated map, the Reachability-
+Guided Global Exploration Planning module (Section V) gen-
+erates spatial and observation frontiers, which are subsequently
+organized into exploration tasks through clustering and target
+generation. Working-band-guided task scheduling determines
+the current exploration target by coordinating in-band task
+touring and cross-level task tracking. A global path connecting
+the robot to the selected target is then searched along reachable
+terrain.
+The global path is supplied to SCAN-Planner [12] for local
+motion execution, with its free-space representation adapted to
+the reachable terrain in the shared map. Mapping and global
+exploration planning operate asynchronously at their respective
+update rates. New observations acquired during robot motion
+continuously update the map and exploration tasks, closing the
+autonomous exploration loop.
+IV. TERRAIN-AWARE VOXEL MAPPING
+To support autonomous quadruped exploration in complex
+3D environments, we incorporate terrain traversability and
+reachability analysis into incremental volumetric mapping.
+Environmental observations are accumulated to identify terrain
+supports, assess their local motion properties, and establish
+connectivity between supports at different elevations.
+A. Incremental Volumetric Mapping
+We adopt the volumetric representation of Boundary Map
+[11], which preserves occupied, free, and unknown space while
+supporting large-scale online mapping through sparse global
+storage and dense local processing. Given the map resolution r,
+we denote a voxel index by p = (px, py, pz) and its center by
+cp = rp. Occupied structures and spatial boundaries are stored
+in vertical voxel columns, while a sliding window around the
+robot facilitates measurement integration and spatial queries.
+4
+
+
+Fig. 5. Motion transitions between traversable support voxels. (a) Adjacent and
+extended transitions accommodate different horizontal motion spans. (b) Both
+transition types support level, ascending, and descending motion under the
+corresponding elevation and body-clearance constraints. Extended transitions
+accommodate local observation gaps and voxel discretization effects, improving
+terrain connectivity.
+LiDAR measurements and their associated sensor poses are
+used to obtain occupied and free-space observations through
+raycasting. Occupancy information is integrated through scan-
+wise log-odds updates, with an occupancy latch maintaining
+previously established occupied structures.
+For terrain analysis, we additionally accumulate the measure-
+ment count, mean height, and height range of returns associated
+with occupied voxels. These measurements characterize po-
+tential terrain supports and provide the geometric information
+required for subsequent traversability assessment. As the map
+evolves, affected voxels and their neighboring terrain supports
+are incrementally reevaluated.
+B. Traversability Analysis
+For quadruped robots, occupied structures include both
+obstacles, such as walls, and surfaces that support locomotion,
+such as ground, stair treads, and platforms. We evaluate terrain
+traversability using measured support evidence and a terrain-
+aligned body collision model.
+To reduce fragmentation of terrain supports caused by
+measurement noise and voxel discretization, we merge thin
+surface observations distributed across adjacent height indices
+within a voxel column according to their measured mean heights
+and height ranges. For a candidate support p, observation
+sufficiency is evaluated from measurements of both the support
+itself and its surrounding terrain:
+np ≥nmin,
+∑︂
+q∈Np
+nq ≥Nmin,
+(1)
+where np is the accumulated measurement count of the can-
+didate support, Np denotes its occupied support neighborhood
+with bounded horizontal and vertical extents, and nmin and
+Nmin are the individual and neighborhood measurement thresh-
+olds, respectively. We also examine independently observed
+surfaces within a limited vertical range above the candidate
+in the same column to exclude subsurfaces covered by other
+terrain structures.
+During stair and slope traversal, the quadruped body may tilt
+with the underlying terrain. To approximate terrain-dependent
+body clearance, we estimate the local terrain normal at each
+candidate support. As shown in Fig. 3(a), height-compatible
+surface samples are selected from the eight neighboring
+horizontal columns. Given their relative horizontal positions
+(∆xj, ∆yj) and measured height differences ∆zj with respect
+to the candidate support, the local terrain normal is obtained
+through plane fitting:
+(a∗, b∗) = arg min
+a,b
+∑︂
+j
+(∆zj −a∆xj −b∆yj)2,
+n =
+(−a∗, −b∗, 1)⊤
+√︁
+1 + (a∗)2 + (b∗)2 ,
+(2)
+where n is the estimated unit normal. When neighboring
+observations are insufficient to determine the local plane
+orientation, the vertical direction is used as the reference
+direction of the body model.
+As illustrated in Fig. 3(b), a finite cylindrical body model is
+constructed along the terrain normal, with the support voxel
+center as its reference. Let v denote the displacement of an
+arbitrary spatial point from the support center. Its axial and
+radial distances relative to the cylinder axis are given by
+µ = n⊤v,
+ρ = ∥v −µn∥2.
+(3)
+The body volume is defined by the following geometric
+conditions:
+ρ ≤R,
+hleg ≤µ ≤hleg + hbody,
+(4)
+where R is the cylinder radius, hleg is the axial offset from
+the support center to the lower end of the cylinder, and hbody
+is the axial length of the body model. Body clearance is
+evaluated by checking geometric intersections between the
+terrain-aligned cylinder and surrounding occupied voxels with
+sufficient measurement evidence. As illustrated in Fig. 3(c),
+the alignment accounts for variations in body orientation when
+assessing supporting surfaces on inclined terrain.
+Based on measurement evidence and geometric feasibility,
+we classify candidate terrain into three states: Traversable, Non-
+Traversable, and Pending Observation. Supports with sufficient
+measurement evidence that satisfy terrain structure and body-
+clearance requirements are classified as traversable. Candidates
+with explicit structural conflicts or body collisions are classified
+as non-traversable, while geometrically admissible candidates
+with insufficient measurement evidence are retained in the
+pending observation state.
+Affected terrain supports are reevaluated as new observations
+become available. Pending supports can motivate additional
+observations during exploration and may subsequently become
+valid traversable supports.
+5
+
+
+Fig. 6. Dual-source frontier generation for autonomous quadruped exploration.
+(a) Distribution of spatial frontiers (purple) and observation frontiers (blue)
+around reachable terrain. (b) Spatial frontiers capture potential level, ascending,
+and descending extensions into unknown terrain, while observation frontiers
+identify pending terrain with insufficient measurements within the voxel itself
+or its neighborhood. Together, they guide the discovery of unknown terrain
+and the refinement of partially observed terrain.
+C. Reachability Analysis
+Local terrain traversability does not necessarily imply
+reachability from the robot’s current position. As illustrated in
+Fig. 4(a), both elevated platforms satisfy the local motion
+requirements of the robot and are therefore classified as
+traversable terrain. However, from the robot’s current position
+in Fig. 4(b), only the platform connected by stairs can be
+reached. The other platform remains unreachable despite its
+local traversability. Terrain reachability therefore depends on
+the motion connectivity between traversable surfaces.
+To establish this connectivity, we construct a directed motion
+graph G = (V, E) directly on eligible traversable support voxels,
+where V denotes the support nodes and E represents directed
+motion connections established according to the locomotion
+capabilities of the quadruped robot.
+As shown in Fig. 5(a), motion transitions between supports
+are categorized into adjacent and extended transitions according
+to their horizontal extent. Adjacent transitions connect supports
+in neighboring voxel columns, while extended transitions
+connect supports with a horizontal index span of two voxels
+within a limited motion range. Local observation gaps and
+voxel discretization may interrupt connectivity even when
+the surrounding terrain is traversable. Extended transitions
+accommodate such gaps by establishing connections between
+traversable supports under the corresponding geometric con-
+straints. According to their elevation changes, both transition
+types are further categorized into level, ascending, and descend-
+ing patterns, as illustrated in Fig. 5(b).
+Let (dx, dy, dz) denote the voxel index displacement between
+two supports. The horizontal distance constraint for extended
+transitions and the elevation constraint for all transition types
+are given by
+r
+√︂
+d2x + d2y ≤Rext,
+−hdown ≤rdz ≤hup,
+(5)
+where Rext is the maximum permitted horizontal distance for
+extended transitions, and hup and hdown denote the maximum
+step-up and step-down heights, respectively. Independently
+specified ascending and descending limits allow the graph to
+represent direction-dependent terrain connectivity.
+Additional geometric conditions are evaluated according
+to the transition type. Orthogonal adjacent transitions are
+established based on endpoint traversability and elevation
+differences. Level diagonal transitions require traversable lateral
+supports on both sides at the destination elevation, while
+diagonal transitions involving elevation changes may also
+be established through intermediate body-clearance checks.
+For extended transitions, we examine the intermediate voxel
+columns intersected or touched by the horizontal line segment
+connecting the two supports. These columns are checked for
+occupied obstacles within a body inspection height range above
+the lower endpoint, with the ascending height additionally
+limited to one voxel.
+Once motion connections have been established, flood-fill
+propagation along directed edges starts from the valid support
+associated with the robot’s current pose, yielding the reachable
+terrain set R. As new terrain observations become available,
+newly established traversable supports are incorporated into
+the reachable region through admissible motion connections.
+When map updates invalidate supports or motion connections,
+reachability is reevaluated from the current valid support.
+The reachable terrain set R is subsequently used for explo-
+ration task generation, scheduling, and global path planning in
+Section V.
+V. REACHABILITY-GUIDED GLOBAL EXPLORATION
+PLANNING
+Using the reachable terrain and observation states established
+in Section IV, we generate exploration frontiers and associate
+them with reachable navigation targets. Working-band-guided
+task scheduling coordinates exploration across different eleva-
+tions, and global paths are generated along reachable terrain
+for subsequent motion execution.
+A. Dual-Source Frontier Generation
+Conventional frontier-based exploration acquires new envi-
+ronmental observations along boundaries between known and
+unknown space. For quadruped robots, further observation of
+partially observed terrain is also necessary to establish traver-
+sability and discover new motion connections. We therefore
+define two complementary types of frontiers: spatial frontiers
+and observation frontiers. Their distribution around reachable
+terrain is illustrated in Fig. 6(a).
+6
+
+
+Fig. 7. Working band definition and terrain-connectivity-aware task classifi-
+cation. (a) The working band is established from the robot’s terrain support
+height, body height, and vertical margins. (b) An in-band task requires both
+its frontier cluster center and a complete connecting path to lie within the
+working band. The frontier on the right is classified as a cross-level task
+because reaching it requires traversing terrain outside the band, despite its
+location within the band.
+Fig. 8. Open-tour planning for in-band exploration tasks. The visiting order
+is determined according to band-constrained travel costs and turning penalties.
+The blue line represents the planned tour starting from the robot’s current
+position, and the numbered markers indicate the visiting order of exploration
+tasks. The first task is selected for immediate execution.
+Spatial frontiers represent unknown ground boundaries
+near reachable terrain. Since LiDAR rays may traverse the
+space above the ground while the underlying surface remains
+unobserved, candidate free voxels are examined downward
+along their respective voxel columns. If an unknown voxel
+is encountered before an occupied voxel, or no occupied
+structure is found within a bounded search range, the region
+is considered potential unknown ground. Unknown candidate
+voxels are directly considered potential unknown ground. For
+each reachable support, we examine the surrounding terrain
+along the four cardinal horizontal directions. A spatial frontier
+is generated when no known traversable support exists within
+the admissible elevation range in the examined column and
+potential unknown ground is present. By considering adjacent
+and extended motion ranges under the corresponding geometric
+constraints, spatial frontiers capture potential level, ascending,
+and descending terrain extensions, as illustrated in Fig. 6(b).
+Observation frontiers originate from the pending observation
+Fig. 9. Effect of the reachability-boundary distance field (R-EDF) on global
+path planning. (a) Without R-EDF, the geometric shortest path approaches the
+boundary of reachable terrain, leaving limited maneuvering space near corners.
+(b) Incorporating the R-EDF-based penalty favors paths with larger boundary
+margins.
+state introduced in Section IV-B. As illustrated in the lower part
+of Fig. 6(b), insufficient measurements within a support voxel
+or its surrounding neighborhood may prevent confirmation
+of terrain traversability. Pending supports with neighboring
+reachable supports within the admissible motion range are
+designated as observation frontiers, motivating additional terrain
+observations.
+Both frontier types are incrementally updated as environ-
+mental geometry, observation states, and terrain reachability
+evolve.
+B. Frontier Clustering and Task Generation
+Spatially continuous frontier voxels often represent related
+exploration demands. We employ region growing based on
+horizontal proximity and local elevation continuity, allowing
+frontiers distributed along staircases and ramps to form coherent
+3D clusters. Spatially extensive clusters are further partitioned,
+and small isolated clusters are filtered. The frontier voxel closest
+to the geometric median is selected as the cluster representative.
+Since a frontier cluster describes a region requiring observa-
+tion, its corresponding navigation target is determined according
+to terrain reachability. Based on the locations of the cluster
+representative and its members, we associate each cluster with
+an appropriate reachable support. A ray-based visibility check
+using the shared voxel map verifies line-of-sight visibility to
+at least one frontier voxel from the selected target.
+Each exploration task comprises a frontier cluster, its
+representative center, and an associated reachable target. As
+the frontier set evolves, task identities are maintained through
+membership overlap between successive cluster updates to
+preserve continuity during task scheduling.
+C. Working-Band-Guided Task Scheduling
+The terrain adaptability of quadruped robots allows explo-
+ration tasks to span regions at different elevations. Frequent
+transitions between these regions, however, incur additional
+travel costs and repeated traversal of complex terrain. Moreover,
+ramps, staggered platforms, and local steps make fixed floor
+divisions unsuitable for describing general terrain connectivity.
+We therefore introduce working-band-guided task scheduling,
+7
+
+
+which establishes the current exploration region from terrain
+actually traversed by the robot and coordinates exploration
+within this region with cross-level transitions.
+1) Working Band Determination and Task Classification:
+As illustrated in Fig. 7(a), the Working Band is initialized from
+the robot’s support height, body height, and corresponding
+vertical margins. During in-band exploration, the working band
+progressively expands with actual robot motion. Let Tt denote
+the set of valid sampling times accumulated during the current
+in-band exploration stage up to time t. The working band is
+defined as
+Bt =
+[︃
+min
+τ∈Tt
+zg(τ) −δdown, max
+τ∈Tt
+zb(τ) + δup
+]︃
+,
+(6)
+where zg(τ) and zb(τ) denote the associated terrain support
+height and the body reference height obtained from odometry
+at time τ, respectively. The parameters δdown and δup specify
+the lower and upper vertical margins of the working band.
+The working band expands according to the elevations actually
+traversed by the robot, accommodating local terrain variations
+without requiring predefined floor boundaries.
+According to the current working band, exploration tasks
+are classified into In-Band Tasks and Cross-Level Tasks. An
+in-band task must satisfy two conditions: its representative
+frontier cluster center lies within the working band, and a
+complete path exists from the robot’s current position to the
+associated target with all support nodes lying within the band.
+As illustrated in Fig. 7(b), although the frontier on the
+right lies within the elevation range of the current working
+band, reaching its associated target requires traversing terrain
+outside the band. It is therefore classified as a cross-level
+task. By considering both frontier locations and complete
+connecting paths, task classification accounts for the actual
+terrain connectivity between exploration regions.
+2) In-Band Task Touring: For exploration tasks within the
+current working band, we adopt open-tour planning to organize
+their visiting order. Since spatially adjacent targets may have
+substantially different travel distances, we compute the shortest
+path lengths between targets on the directed motion graph
+constrained by the working band and use them as travel costs.
+To bound the computational complexity of online scheduling,
+a limited number of nearby tasks are selected according to
+their graph distances from the robot, and the corresponding
+travel cost matrix is constructed. Let m denote the number of
+tasks under consideration and π = (π1, . . . , πm) their visiting
+order. The open-tour objective is formulated as
+J(π) = ˜︁C0,π1 +
+m−1
+∑︂
+k=1
+Cπk,πk+1 + λθ
+m−1
+∑︂
+k=1
+θk,
+(7)
+where Cij denotes the band-constrained graph path length
+between tasks i and j, and index 0 denotes the robot’s current
+position. The initial travel cost ˜︁C0,π1 incorporates a heading-
+change penalty into the path length from the robot to the
+first task, with a cost preference for the ongoing task to
+reduce unnecessary target switching. The term θk denotes
+the horizontal turning angle between consecutive tour legs at
+task πk, and λθ is the corresponding penalty weight.
+We solve the ordering problem through dynamic program-
+ming over the visited task subset and the two most recently
+visited positions. When the ongoing task remains valid and its
+connecting path is consistent with the robot’s current motion,
+it is retained as the first visit.
+As shown in Fig. 8, the resulting open tour determines the
+visiting order of exploration tasks within the current working
+band, with the first task selected for immediate execution. The
+task set and visiting order are updated in a receding-horizon
+manner as new environmental observations become available.
+3) Cross-Level Task Tracking and Mode Switching: The
+overall working-band-guided task scheduling process is illus-
+trated in Fig. 2. When successive planning attempts identify
+no executable in-band tasks or repeatedly fail to generate valid
+execution paths, the working band constraint on path search is
+released, and the system enters the cross-level task tracking
+stage. The previous working band is retained as an elevation
+reference for the departure region. Tasks above this band are
+prioritized according to their graph distances from the robot.
+When no upper-level tasks are available, the next target is
+selected from the remaining reachable tasks.
+On terrain connecting different elevations, such as staircases,
+new motion supports and exploration frontiers are progressively
+established as the robot moves. Cross-level task tracking
+maintains the continuity of the ongoing task and its nearby
+successor frontiers, allowing exploration to advance along
+newly established reachable terrain. This continuity reduces
+unnecessary target switches and reversals during cross-level
+motion.
+During cross-level motion, a candidate working band is up-
+dated according to the robot’s current support and body heights.
+Once the ongoing cross-level task and its nearby successor
+exploration demands are resolved, and an exploration task with
+a complete in-band path exists within the candidate band, a new
+working band is established and in-band task touring resumes.
+If the cross-level stage was triggered by repeated failures to
+execute in-band tasks, the robot is additionally required to enter
+terrain outside the previous working band.
+Alternating between in-band task touring and cross-level
+task tracking allows the exploration process to be organized
+according to terrain connectivity established online.
+D. Global Path Planning
+Once the current exploration target is selected, we perform
+global path search on the directed motion graph established
+in Section IV-C. When geometric path length alone is used as
+the search cost, the resulting path may approach the boundary
+of reachable terrain, leaving limited maneuvering space near
+corners, as illustrated in Fig. 9(a). We therefore construct a
+reachability-boundary distance field, denoted R-EDF, to guide
+global path search toward terrain regions with larger boundary
+margins.
+A reachable support is identified as a boundary node
+when an effective outgoing motion connection is absent in
+any of the four cardinal horizontal directions. Multi-source
+distance propagation is performed from these boundary nodes
+along directed motion connections, with distances truncated
+8
+
+
+Fig. 10. Comparison of free-space representations for robot motion. (a) A planar free-space representation assumes a fixed elevation. (b) A general 3D
+free-space representation does not explicitly impose terrain support constraints. (c) Terrain-constrained 3D free space follows reachable supporting terrain,
+accommodating elevation changes during quadruped motion execution.
+at a specified range. The resulting field represents discrete
+propagation distances from reachable terrain boundaries. The
+propagation distance for axial transitions is determined by
+their horizontal voxel span, while transitions with two nonzero
+horizontal displacement components use a diagonal step of
+√
+2r.
+The distance field is incrementally maintained as reachable
+terrain and its motion connections evolve.
+Let d denote the boundary distance associated with a support
+node. We define a distance-dependent penalty as
+ψ(d) = max
+(︃
+0,
+1
+d + ϵ −
+1
+dref + ϵ
+)︃
+,
+(8)
+where dref specifies the influence range of the boundary
+penalty and ϵ is a regularization constant. Incorporating this
+penalty into the geometric transition length, the directed edge
+cost between nodes u and v is defined as
+c(u, v) = ∥xv −xu∥2
+[︁
+1 + λclrψ
+(︁
+min(du, dv)
+)︁]︁
+,
+(9)
+where xu and xv denote the robot reference positions
+associated with the two nodes, du and dv are their respective
+boundary distances, and λclr is the penalty weight.
+As illustrated in Fig. 9(b), the resulting cost favors paths
+through terrain regions with larger boundary margins. A* search
+is performed using this edge cost and a three-dimensional
+Euclidean distance heuristic. For in-band tasks, the search is
+additionally constrained to the current working band.
+E. Local Motion Execution
+We employ SCAN-Planner [12] to execute global exploration
+paths and adapt its free-space representation to the terrain-
+dependent locomotion of quadruped robots. As illustrated in
+Fig. 10, planar free-space representations do not account for
+elevation changes, while general 3D free-space representations
+do not explicitly impose terrain support constraints. The motion
+space of a quadruped robot instead follows the supporting
+terrain and varies with terrain elevation.
+In a voxel map, ground surfaces, stair treads, and ramps
+are represented as occupied structures while providing the
+physical support required for locomotion. Applying conven-
+tional obstacle inflation to these surfaces may cause inflated
+occupancy to intrude into the space required for terrain-
+following motion. We therefore exclude reachable supports
+and their associated ground structures from obstacle inflation
+and inflate the remaining occupied structures. Based on the
+robot’s measured body-to-ground clearance and additional
+margins, bounded 3D free regions are constructed around and
+above reachable supports, while obstacle and terrain blockage
+constraints are retained elsewhere. These regions form the
+terrain-constrained 3D free space illustrated in Fig. 10(c).
+The resulting free-space representation and global terrain
+path are supplied to SCAN-Planner for continuous trajectory
+optimization and motion execution.
+VI. EXPERIMENTAL RESULTS
+We evaluate Quad-Explorer through comparative simulations,
+ablation studies, computational performance analysis, and real-
+world experiments to assess its exploration capability, the
+effectiveness of the proposed mechanisms, and its applicability
+to autonomous operation in complex environments.
+A. Comparative Experiments in Simulation
+1) Experimental Setup and Evaluation Metrics: We con-
+struct the simulation environments in MuJoCo and use a Unitree
+Go2 quadruped equipped with a Livox MID-360 LiDAR as
+the experimental platform. An existing reinforcement-learning-
+based locomotion controller [27] enables the robot to traverse
+the terrain. We compare Quad-Explorer with three autonomous
+exploration methods: TARE [8], FAEL [28], and 3DMR [29].
+As shown in Fig. 11, the experiments include five 3D
+environments with different spatial layouts and terrain char-
+acteristics, featuring staircases, steep slopes, and connections
+between regions at different elevations. We use exploration
+time, trajectory length, occupied volume, and scan coverage
+rate to evaluate exploration completeness and motion costs.
+Exploration time and trajectory length are measured up to
+the termination of each exploration run. Scan coverage rate is
+defined as the percentage of reference interior-surface voxels
+within the scene that are hit at least once by the accumulated
+LiDAR scans, with the numerator and denominator evaluated
+on the same voxel grid.
+2) Exploration in Complex Multi-Elevation Environments:
+The exploration trajectories of different methods in the five
+simulated scenes are shown in Fig. 11. In these experiments,
+TARE and FAEL have difficulty traversing staircases and the
+steep slope in Scene 3 due to limitations in terrain analysis,
+leaving exploration largely confined to their initial elevation
+regions. Although the traversability analysis of 3DMR accom-
+modates staircases, the robot becomes stuck near the staircase
+9
+
+
+Fig. 11. Comparison of autonomous exploration trajectories in five simulated multi-elevation environments. Each row presents the environment geometry and
+the resulting exploration trajectories of Quad-Explorer, TARE, FAEL, and 3DMR. Quad-Explorer exploits staircases and sloped terrain to explore connected
+regions across different elevations, whereas the comparison methods leave substantial portions of the environments unexplored.
+Fig. 12. Scan coverage rate over exploration time in five simulated multi-elevation environments. The curves compare Quad-Explorer, TARE, FAEL, and
+3DMR. The dotted vertical lines and annotated times indicate the termination of each exploration run.
+in Scene 1 because of its viewpoint selection. In contrast,
+Quad-Explorer exploits terrain connections between regions at
+different elevations to continuously advance exploration in all
+five scenes.
+Table I presents the quantitative results, and Fig. 12 shows
+the scan coverage rate over exploration time. Quad-Explorer
+achieves a scan coverage rate of 100% in all five scenes
+under the adopted evaluation metric, whereas the compari-
+son methods achieve coverage rates ranging from 8.01% to
+76.81%. The shorter exploration times and trajectory lengths
+of some comparison methods correspond to their limited
+exploration coverage. In Scene 3, Quad-Explorer obtains
+more complete environmental observations than 3DMR while
+reducing exploration time and trajectory length by 50.55% and
+9.71%, respectively. In Scene 4, Quad-Explorer completes an
+exploration trajectory of over 1 km and obtains an occupied
+volume of 2356.66 m3.
+These results demonstrate the ability of Quad-Explorer to
+exploit the locomotion capabilities of quadruped robots for
+autonomous 3D exploration in complex environments spanning
+multiple elevations.
+10
+
+
+TABLE I
+QUANTITATIVE COMPARISON OF AUTONOMOUS EXPLORATION IN
+SIMULATED MULTI-ELEVATION ENVIRONMENTS
+Scene
+Method Exploration
+Trajectory
+Occupied
+Scan Coverage
+Time (s)
+Length (m) Volume (m3)
+Rate (%)
+Scene 1
+Ours
+617.34
+408.86
+1066.06
+100.00
+TARE
+318.00
+274.81
+435.00
+40.80
+FAEL
+263.37
+163.58
+511.06
+51.69
+3DMR
+341.75
+89.29
+354.21
+33.23
+Scene 2
+Ours
+330.39
+213.80
+706.05
+100.00
+TARE
+256.98
+166.96
+309.21
+43.79
+FAEL
+191.08
+138.13
+308.05
+43.63
+3DMR
+364.14
+136.38
+315.75
+44.72
+Scene 3
+Ours
+407.56
+224.22
+449.59
+100.00
+TARE
+141.17
+51.24
+116.90
+26.00
+FAEL
+123.69
+72.33
+151.48
+33.69
+3DMR
+824.13
+248.33
+345.35
+76.81
+Scene 4
+Ours
+1609.77
+1054.05
+2356.66
+100.00
+TARE
+718.92
+310.59
+692.99
+29.41
+FAEL
+458.82
+312.44
+701.06
+29.75
+3DMR
+1024.79
+352.84
+713.63
+30.28
+Scene 5
+Ours
+1148.94
+808.21
+1615.36
+100.00
+TARE
+898.69
+235.11
+320.23
+19.82
+FAEL
+531.99
+192.13
+321.91
+19.93
+3DMR
+149.92
+49.56
+129.45
+8.01
+TABLE II
+EFFECT OF TERRAIN ALIGNMENT AND EXTENDED TRANSITIONS ON
+TERRAIN REACHABILITY
+Configuration
+Reachable Volume
+(m3)
+Occupied Volume
+(m3)
+Full
+0.816
+0.864
+w/o Terrain Alignment
+0.240
+0.576
+w/o Extended Transitions
+0.576
+0.864
+B. Ablation Studies
+In the following ablation studies, reachable volume denotes
+the total volume of reachable support voxels, while occupied
+volume denotes the total volume of occupied voxels.
+1) Terrain-Aware Voxel Mapping: To evaluate the terrain-
+aligned body collision model and extended motion transitions,
+we construct a staircase scenario in MuJoCo with a step height
+of 0.2 m and an inclination of 45◦. The resulting terrain maps
+obtained by individually removing these two mechanisms are
+shown in Fig. 13.
+As shown in Fig. 13(c), without terrain alignment, the
+vertically oriented body model intersects the staircase geometry,
+causing the staircase to be classified as non-traversable. In
+Fig. 13(d), grazing-angle LiDAR observations at the upper stair-
+case edge provide insufficient measurement evidence, resulting
+in pending voxels that interrupt reachability propagation when
+extended transitions are removed. Consequently, the traversable
+terrain on the upper platform remains unreachable. The full
+method identifies traversable supports along the staircase and
+establishes reachability to the upper platform, as shown in
+Fig. 13(b).
+The quantitative results are summarized in Table II. Re-
+moving terrain alignment and extended transitions reduces the
+reachable volume from 0.816 m3 to 0.240 m3 and 0.576 m3,
+respectively. Notably, the full method and the configuration
+Fig. 13.
+Ablation study of terrain-aware voxel mapping. (a) A simulated
+staircase with a step height of 0.2 m and an inclination of 45◦. (b) The full
+method establishes reachability from the lower platform to the upper platform.
+(c) Without terrain alignment, body collision evaluation incorrectly classifies
+the staircase as non-traversable. (d) Without extended transitions, pending
+voxels at the upper staircase edge interrupt reachability propagation, leaving
+the upper platform traversable but unreachable.
+TABLE III
+EFFECT OF DUAL-SOURCE FRONTIER GENERATION ON EXPLORATION
+COMPLETENESS
+Configuration
+Exploration
+Time (s)
+Trajectory
+Length (m)
+Reachable
+Volume (m3)
+Occupied
+Volume (m3)
+Full
+536.84
+388.93
+280.528
+1038.464
+Observation Only
+127.29
+87.72
+79.056
+314.376
+Spatial Only
+135.00
+101.78
+93.120
+391.504
+without extended transitions obtain the same occupied volume,
+whereas their reachable volumes differ, illustrating the impor-
+tance of terrain connectivity beyond environmental observation
+alone.
+2) Dual-Source Frontier Generation: To evaluate the effec-
+tiveness of dual-source frontier generation, we compare three
+configurations: the full method, observation frontiers only, and
+spatial frontiers only.
+When only observation frontiers are used, the absence
+of spatial frontiers prevents the robot from continuously
+expanding exploration into unknown terrain. When only spatial
+frontiers are used, sparse LiDAR observations leave numerous
+pending supports between reachable terrain and unknown
+ground, interrupting the generation of spatial frontiers. Both
+configurations exhaust their available frontiers and terminate
+exploration prematurely. The full method instead combines
+the discovery of unknown terrain with further observation of
+pending supports, allowing exploration to progress as new
+terrain connections become available.
+As shown in Table III, the reachable volumes obtained using
+only observation frontiers and spatial frontiers are 79.056 m3
+and 93.120 m3, respectively, whereas the full method achieves
+11
+
+
+TABLE IV
+EFFECT OF WORKING-BAND-GUIDED TASK SCHEDULING ON
+EXPLORATION EFFICIENCY
+Configuration
+Exploration Time
+(s)
+Trajectory Length
+(m)
+Full
+526.66
+388.78
+w/o Working Band
+580.55
+428.88
+Elevation-Penalized Tour
+541.34
+399.24
+a reachable volume of 280.528 m3 and an occupied volume
+of 1038.464 m3. These results demonstrate the complementary
+roles of the two frontier types in maintaining exploration
+continuity and improving exploration completeness.
+3) Working-Band-Guided Task Scheduling: To evaluate
+working-band-guided task scheduling, we compare three con-
+figurations: the full method, global task touring without the
+working band, and global task touring with an elevation-
+dependent travel cost penalty.
+Without the working band, the robot tends to select explo-
+ration tasks at different elevations when approaching staircases,
+even before completing exploration of the current region,
+resulting in repeated inter-floor transitions. Introducing an
+elevation penalty reduces unnecessary transitions and improves
+exploration efficiency to some extent. However, the robot may
+still switch exploration targets and reverse its direction midway
+along a staircase, increasing the risk of losing balance during
+turning maneuvers. The proposed working-band mechanism
+coordinates in-band task touring and cross-level task tracking,
+reducing unnecessary transitions while maintaining continuity
+during cross-level exploration.
+As shown in Table IV, the full method reduces exploration
+time and trajectory length by 9.28% and 9.35%, respectively,
+compared with the configuration without the working band.
+It also outperforms the elevation-penalized touring strategy
+in both metrics. These results illustrate the effectiveness of
+working-band-guided task scheduling in organizing exploration
+across different elevations and reducing unnecessary motion
+on complex terrain.
+C. Computational Performance Analysis
+1) Runtime Analysis: To evaluate the computational perfor-
+mance of Quad-Explorer, we conduct experiments on a desktop
+computer equipped with an Intel Core i9-14900K processor and
+an onboard NVIDIA Jetson Orin NX (16 GB). The computation
+times of individual modules and main processing events are
+summarized in Table V, with the per-module distributions
+shown in Fig. 14(a). Since mapping and global exploration
+planning operate asynchronously, module computation times
+and processing-event latencies are reported separately.
+Reachability analysis exhibits the largest average computa-
+tion time among the individual modules on both platforms,
+with values of 22.90 ms and 94.41 ms, respectively. The
+individual modules of global exploration planning have average
+computation times below 24 ms on the onboard platform.
+Fig. 14(b) illustrates the voxel mapping callback and global
+planning decision latencies throughout exploration, together
+with the corresponding robot elevation profiles. On the onboard
+TABLE V
+COMPUTATIONAL PERFORMANCE OF QUAD-EXPLORER ON DESKTOP AND
+ONBOARD PLATFORMS
+Module
+Desktop
+Jetson Orin NX
+(i9-14900K)
+(16 GB)
+Mean (ms) P95 (ms) Mean (ms) P95 (ms)
+Terrain-Aware Voxel Mapping
+Incremental Volumetric Mapping
+8.367
+16.026
+45.737
+98.880
+Traversability Analysis
+4.518
+6.611
+20.802
+36.418
+Reachability Analysis
+22.904
+37.740
+94.407
+180.935
+Reachability-Guided Global Exploration Planning
+Frontier Generation
+0.189
+0.519
+1.471
+3.958
+Task Generation
+1.428
+2.839
+7.147
+15.111
+Task Scheduling
+3.202
+7.069
+16.216
+40.610
+Global Path Planning
+5.002
+10.657
+23.513
+54.379
+Runtime of Main Processing Events
+Voxel Mapping Callback
+8.797
+16.477
+46.722
+99.826
+Global Planning Decision
+20.238
+19.741
+70.446
+128.166
+platform, the average latencies of these processing events are
+46.72 ms and 70.45 ms, with 95th-percentile values of 99.83 ms
+and 128.17 ms, respectively. Voxel mapping callback latency
+remains relatively stable throughout exploration, while global
+planning decision latency fluctuates as the exploration workload
+changes. The recorded exploration processes include both
+exploration at different elevations and cross-level transitions.
+2) Scalability Analysis: Fig. 15 illustrates the computational
+scalability of Quad-Explorer on both platforms. As shown in
+Fig. 15(a), voxel mapping callback latency remains relatively
+stable as the number of observed voxels increases. Global plan-
+ning decision latency exhibits larger fluctuations as reachable
+terrain expands, reflecting changes in the exploration workload,
+as shown in Fig. 15(b).
+As shown in Fig. 15(c), resident memory usage grows
+approximately linearly with the number of observed voxels.
+As the map expands to approximately 5.8 × 105 observed
+voxels, the recorded peak resident set sizes (RSS) on the
+desktop and onboard platforms are 863.1 MB and 850.9 MB,
+respectively. These results characterize the computational and
+memory requirements of Quad-Explorer over the tested range
+of map sizes and, together with the real-world experiments,
+demonstrate its feasibility for onboard autonomous exploration.
+D. Real-World Experiments
+1) Experimental Platform: Our real-world experiments are
+conducted on a Unitree Go2-W wheeled-legged robot equipped
+with a Livox Mid-360S LiDAR and an NVIDIA Jetson
+Orin NX (16 GB) onboard computing platform. We employ
+Elevator-LIO [30] for LiDAR-inertial state estimation and
+SCAN-Planner [12] for local motion planning. All modules,
+including state estimation, terrain-aware voxel mapping, global
+exploration planning, and local motion planning, run entirely
+on the onboard computing platform.
+2) Large-Scale Autonomous 3D Exploration: To evaluate
+Quad-Explorer in complex real-world 3D environments, we
+conduct autonomous exploration experiments in six buildings
+with different spatial scales, layouts, and terrain structures. The
+experiments span three floors in Buildings 1–3 and two floors in
+Buildings 4–6. The robot successfully completes autonomous
+12
+
+
+Fig. 14. Runtime performance of Quad-Explorer on a desktop computer (Intel Core i9-14900K) and an onboard computing platform (NVIDIA Jetson Orin
+NX). (a) Computation time distributions of the individual mapping and global exploration planning modules. (b) Voxel mapping callback and global planning
+decision times throughout exploration, together with the corresponding robot elevation profiles. Thin lines represent raw computation times, while thick lines
+indicate the 10-s rolling medians.
+Fig. 15. Computational scalability of Quad-Explorer on desktop and onboard computing platforms. (a) Voxel mapping callback latency versus the number of
+observed voxels. (b) Global planning decision latency versus the number of reachable voxels. (c) Resident memory usage versus the number of observed
+voxels. Blue and orange curves represent the desktop and Jetson Orin NX platforms, respectively.
+exploration of the designated areas in all six environments. The
+resulting 3D maps, floor-wise exploration trajectories, robot
+elevation profiles, and representative snapshots are shown in
+Figs. 16–18, with quantitative results summarized in Table VI.
+Building 1 represents our most extensive exploration experi-
+ment, in which the robot travels 1277.8 m in 2424 s and obtains
+13
+
+
+Fig. 16. Large-scale autonomous 3D exploration across three floors. (a1) Building 1, our most extensive exploration experiment, with a trajectory length of
+1277.8 m and an exploration duration of 2424 s. (a2) Building 2, illustrating successive exploration across three floors. (a3) Building 3, where the robot returns
+to the first floor after encountering a blocked passage on the second floor and subsequently reaches the third floor via another staircase. Reconstructed 3D
+maps, floor-wise trajectories, elevation profiles, and representative snapshots illustrate the exploration processes.
+an occupied volume of 7098.9 m3. In Building 3, the robot
+initially ascends to the second floor via one staircase. Upon
+encountering a blocked passage, it returns to the first floor
+and subsequently reaches the third floor via another staircase
+to complete exploration. This process illustrates the ability of
+Quad-Explorer to adapt its exploration decisions to inter-floor
+terrain connectivity established online.
+These experiments demonstrate that Quad-Explorer supports
+long-duration autonomous 3D exploration in real-world envi-
+ronments with diverse spatial layouts and terrain structures
+using onboard computational resources.
+3) Vision-Assisted Search-and-Rescue Application: We fur-
+ther demonstrate the applicability of Quad-Explorer to search-
+and-rescue operations in a multi-level rubble environment. As
+shown in Fig. 1, the robot autonomously traverses staircases,
+rough terrain, and narrow corridors while searching for a
+designated victim target in the unknown environment. We
+employ OWL-ViT Base Patch32 [31] for visual object detection.
+Before the target is observed, the robot continues exploring
+using the proposed autonomous exploration strategy. Once
+14
+
+
+Fig. 17. Autonomous 3D exploration in two large-scale, two-floor buildings. (b1) Building 4, featuring terrain elevation variations and both ascending and
+descending inter-floor transitions. (b2) Building 5, spanning a horizontal extent of 103.0 m × 84.7 m. The reconstructed maps, floor-wise trajectories, elevation
+profiles, and representative snapshots demonstrate autonomous exploration across extended spatial layouts and multiple elevations.
+Fig. 18. Autonomous 3D exploration in Building 6, a two-floor environment.
+The robot explores the lower floor, autonomously ascends the staircase,
+and completes exploration of the upper floor. The resulting 3D map, floor-
+wise trajectories, elevation profile, and representative snapshots illustrate the
+exploration process, with a total trajectory length of 192.2 m over 383 s.
+the target enters the field of view, visual detections guide
+subsequent search and approach maneuvers.
+The robot successfully finds the designated target during
+autonomous cross-level exploration. This demonstration illus-
+trates how the autonomous 3D exploration capability of Quad-
+Explorer can be combined with visual perception to support
+search-and-rescue tasks in complex unknown environments.
+VII. CONCLUSION
+In this work, we have presented Quad-Explorer, a voxel-
+centric autonomous 3D exploration system for quadruped
+robots. By integrating terrain traversability and reachability
+TABLE VI
+LARGE-SCALE AUTONOMOUS 3D EXPLORATION RESULTS IN SIX
+REAL-WORLD BUILDINGS
+Building
+Building Dimensions
+(m)
+Exploration
+Time
+(s)
+Occupied
+Volume
+(m3)
+Trajectory
+Length
+(m)
+1
+73.2 × 66.2 × 13.2
+2424
+7098.9
+1277.8
+2
+59.7 × 58.5 × 11.0
+1629
+4390.5
+896.0
+3
+67.5 × 60.5 × 9.3
+939
+1771.9
+448.9
+4
+87.4 × 50.6 × 7.3
+1165
+2395.8
+553.8
+5
+103.0 × 84.7 × 9.1
+1191
+2473.6
+583.7
+6
+46.3 × 18.8 × 7.6
+383
+785.6
+192.2
+analysis into incremental volumetric mapping, the proposed
+system establishes terrain connectivity from incomplete envi-
+ronmental observations. Dual-source frontier generation and
+working-band-guided task scheduling further exploit this terrain
+information to coordinate the discovery of unknown terrain,
+additional observations of partially observed terrain, and
+exploration across different elevations.
+Extensive simulations and real-world experiments demon-
+strate the effectiveness and robustness of Quad-Explorer
+in complex 3D environments. The system achieves more
+complete exploration than the evaluated baseline methods in
+simulation and successfully conducts large-scale autonomous
+exploration in six real-world multi-floor buildings using on-
+board computational resources. A vision-assisted search-and-
+rescue demonstration further illustrates its potential for practical
+autonomous operations.
+Future work will incorporate semantic terrain understanding
+and richer locomotion feasibility models to extend autonomous
+exploration to more challenging environments and tasks.
+REFERENCES
+[1] M. Tranzatto et al., “CERBERUS: Autonomous legged and aerial robotic
+exploration in the tunnel and urban circuits of the DARPA subterranean
+challenge,” Field Robot., vol. 2, pp. 274–324, Mar. 2022, doi: 10.55417/
+fr.2022011.
+15
+
+
+[2] L. Wellhausen and M. Hutter, “ArtPlanner: Robust legged robot navigation
+in the field,” Field Robot., vol. 3, pp. 413–434, Mar. 2023, doi:
+10.55417/fr.2023013.
+[3] B. Yang, J. Cheng, B. Xue, J. Jiao, and M. Liu, “Efficient global
+navigational planning in 3-D structures based on point cloud tomography,”
+IEEE/ASME Trans. Mechatronics, vol. 30, no. 1, pp. 321–332, Feb. 2025,
+doi: 10.1109/TMECH.2024.3396001.
+[4] Z. Zhu, J. Chen, X. Huang, M. Hu, and B. Zhou, “Multi-floor exploration
+for ground robots via an incremental reachable graph and structural priors,”
+2026, arXiv:2605.23350.
+[5] M. Park, D. Cho, S. Kim, and Y. Cho, “CUTE-Planner: Confidence-
+aware uneven terrain exploration planner,” in Proc. Int. Conf. Space
+Robot. (iSpaRo), Dec. 2025, pp. 72–78, doi: 10.1109/iSpaRo66239.2025.
+11436759.
+[6] B. Yamauchi, “A frontier-based approach for autonomous exploration,”
+in Proc. IEEE Int. Symp. Comput. Intell. Robot. Autom. (CIRA), 1997,
+pp. 146–151, doi: 10.1109/CIRA.1997.613851.
+[7] B. Zhou, Y. Zhang, X. Chen, and S. Shen, “FUEL: Fast UAV exploration
+using incremental frontier structure and hierarchical planning,” IEEE
+Robot. Autom. Lett., vol. 6, no. 2, pp. 779–786, Apr. 2021, doi: 10.1109/
+LRA.2021.3051563.
+[8] C. Cao, H. Zhu, H. Choset, and J. Zhang, “TARE: A hierarchical
+framework for efficiently exploring complex 3D environments,” in Proc.
+Robot. Sci. Syst. (RSS), Jul. 2021, doi: 10.15607/RSS.2021.XVII.018.
+[9] M. Kulkarni et al., “Autonomous teamed exploration of subterranean
+environments using legged and aerial robots,” in Proc. IEEE Int.
+Conf. Robot. Autom. (ICRA), May 2022, pp. 3306–3313, doi: 10.1109/
+ICRA46639.2022.9812401.
+[10] Z. Yuan et al., “RAEM: Robust autonomous exploration for multi-floor
+environments with a quadruped robot,” 2026, arXiv:2608.25366.
+[11] B. Tang et al., “Memory-efficient boundary map for large-scale oc-
+cupancy grid mapping,” Int. J. Robot. Res., Feb. 2026, doi: 10.1177/
+02783649261425266.
+[12] H. Zheng, Z. Chen, Y. Fu, M. Yang, and T. Qin, “SCAN-Planner: Spatial
+collision-aware local planning for route-guided long-range quadruped
+navigation,” 2026, arXiv:2606.19555.
+[13] A. Hornung, K. M. Wurm, M. Bennewitz, C. Stachniss, and W. Burgard,
+“OctoMap: An efficient probabilistic 3D mapping framework based on
+octrees,” Auton. Robots, vol. 34, no. 3, pp. 189–206, Apr. 2013, doi:
+10.1007/s10514-012-9321-0.
+[14] D. Duberg and P. Jensfelt, “UFOMap: An efficient probabilistic 3D
+mapping framework that embraces the unknown,” IEEE Robot. Autom.
+Lett., vol. 5, no. 4, pp. 6411–6418, Oct. 2020, doi: 10.1109/LRA.2020.
+3013861.
+[15] V. Reijgwart, C. Cadena, R. Siegwart, and L. Ott, “Efficient volumetric
+mapping of multi-scale environments using wavelet-based compression,”
+in Proc. Robot. Sci. Syst. (RSS), Jul. 2023, doi: 10.15607/rss.2023.xix.065.
+[16] B. Tang, Y. Cai, F. Kong, L. Yin, and F. Zhang, “D-BDM: A direct
+and efficient boundary-based occupancy grid mapping framework for
+LiDARs,” IEEE Robot. Autom. Lett., vol. 11, no. 12, pp. 14 380–14 387,
+Dec. 2026, doi: 10.1109/lra.2026.3747575.
+[17] P. Fankhauser, M. Bloesch, and M. Hutter, “Probabilistic terrain mapping
+for mobile robots with uncertain localization,” IEEE Robot. Autom. Lett.,
+vol. 3, no. 4, pp. 3019–3026, Oct. 2018, doi: 10.1109/LRA.2018.2849506.
+[18] T. Miki, L. Wellhausen, R. Grandia, F. Jenelten, T. Homberger, and
+M. Hutter, “Elevation mapping for locomotion and navigation using
+GPU,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS), Oct.
+2022, pp. 2273–2280, doi: 10.1109/IROS47612.2022.9981507.
+[19] R. Triebel, P. Pfaff, and W. Burgard, “Multi-level surface maps for
+outdoor terrain mapping and loop closing,” in Proc. IEEE/RSJ Int. Conf.
+Intell. Robots Syst. (IROS), Oct. 2006, pp. 2276–2282, doi: 10.1109/
+IROS.2006.282632.
+[20] D. D. Fan, K. Otsu, Y. Kubo, A. Dixit, J. Burdick, and A.-A. Agha-
+Mohammadi, “STEP: Stochastic traversability evaluation and planning
+for risk-aware off-road navigation,” in Proc. Robot. Sci. Syst. (RSS), Jul.
+2021, doi: 10.15607/RSS.2021.XVII.021.
+[21] J. Frey, D. Hoeller, S. Khattak, and M. Hutter, “Locomotion policy
+guided traversability learning using volumetric representations of complex
+environments,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS),
+Oct. 2022, pp. 5722–5729, doi: 10.1109/IROS47612.2022.9982190.
+[22] L. Bricarello, J. C. V. Soares, A. Sanchez-Delgado, F. Mastrogiovanni, and
+C. Semini, “Experience-driven continual learning of terrain traversability
+for quadruped robots,” 2026, arXiv:2609.39755.
+[23] A. Bircher, M. Kamel, K. Alexis, H. Oleynikova, and R. Siegwart,
+“Receding horizon next-best-view planner for 3D exploration,” in Proc.
+IEEE Int. Conf. Robot. Autom. (ICRA), May 2016, pp. 1462–1468, doi:
+10.1109/ICRA.2016.7487281.
+[24] Y. Zhang, X. Chen, C. Feng, B. Zhou, and S. Shen, “FALCON: Fast
+autonomous aerial exploration using coverage path guidance,” IEEE Trans.
+Robot., vol. 41, pp. 1365–1385, 2025, doi: 10.1109/TRO.2024.3522148.
+[25] B. Morrell et al., “An addendum to NeBula: Toward extending team
+CoSTAR’s solution to larger scale environments,” IEEE Trans. Field
+Robot., vol. 1, pp. 476–526, 2024, doi: 10.1109/tfr.2024.3430891.
+[26] H. Zheng et al., “TravExplorer: Cross-floor embodied exploration via
+traversability-aware 3-D planning,” 2026, arXiv:2605.19958.
+[27] T. Wu et al., “Toward reliable sim-to-real predictability for MoE-based
+robust quadrupedal locomotion,” in Proc. Robot. Sci. Syst. (RSS), Sydney,
+Australia, Jul. 2026, doi: 10.15607/RSS.2026.XXII.156.
+[28] J. Huang et al., “FAEL: Fast autonomous exploration for large-scale
+environments with a mobile robot,” IEEE Robot. Autom. Lett., vol. 8,
+no. 3, pp. 1667–1674, Mar. 2023, doi: 10.1109/LRA.2023.3236573.
+[29] L. Freda, T. Novo, D. Portugal, and R. P. Rocha, “3D multi-robot
+exploration with a two-level coordination strategy and prioritization,”
+2023, arXiv:2307.02417.
+[30] Y. Zhang et al., “Elevator-LIO: Robust LiDAR-inertial odometry for
+multi-floor navigation under elevator-induced non-inertial motion,” 2026,
+arXiv:2605.24495.
+[31] M. Minderer et al., “Simple open-vocabulary object detection,” in Proc.
+Eur. Conf. Comput. Vis. (ECCV), ser. Lecture Notes Comput. Sci., vol.
+13670.
+Springer, 2022, pp. 728–755, doi: 10.1007/978-3-031-20080-9_
+42.
+16

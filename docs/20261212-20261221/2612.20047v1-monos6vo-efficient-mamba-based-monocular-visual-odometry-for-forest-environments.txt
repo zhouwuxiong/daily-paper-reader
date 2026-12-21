@@ -1,0 +1,1140 @@
+MonoS6VO: Efficient Mamba-Based Monocular Visual Odometry for
+Forest Environments
+Lucas B. V. de Cordova†, Christopher A. A. Tatsch, Luís F. M. Quadros†, Matheus G. Mateus†,
+Rodrigo S. Guerra†, Paulo L. J. Drews-Jr.†
+† Centro de Ciências Computacionais (C3), Universidade Federal do Rio Grande, Rio Grande, Brasil
+E-mails: {lucasbenedetti.ppgmc, paulodrews, rodrigo.guerra}@furg.br
+E-mail: christophertatsch@ieee.org
+Abstract— UAVs flying under forest canopy cannot rely on
+GNSS and must estimate their motion from onboard sensors.
+Cameras suit small platforms in weight, power, and cost,
+but forests challenge visual odometry (VO) with repetitive
+textures and abrupt illumination changes. State of the Art
+learned feature matchers handle such ambiguity well, yet
+their attention layers scale quadratically with the number of
+keypoints, and most learned monocular VO methods recover
+translation only up to scale, requiring additional sensors or
+external alignment. We propose MonoS6VO, a monocular VO
+pipeline built on two components. SelectiveGlue, our main
+contribution, replaces intra-image self-attention entirely with a
+state-space model based on Mamba-3 concepts, making intra-
+image context aggregation linear in the number of keypoints
+while retaining cross-attention between images. The Fourier
+Pose Decoder treats correspondences as an unordered set,
+down-weights outliers through attention pooling, and decouples
+translation into direction and magnitude to regress metric mo-
+tion directly. On TartanAir forest scenes, MonoS6VO reduces
+absolute trajectory error from 11.86 m to 7.32 m on average
+relative to ForestVO, with higher matching accuracy, and runs
+at 1.38× the frame rate with 36% less memory. We also present
+a dataset of real-world UAV forest flights. Evaluation shows
+MonoS6VO as a promising approach for forest environments,
+consistently outperforming the state of the art across all metrics
+and achieving lower trajectory errors than a commercial VO
+solution.
+I. INTRODUCTION
+Below-canopy flight lets UAVs measure stems, inspect the
+understory, and search for missing persons where observation
+from above fails [1], [2], but its localization cannot rely on
+GNSS signal, which foliage attenuates and trunks corrupt
+with multipath [3]. On small platforms, where the weight and
+power of LiDAR are hard to accommodate, state estimation
+then rests largely on cameras. Adding an IMU reduces
+drift and makes metric scale observable [4], yet a visual-
+inertial estimator still relies on its visual front end outside
+brief inertial-only intervals, so the visual estimate largely
+determines the accuracy of the whole system. We therefore
+focus on monocular VO itself, which can run alone or serve
+as the front end of a visual-inertial pipeline.
+Classical VO pipelines detect features in consecutive
+frames, match them, reject outliers with RANSAC, and
+recover the relative motion by decomposing the essential
+matrix [5]; since monocular geometry constrains translation
+only up to scale, metric motion must come from additional
+sensors or from learned priors. This pipeline works well in
+(a)
+Fig. 1: (1a) shows our UAV during a forest flight (left) and
+consecutive onboard frames with SelectiveGlue correspon-
+dences (right), showing consistent matches across repetitive
+texture and a sharp transition from shade to direct sunlight.
+structured environments, but forests break its assumptions:
+tree trunks and foliage produce highly repetitive, visually
+similar textures that yield ambiguous matches; wind moves
+leaves and branches, violating the static-scene assumption;
+and the canopy creates abrupt transitions between sunlit and
+shaded regions. Figure 1 shows our UAV during flight tests
+in these conditions. Learned matchers such as SuperGlue [6]
+and LightGlue [7] are considerably more robust to such
+ambiguity, but their attention layers scale quadratically with
+the number of keypoints, a significant cost on UAV hardware
+where matching must run in real time alongside the rest of
+the autonomy stack.
+The pose stage has its own limitation: monocular ge-
+ometry constrains translation only up to scale, so metric
+motion must come from additional sensors or from learned
+priors. ForestVO [8] regresses metric pose directly from
+matched keypoints, but that imposes a sequential order on the
+unordered correspondences, averages them so that outliers
+weigh as much as inliers, and regresses translation as a single
+vector that entangles direction with scale.
+We propose MonoS6VO, a monocular VO pipeline for
+UAV flight in forests that addresses both stages. Our contri-
+butions are:
+• SelectiveGlue, a hybrid matcher whose intra-image
+context aggregation is fully linear in the number of
+keypoints: a selective state-space model inspired by
+arXiv:2612.20047v1  [cs.RO]  12 Dec 2026
+
+
+Mamba-3 [9] concepts, replaces self-attention entirely,
+rather than being concatenated with it as in prior
+Mamba-based matchers [10], while cross-attention be-
+tween images is retained;
+• The Fourier Pose Decoder, a Transformer that treats
+correspondences as an unordered set: it encodes key-
+point coordinates with Learnable Fourier features,
+down-weights outliers through attention pooling, and
+decouples translation into direction and magnitude;
+• A real-world dataset of UAV forest flights, used to
+evaluate accumulated trajectory error under real flight
+conditions.
+The remainder of this paper is organized as follows.
+Section II reviews related work on visual odometry and
+learned feature matching. Section III describes SelectiveGlue
+and the Fourier Pose Decoder. Section IV evaluates the
+approach on benchmark datasets and real-world forest flights,
+comparing it with state-of-the-art methods. Finally, Section V
+concludes the paper and outlines directions for future work.
+The source code, pretrained weights, and the real-world
+forest flight dataset will be made publicly available upon
+acceptance.
+II. RELATED WORK
+Monocular VO typically divides the problem in two stages:
+establishing correspondences between consecutive frames
+and estimating the relative camera motion from them. We
+review how each stage has evolved from classical to learning-
+based approaches, then discuss VO in forest environments.
+A. Feature Matching
+Feature-based systems such as ORB-SLAM [11] detect
+handcrafted features and match them by nearest-neighbor
+search with a ratio test, but their patch-based descriptors
+are ambiguous in low-texture or repetitive regions, causing
+tracking failure. Direct methods such as DSO [12] avoid
+explicit matching by minimizing photometric error, but rely
+on brightness constancy, which abrupt illumination changes
+under canopy readily violate.
+Learning-based methods first replaced the handcrafted
+components. SuperPoint [13] jointly learns a keypoint de-
+tector and descriptor through self-supervision, producing
+features more robust to viewpoint and illumination changes,
+but matching still relied on nearest-neighbor search, which
+compares each descriptor in isolation. SuperGlue [6] ad-
+dressed this by learning the matching itself: alternating self-
+and cross-attention refines each descriptor with the context
+of both images, and optimal transport predicts the assign-
+ment, substantially improving robustness to large viewpoint
+changes and repetitive structure. LightGlue [7] accelerates
+this by adapting network depth and pruning unmatchable
+points per image pair, while detector-free methods such as
+LoFTR [14] match densely using linear attention approxima-
+tions.
+Despite these gains, attention-based sparse matchers re-
+main quadratic in the number of keypoints in time and mem-
+ory. This is most limiting exactly where robustness matters:
+repetitive or ambiguous textures require more keypoints to
+retain enough correct matches, so cost grows with scene
+difficulty. Mamba [15], a selective state space model, offers
+an alternative with linear complexity in sequence length,
+and recent matchers adopt it with accuracy competitive with
+attention-based approaches [10], [16]. MambaGlue concate-
+nates self-attention and MambaVision [17] representations,
+retaining a quadratic intra-image stage, whereas we replace
+it entirely and inject keypoint geometry directly into the
+state-space input. To our knowledge, however, Mamba-based
+matchers have not yet been integrated into a VO pipeline or
+evaluated in forest environments.
+B. Pose Estimation
+Given 2D–2D correspondences, classical VO estimates the
+essential matrix with minimal solvers such as the five-point
+algorithm [5] inside RANSAC and decomposes it into a
+rotation and a translation known only up to scale. These
+solvers are accurate given sufficient inliers, but the number
+of RANSAC iterations grows rapidly with the outlier ratio,
+and metric scale must come from additional sensors.
+Learning-based approaches replace part or all of this
+geometric stage. DeepVO [18] regresses pose end-to-end
+from raw image sequences with a recurrent network, but must
+learn geometry implicitly from appearance. DeepV2D [19]
+instead embeds geometry in a differentiable pipeline that
+alternates depth prediction and motion estimation. Tar-
+tanVO [20] mirrors the two-stage structure of classical VO,
+estimating dense optical flow and regressing the relative pose
+from it, and generalizes across datasets without fine-tuning.
+Both DeepV2D and TartanVO, however, recover translation
+only up to scale and require external alignment to produce
+metric trajectories.
+C. Visual Odometry in Forests
+Forests challenge both stages with repetitive bark and
+foliage textures, wind-driven motion, and abrupt illumination
+changes under the canopy. Existing UAV systems for forest
+flight largely rely on visual-inertial or LiDAR-based esti-
+mation [21], [22]. ForestVO [8], to our knowledge the first
+learning-based VO designed for forests, evaluates learned
+extractors and matchers on forest imagery and replaces
+TartanVO’s pose network with a Transformer that regresses
+metric 6-DoF pose from matched keypoints, trained on
+TartanAir [23] forest scenes. Its design, however, has three
+limitations: the matcher retains the quadratic cost of atten-
+tion, limiting onboard keypoint count; the pose Transformer
+imposes an arbitrary sequential order on the unordered
+correspondences and aggregates them by averaging, letting
+outliers weigh as much as inliers; and it regresses translation
+as a single vector, entangling direction with the unobservable
+scale. We address each of these limitations.
+III. METHODOLOGY
+We address monocular VO for UAVs in forest environ-
+ments. Given two consecutive RGB frames It and It+1,
+MonoS6VO estimates the 6-DoF relative camera motion
+
+
+Fig. 2: First, the Feature Matching module takes the image pair and performs sparse feature extraction and matching. The
+module’s output consists of a subset of predicted matches in the form of a relational matrix M ∈Np×2, where p is the total
+number of matches found; each row stores an index pair (i, j) referencing a keypoint pt
+i and its predicted corresponding point
+pt+1
+j
+, respectively. Subsequently, the subset M feeds into the Fourier Pose Decoder, which estimates the relative camera
+pose Pt+1
+t
+via linear regression, directly recovering translation and rotation while bypassing the need for auxiliary sensors
+to estimate scale.
+Pt+1
+t
+= (R,T), with R ∈SO(3) the relative rotation and
+T ∈R3 the metric relative translation. Our pipeline mirrors
+the two-stage structure of classical VO, which matches
+local features across frames and recovers motion from the
+correspondences, but replaces the geometric solver with a
+learned decoder that regresses metric motion directly. It thus
+comprises two components, the Feature Matching module
+and the Fourier Pose Decoder, as shown in Figure 2.
+A. Feature Matching
+The first stage establishes sparse correspondences between
+consecutive frames. A keypoint extractor computes local
+features independently in each image, and a learned matcher
+associates them by reasoning jointly over both sets. We
+use SuperPoint [13] as the extractor, as its sparse keypoints
+and compact descriptors suit low-latency applications while
+remaining discriminative. For each frame it produces:
+Ft = (dt
+i,pt
+i),
+∀i ∈{1,··· ,M}
+(1a)
+Ft+1 = (dt+1
+j
+,pt+1
+j
+),
+∀j ∈{1,··· ,N}
+(1b)
+where d ∈RD, D = 256, are visual descriptors and p = (u,v)
+are pixel coordinates.
+We propose SelectiveGlue (see Figure 3), a matcher that
+replaces intra-image self-attention with a selective state-
+space model [15] whose cost is linear in the number of
+keypoints.
+For frame It, SelectiveGlue normalizes each pt
+i to [−1,1]
+and maps it to a positional encoding via Learnable Fourier
+Features [24], with angles θt
+i,k = w⊤
+k pt
+i for learnable frequen-
+cies wk ∈R2, k = 1,...,D/2. Each angle is replicated over
+consecutive channel pairs so that the encoding can later be
+applied to the descriptor as a rotation, forming et
+i ∈R2×D:
+et
+i =
+[︄
+cosθt
+i,1
+cosθt
+i,1
+···
+cosθt
+i,D/2
+cosθt
+i,D/2
+sinθt
+i,1
+sinθt
+i,1
+···
+sinθt
+i,D/2
+sinθt
+i,D/2
+]︄
+,
+(2)
+whose rows et
+i,1 and et
+i,2 hold the cosine and sine terms,
+respectively.
+Fig. 3: Proposed matcher, SelectiveGlue. SuperPoint extracts
+the features Ft and Ft+1. SelectiveGlue aggregates intra-
+image context with linear time and memory cost using the
+GME module via RoPE and Selective State Space (S6).
+Then, a Cross-attention block aggregates inter-image con-
+text. Finally, the Matching Assignment module computes
+the correspondence probabilities by combining similarity
+and matchability scores with dual-softmax to generate the
+correspondence vector M ∈Np×2.
+Next, the Geometric-aware Mamba Encoder (GME) maps
+(dt
+i,et
+i) ↦→gt
+i, producing a descriptor that is anchored to its
+image position and carries the context of all other keypoints
+in the same image. The descriptor is linearly expanded and
+split into two complementary vectors,
+[xt
+i ; zt
+i] = Linear(dt
+i),
+xt
+i,zt
+i ∈RD
+.
+(3)
+Inspired by Mamba-3 [9] concepts, we fuse position into
+xt
+i using RoPE [25]:
+ˆxt
+i = xt
+i ⊙et
+i,1 +rot(xt
+i)⊙et
+i,2
+(4)
+where ⊙denotes the Hadamard product and the rot(·)
+operator inverts the order and sign of consecutive pairs in
+xt
+i. The geometrically anchored vector ˆxi passes through an
+activation function σ (SiLU [26]) and enters the Selective
+State Space (S6) block [15]. The recurrent equation that
+
+
+models the S6 block is described as follows:
+hk = ¯Akhk−1 + ¯Bkˆxt
+k
+(5a)
+yk = ¯Ckhk
+,
+(5b)
+where ¯Ak, ¯Bk, and ¯Ck are the learnable parameters, with
+Bk, Ck, and ∆k being input-dependent (ˆxt
+k), discretized via
+Zero-order Hold (ZOH, details in [15]). Since the S6 module
+operates sequentially, the vector ˆxt
+k represents the same
+descriptor ˆxt
+i, but reindexed by the time step k ∈{1,...,M}
+of the recurrent equation 5. The vector with local information
+zt
+i is unified with the geometry- and context-enriched output
+yt
+i by the Hadamard product:
+gi = yt
+i ⊙σ(zt
+i).
+(6)
+Finally, the original visual descriptor dt
+i is updated with
+global context as follows:
+dt,(l+1)
+i
+= dt,(l)
+i
++MLP
+(︂[︂
+dt,(l)
+i
+∥gt,(l)
+i
+]︂)︂
+,
+(7)
+where [· ∥·] denotes concatenation and the GELU-activated
+MLP [27] projects back to dimension D.
+The inter-image context aggregation Ωt
+i uses a symmetric
+bidirectional cross-attention mechanism [28], where, as in
+LightGlue [7], the similarity score between points from
+different images can be symmetrically expressed by the inner
+product:
+aIS
+i j = (kI
+i)⊤kS
+j = aSI
+ji .
+(8)
+where I is the reference image It and S is the opposite image
+It+1, such that S = {It,It+1}\I. The context is the weighted
+average of the opposite image descriptor projections:
+Ωt
+i = ∑
+j∈S
+αIS
+i j WvdS
+j,
+(9)
+where Wv is the linear projection matrix for values, and αIS
+ij
+is softmax j(aIS
+ij ) The update dt
+i is computed similarly to the
+GME.
+The assignment module combines a similarity matrix [6]
+and per-keypoint matchability [7] via dual-softmax [14] to
+predict mutual correspondence probabilities. We first define
+the similarity Si,j = Linear(dt
+i)TLinear(dt+1
+j
+), ∀(i, j) ∈It ×
+It+1, and the two directional softmax probabilities:
+P→
+ij =
+exp(Si j)
+∑k∈t+1 exp(Sik),
+P←
+i j =
+exp(Si j)
+∑k∈t exp(Sk j)
+(10)
+where P→
+ij
+normalizes along row i (softmax over candi-
+dates in It+1) and P←
+i j normalizes along column j (softmax
+over candidates in It). The mutual correspondence probabil-
+ity is then:
+Pi j = βt
+i βt+1
+j
+P→
+i j P←
+i j
+(11)
+where
+βt
+i = Sigmoid(Linear(dt
+i)) ∈[0,1]
+and
+βt+1
+j
+=
+Sigmoid(Linear(dt+1
+j
+)) ∈[0,1]
+denote
+the
+matchability
+scores of each keypoint. A validation threshold τ is used
+to filter the final set of corresponding pairs into the matrix
+M ∈Np×2.
+B. Fourier Pose Decoder
+Since 2D–2D correspondences constrain translation only
+up to scale, the metric magnitude cannot be observed from
+geometry. Following ForestVO [8], we learn it as a prior
+over scene depth and camera motion from the training
+distribution. Our Fourier Pose Decoder (Fig. 4) takes the
+SelectiveGlue matches between t and t + 1, embeds their
+coordinates and 2D displacements with Learnable Fourier
+features, refines them via a Transformer, and aggregates
+inliers through attention pooling to regress 6D rotation, unit
+translation direction, and metric scale directly.
+We define the module’s input as C ∈Rp×6, obtained by in-
+dexing the keypoints pt
+i = (ui,vi) and pt+1
+j
+= (uj,v j) through
+the pairs (i, j) ∈M predicted by the Feature Matching mod-
+ule, and concatenating them with the relative displacement
+of the correspondence, such that each row
+ck = [ui, vi, u j, v j, ∆uk, ∆vk ] ∈R6
+,
+(12)
+with (∆uk,∆vk) = (uj −ui, vj −vi), injects a spatial displace-
+ment bias without requiring the model to implicitly learn it
+from the absolute coordinates. Each ck is projected into a
+latent space by an MLP µ(·), with µ(ck) ∈Rd.
+Fig. 4: Architecture of the Fourier Pose Decoder. The coor-
+dinates (ui,vi,u j,v j) are encoded by the Learnable Fourier
+Encoding (LFE) module and added to the displacement
+(∆uk,∆vk), feeding a self-attention Transformer. The Atten-
+tion Pooling filters outliers and generates ϕ′, used by three
+regression heads to estimate the scale s, direction ˆt, and
+rotation R, composing Pt+1
+t
+= (T,R).
+Since C is invariant to the permutation of its rows,
+a sequential positional encoding—such as the one from
+ForestVO’s Pose Transformer [8]—would impose an arbi-
+trary order on the data. Instead, we propose a Learnable
+Fourier Encoding (LFE) over the absolute coordinates qk =
+(ui,vi,u j,v j) ∈R4,
+γ(qk) =
+[︁
+sin(2π qkW), cos(2π qkW)
+]︁
+,
+(13)
+
+
+where W ∈R4×d/2 is a trainable frequency matrix, W ∼
+N (0,ς2), whose learnable nature allows the model to adjust
+the spatial resolution of the encoding from the training data,
+rather than fixing it a priori. The final representation of
+each correspondence combines the token embedding with
+the positional encoding,
+zk = µ(ck)+γ(qk)
+,
+(14)
+which
+is
+then
+contextualized
+by
+a
+Transformer
+en-
+coder
+with
+L = 4
+self-attention
+layers,
+{hk}p
+k=1 =
+TransformerEncoder
+(︁
+{zk}p
+k=1
+)︁
+.
+Unlike ForestVO [8], which aggregates the representations
+by simple averaging, we apply an Attention Pooling mecha-
+nism: an inlier score wk is assigned to each correspondence
+through an MLP ρ(·), normalized via softmax,
+wk =
+exp
+(︁
+ρ(hk)
+)︁
+∑p
+l=1 exp
+(︁
+ρ(hl)
+)︁
+,
+(15)
+functioning simultaneously as an aggregation weight and
+a soft inlier score, which allows for the active filtering
+of outliers. The global scene vector is obtained by ϕ =
+∑p
+k=1 wk hk, refined by an MLP τ(·) into ϕ′ = τ(ϕ) ∈Rd.
+The relative rotation is directly regressed from ϕ′ in the
+continuous 6D representation [29], r =Wr ϕ′ ∈R6, converted
+to R ∈SO(3) via Gram-Schmidt orthonormalization.
+For the translation, instead of regressing the vector t ∈R3
+directly as in ForestVO [8], we decouple the prediction into a
+unit direction ˆt and a scalar magnitude s, given the scale un-
+observability inherent to 2D-2D monocular correspondences:
+ˆt = Wd ϕ′
+∥Wd ϕ′∥
+,
+s = exp
+(︁
+Ws ϕ′)︁
+,
+(16)
+with the final translation given by T = sˆt. This factoriza-
+tion mathematically resolves the scale ambiguity, since the
+network optimizes direction and magnitude independently,
+rather than regressing a composite and ill-conditioned quan-
+tity directly from the 2D-2D correspondences.
+C. Supervised Training
+The system is trained in two stages: SelectiveGlue first,
+then the Fourier Pose Decoder on its output. The workstation
+used for the experiments is equipped with Ryzen 9 7900,
+64 GB of RAM, and RTX 4070 Ti Super with 16 GB of
+VRAM.
+1) SelectiveGlue: Following [6], [7], we pre-train on
+synthetic homographies and fine-tune on real scenes, both in
+Glue-Factory [7], [30]. Pre-training uses Revisiting Oxford
+and Paris [31] (40k/3k train/val images) for 40 epochs with
+batch size 32, learning rate 10−4, and 10× exponential
+decay from epoch 20; 512 SuperPoint features are extracted
+per image and pairs with reprojection error above 3 px
+are labelled incorrect. Fine-tuning uses MegaDepth [32],
+whose SfM and multi-view-stereo depth provides ground-
+truth correspondences, for 40 epochs with batch size 16,
+learning rate 10−5, and the same decay schedule; because the
+depth maps are incomplete and contain occlusions, matches
+with Sampson error above 5 px are treated as outliers.
+In both stages the assignment P is supervised by the
+ground-truth correspondences M between the two views, A
+and B. As in LightGlue, we minimize the negative log-
+likelihood of the assignment at every layer ℓ,
+loss = −1
+L ∑
+ℓ
+(︄
+1
+|M| ∑
+(i,j)∈M
+log ℓPij
++ 1
+2| ¯A| ∑
+i∈¯A
+log
+(︂
+1−ℓβ A
+i
+)︂
++ 1
+2| ¯B| ∑
+j∈¯B
+log
+(︂
+1−ℓβ B
+j
+)︂)︄
+.
+(17)
+where ¯A and ¯B are the keypoints of each image labelled
+unmatched and ℓβ is the matchability predicted at layer ℓ.
+2) Fourier Pose Decoder: The Fourier Pose Decoder is
+trained end-to-end on the set of correspondences extracted
+by the feature matching module, using the Adam optimizer
+with a learning rate of 1×10−3 and a weight decay of 1×
+10−5, for 10 epochs and a batch size of 16. We train on
+synthetic scene sequences from TartanAir: Gascola, Season
+Forest, and Season Forest Winter, split into 75k and 13k
+images for training and validation, respectively.
+The loss function combines five terms. The rotation loss
+Lr is supervised by the geodesic distance in SO(3) between
+the predicted matrix R and the ground truth matrix R∗
+provided by TartanAir [23], thereby avoiding direct penal-
+ization of the 6D representation. The translation loss Lt is
+supervised separately in direction, via cosine similarity, and
+in magnitude, via L1 error in a logarithmic scale.
+Additionally, we incorporate two auxiliary terms that
+anchor the prediction directly to the geometric observations.
+The first, Le, is an epipolar loss weighted by the inlier scores
+wk from the Attention Pooling, defined over the Sampson
+distance dk between each correspondence k and the essential
+matrix derived from the predicted pose:
+Le = ∑p
+k=1 wk log
+(︁
+1+dk/ε
+)︁
+∑p
+k=1 wk
+.
+(18)
+The second term, Lin, is a binary cross-entropy loss that
+directly supervises the scores wk using inlier/outlier labels.
+We obtain these labels by applying a threshold to the same
+Sampson distance, computed here between the correspon-
+dences and the ground-truth pose.
+The two main terms, Lr and Lt, are combined using ho-
+moscedastic uncertainty weighting [33], removing the need
+for manual tuning between rotation and translation. The two
+auxiliary geometric terms, Le and Lin, are added with fixed
+weights (0.1 and 0.5, respectively), determined empirically:
+Ltotal = e−κrLr +κr +e−κtLt +κt +0.1Le +0.5Lin , (19)
+where κr and κt are learnable scalar log-variance parameters,
+optimized jointly with the rest of the model parameters.
+IV. EXPERIMENTS
+We evaluate our method on relative pose estimation tasks
+using two datasets, one synthetic and one real-world, to
+
+
+measure frame-to-frame matching quality. We then evaluated
+the full system (MonoS6VO) on synthetic forest trajectories
+from the TartanAir dataset and real-world flights conducted
+by us to report UAV tracking metrics. For all experiments,
+we utilized the left camera sensor frames from the datasets
+to simulate a monocular camera setup.
+A. Relative pose estimation
+SelectiveGlue was evaluated on the synthetic scene se-
+quences from TartanAir: Gascola Easy P008, Gascola Hard
+P009, Seasons Forest Easy P011, Seasons Forest Hard P006,
+Seasons Forest Winter Easy P009, and Seasons Forest Winter
+Hard P018. Additionally, we used the real-world scenes
+S01_13Hz, S02_13Hz, and W01_13Hz from the FinnForest
+dataset [34].
+We report the Area Under the Curve (AUC) of the cumu-
+lative error using LO-RANSAC with LM-refinement [35],
+decomposed into rotation and translation. We compute pose
+error as the maximum angular error between rotation and
+translation and report its AUC at thresholds of 5o, 10o, and
+20o.
+We compared our SelectiveGlue against the following
+matching methods: Nearest-Neighbor (NN), SuperGlue [6],
+LightGlue [7], and ForestGlue [8]. Table I presents the results
+using 2048 SuperPoint features.
+Our method outperformed all compared methods in terms
+of AUC metrics on both TartanAir and FinnForest across all
+three thresholds (5°, 10°, 20°). Compared to ForestGlue on
+TartanAir, it achieved significant gains at the 5° AUC thresh-
+old, scoring 0.7567 against 0.7147. In addition to higher
+pose quality, it showed superior computational performance,
+reaching nearly twice the FPS of ForestGlue (30 vs. 17)
+and LightGlue (30 vs. 20), trailing only NN (45 FPS), the
+simplest and least accurate method. The results on FinnForest
+were similar across all methods. This is due to the nature
+of the frames in this dataset, which has a high frame rate
+and generates less challenging image pairs with significant
+overlap. Even so, our SelectiveGlue managed to achieve
+better results than the other methods across all metrics.
+TABLE I: AUC metrics in TartanAir and FinnForest scenes
+for different state-of-the-art feature matching methods using
+2048 SuperPoint features. The best, second-best, and third-
+best results are highlighted in bold (1st), underlined (2nd),
+and italic (3rd).
+Method
+TartanAir
+FinnForest
+Runtime (FPS) ↑
+LO-RANSAC AUC
+LO-RANSAC AUC
+5◦/ 10◦/ 20◦
+5◦/ 10◦/ 20◦
+NN
+0.7008 / 0.7948 / 0.8549
+0.3698 / 0.6553 / 0.8100
+45
+SuperGlue
+0.7182 / 0.8088 / 0.8654
+0.3698 / 0.6552 / 0.8098
+16
+LightGlue
+0.7162 / 0.8093 / 0.8703
+0.3696 / 0.6551 / 0.8098
+20
+ForestGlue
+0.7147 / 0.8068 / 0.8627
+0.3696 / 0.6552 / 0.8101
+17
+SelectiveGlue (Our)
+0.7567 / 0.8362 / 0.8833
+0.3710 / 0.6584 / 0.8147
+30
+B. Tracking in synthetic scenes
+We evaluated MonoS6VO (SelectiveGlue + Fourier Pose
+Decoder) on its ability to estimate UAV displacement in
+the same synthetic TartanAir scenes reported in Table I.
+Following the experimental setup of ForestVO [8], we report
+the Relative Pose Error (RPE) for translation and rotation,
+KITTI scores, which measure translational and rotational
+drift (%) and (°/m), respectively, averaged over subsequences
+of varying length, and the Absolute Trajectory Error (ATE) to
+measure the global consistency of the estimated trajectories.
+We compare our method against other visual odometry
+approaches that rely purely on optical sensors in a monoc-
+ular setup. Specifically, MonoS6VO is compared to the
+learning-based baselines DeepV2D [19], TartanVO [20], and
+ForestVO [8]. Both MonoS6VO and ForestVO utilize 2048
+SuperPoint features. Table II reports the mean and standard
+deviation of the odometry metrics.
+TABLE II: Mean and Standard Deviation of Visual Odometry
+metrics for the evaluated methods on TartanAir synthetic
+scenes. The best result is highlighted in bold and the second
+best is underlined.
+Method
+RPE ↓
+KITTI ↓
+ATE ↓
+∆t (m)
+∆r (◦)
+∆t (%)
+∆r (◦/m)
+(m)
+DeepV2D
+26.08 ± 12.42
+1.50 ± 0.48
+0.87 ± 0.08
+4.35 ± 0.82
+16.70 ± 7.70
+TartanVO
+71.29 ± 44.02
+0.11 ± 0.07
+2.20 ± 0.53
+0.21 ± 0.05
+60.11 ± 37.05
+ForestVO
+20.04 ± 14.04
+1.12 ± 0.43
+0.39 ± 0.10
+2.35 ± 0.67
+11.86 ± 8.15
+MonoS6VO (Our)
+10.89 ± 6.80
+0.45 ± 0.21
+0.25 ± 0.06
+1.00 ± 0.37
+7.32 ± 4.40
+MonoS6VO outperformed ForestVO across most odome-
+try metrics on the synthetic TartanAir scenes. It reduced the
+translational RPE from 20.04 m to 10.89 m and the rotational
+RPE from 1.12o to 0.45o. For KITTI scores, translational
+drift dropped from 0.39% to 0.25%, while rotational drift
+decreased from 2.35o/m to 1.00o/m. The ATE was reduced
+from 11.86 m to 7.32 m, indicating globally more consistent
+trajectories. TartanVO attains lower rotational RPE (0.11◦
+vs. 0.45◦) via dense optical flow and up-to-scale training,
+whereas MonoS6VO achieves far better translation and ATE
+(7.32 m vs. 60.11 m) without external scale alignment. Our
+method directly estimates the metric scale of the trajectory
+without relying on IMU, LiDAR, or stereo cameras, unlike
+approaches that frequently require additional sensors to re-
+solve the scale ambiguity inherent in monocular odometry.
+C. Real flight in forest environment
+We conducted real-world flights in a forest environment
+using a Holybro x500v2 UAV equipped with an F9P M10
+GPS and a pre-calibrated Zed camera. Five different flights
+were performed, and subsequently, in an offline step, the GPS
+data was processed to generate the poses following the struc-
+ture of the TartanAir datasets [23]. Flights were conducted
+under clear skies with stable GPS reception and no nearby
+obstructions to generate pseudo-ground-truth, however, nom-
+inal standalone GNSS accuracy (∼1–3 m) sets an uncertainty
+floor on the reported ATE. Four flights and some samples
+from the FinnForest dataset, totaling 7k images, were used
+for domain adaptation of the Fourier Pose Decoder to real-
+world scenes. The decoder was trained for an additional
+15 epochs with a learning rate of 10−5. The performance
+of MonoS6VO was compared with the Zed camera SDK
+
+
+VO and with ForestVO, which was adapted to real scenes
+following the same procedure as our method. The results are
+presented in Table III and correspond to the flight trajectory
+in Figure 1a.
+TABLE III: Visual Odometry metrics for the evaluated meth-
+ods on real-world forest environment flights. The best result
+is highlighted in bold and the second best is underlined.
+For the Zed VO we just used the left image to simulate
+monocular camera.
+Method
+RPE ↓
+KITTI ↓
+ATE ↓
+∆t (m)
+∆r (◦)
+∆t (%)
+∆r (◦/m)
+(m)
+ZED-SDK-VO
+5.22
+0.19
+0.20
+0.56
+4.51
+ForestVO
+17.28
+1.61
+0.55
+4.63
+16.21
+MonoS6VO (Our)
+3.82
+0.26
+0.23
+0.88
+2.59
+MonoS6VO maintains competitive performance with the
+commercial ZED-SDK-VO solution, achieving a lower abso-
+lute trajectory error (ATE) even when trained with a small set
+of images. Compared to the ForestVO baseline, we achieved
+superior results across all metrics.
+D. Ablation study
+We validated our design decisions through an ablation
+study on the Season Forest Hard P006 scene, comparing
+different MonoS6VO configurations against ForestVO, which
+is the baseline with a pipeline closest to our method. i) The
+first configuration consisted of replacing SelectiveGlue with
+ForestGlue (ForestVO Matcher); ii) the second maintained
+SelectiveGlue but integrated the Pose Transformer (ForestVO
+Decoder) instead of the Fourier Pose Decoder; iii) finally, we
+investigated the use of SelectiveGlue with the DeepVO pose
+estimator. Table IV reports results for FPS, odometry metrics,
+and feature-matching efficiency.
+TABLE IV: Ablation study for different MonoS6VO config-
+urations evaluated on the Seasons Forest Hard P006 scene.
+Variations
+FPS ↑
+Visual Odometry Metrics
+Matching
+RPE ↓
+KITTI ↓
+ATE ↓
+VRAM (GB) ↓
+GFLOPs ↓
+∆t(m)/∆r(◦)
+∆t(%)/∆r(◦/m)
+(m)
+ForestVO
+18.78
+6.17 / 0.68
+0.33 / 2.16
+3.75
+0.340
+333.99
+MonoS6VO (Our)
+25.89
+3.73 / 0.18
+0.22 / 0.62
+2.97
+0.217
+248.23
+i) ForestGlue
+15.46
+5.64 / 0.33
+0.29 / 1.24
+4.40
+0.355
+333.99
+ii) ForestVO Decoder
+27.52
+5.65 / 0.77
+0.34 / 2.45
+3.28
+0.203
+248.23
+iii) DeepVO Decoder
+23.51
+9.73 / 1.42
+0.62 / 4.77
+7.21
+0.217
+248.23
+The ablation study demonstrates that each component
+of MonoS6VO contributes to the overall performance, out-
+performing ForestVO across almost all metrics. The full
+configuration achieved the lowest RPE, KITTI scores, and
+ATE, along with lower VRAM consumption and fewer
+GFLOPs, reaching a frame rate nearly 38% higher than
+ForestVO (25.89 vs. 18.78 FPS). Replacing SelectiveGlue
+with ForestGlue worsened accuracy and reduced the frame
+rate to 15.46 FPS. Swapping the Fourier Pose Decoder for the
+ForestVO Decoder increased FPS but significantly degraded
+odometry performance. Note that MonoS6VO, ForestVO
+Decoder, and DeepVO Decoder share identical GFLOPs
+(248.23), since these three configurations differ only in the
+pose decoder while using the same SelectiveGlue matcher.
+The matching stage dominates the reported computational
+cost, so changes restricted to the decoder do not alter it.
+The DeepVO decoder yielded the worst overall performance,
+validating the design choices made for MonoS6VO.
+V. CONCLUSION
+Monocular VO in forests has been limited by two costs:
+matching robustly against repetitive texture requires many
+keypoints, which attention-based matchers cannot afford
+onboard, and monocular geometry leaves the metric scale
+unobservable. MonoS6VO shows that neither cost is fun-
+damental. Replacing intra-image self-attention with a se-
+lective state-space model preserves the accuracy that made
+learned matchers attractive while removing the quadratic
+term that made them impractical on UAV hardware, and
+treating correspondences as an unordered set with outlier-
+aware pooling lets a lightweight decoder recover metric
+motion from geometry alone, with no IMU, LiDAR, or
+stereo camera. The result is a camera-only estimator that
+outperforms the previous forest-specific baseline on both
+accuracy and efficiency, and that can serve directly as the
+visual front end of a larger state-estimation stack.
+The metric scale is learned as a prior from the training
+camera and motion distribution, so transferring the method to
+a new platform requires adapting it. We plan to develop rapid,
+potentially online, fine-tuning on real-flight data, and to fuse
+an IMU, which would both anchor the metric scale and add
+robustness during aggressive maneuvers. A further direction
+is a linear inter-image stage, extending the efficiency gains
+of SelectiveGlue to the full matcher.
+REFERENCES
+[1]
+C. Torresan et al., “Forestry applications of UAVs in
+Europe: A review,” Int. J. Remote Sens., vol. 38, no. 8–
+10, pp. 2427–2447, 2017.
+[2]
+Y. Tian et al., “Search and rescue under the forest
+canopy using multiple UAVs,” Int. J. Robot. Res.,
+vol. 39, no. 10–11, pp. 1201–1221, 2020.
+[3]
+H. Kaartinen et al., “Accuracy of kinematic position-
+ing using global satellite navigation systems under
+forest canopies,” Forests, vol. 6, no. 9, pp. 3218–3236,
+2015.
+[4]
+T. Qin, P. Li, and S. Shen, “VINS-Mono: A robust and
+versatile monocular visual-inertial state estimator,”
+IEEE Trans. Robot., vol. 34, no. 4, pp. 1004–1020,
+2018.
+[5]
+D. Nistér, O. Naroditsky, and J. Bergen, “Visual odom-
+etry,” in Proc. IEEE Comput. Soc. Conf. Comput. Vis.
+Pattern Recognit. (CVPR), vol. 1, 2004, pp. 652–659.
+[6]
+P.-E. Sarlin, D. DeTone, T. Malisiewicz, and A.
+Rabinovich, “SuperGlue: Learning feature matching
+with graph neural networks,” in Proc. IEEE/CVF
+Conf. Comput. Vis. Pattern Recognit. (CVPR), 2020,
+pp. 4938–4947.
+
+
+[7]
+P. Lindenberger, P.-E. Sarlin, and M. Pollefeys, “Light-
+Glue: Local feature matching at light speed,” in Proc.
+IEEE/CVF Int. Conf. Comput. Vis. (ICCV), 2023,
+pp. 17 627–17 638.
+[8]
+T. Pritchard, S. Ijaz, R. Clark, and B. B. Kocer,
+“ForestVO: Enhancing visual odometry in forest en-
+vironments through ForestGlue,” IEEE Robot. Autom.
+Lett., vol. 10, no. 6, pp. 5233–5240, 2025.
+[9]
+A. Lahoti et al., “Mamba-3: Improved sequence mod-
+eling using state space principles,” in Proc. Int. Conf.
+Learn. Representations (ICLR), 2026.
+[10]
+K. Ryoo, H. Lim, and H. Myung, “MambaGlue: Fast
+and robust local feature matching with Mamba,” in
+Proc. IEEE Int. Conf. Robot. Autom. (ICRA), 2025,
+pp. 5758–5765.
+[11]
+R. Mur-Artal, J. M. M. Montiel, and J. D. Tardós,
+“ORB-SLAM: A versatile and accurate monocular
+SLAM system,” IEEE Trans. Robot., vol. 31, no. 5,
+pp. 1147–1163, 2015.
+[12]
+J. Engel, V. Koltun, and D. Cremers, “Direct sparse
+odometry,” IEEE Trans. Pattern Anal. Mach. Intell.,
+vol. 40, no. 3, pp. 611–625, 2018.
+[13]
+D. DeTone, T. Malisiewicz, and A. Rabinovich,
+“SuperPoint: Self-supervised interest point detection
+and description,” in Proc. IEEE/CVF Conf. Comput.
+Vis. Pattern Recognit. Workshops (CVPRW), 2018,
+pp. 224–236.
+[14]
+J. Sun, Z. Shen, Y. Wang, H. Bao, and X. Zhou,
+“LoFTR: Detector-free local feature matching with
+transformers,” in Proc. IEEE/CVF Conf. Comput. Vis.
+Pattern Recognit. (CVPR), 2021, pp. 8922–8931.
+[15]
+A. Gu and T. Dao, “Mamba: Linear-time sequence
+modeling with selective state spaces,” in Proc. Conf.
+Lang. Model. (COLM), 2024.
+[16]
+X. Lu and S. Du, “JamMa: Ultra-lightweight local fea-
+ture matching with joint Mamba,” in Proc. IEEE/CVF
+Conf. Comput. Vis. Pattern Recognit. (CVPR), 2025,
+pp. 14 934–14 943.
+[17]
+A. Hatamizadeh and J. Kautz, “MambaVision: A hy-
+brid Mamba-Transformer vision backbone,” in Proc.
+IEEE/CVF Conf. Comput. Vis. Pattern Recognit.
+(CVPR), 2025, pp. 25 261–25 270.
+[18]
+S. Wang, R. Clark, H. Wen, and N. Trigoni, “DeepVO:
+Towards end-to-end visual odometry with deep recur-
+rent convolutional neural networks,” in Proc. IEEE Int.
+Conf. Robot. Autom. (ICRA), 2017, pp. 2043–2050.
+[19]
+Z. Teed and J. Deng, “DeepV2D: Video to depth
+with differentiable structure from motion,” in Proc.
+Int. Conf. Learn. Representations (ICLR), 2020.
+[20]
+W. Wang, Y. Hu, and S. Scherer, “TartanVO: A gen-
+eralizable learning-based VO,” in Proc. Conf. Robot
+Learn. (CoRL), 2021, pp. 1761–1772.
+[21]
+X. Liu et al., “Large-scale autonomous flight with
+real-time semantic SLAM under dense forest canopy,”
+IEEE Robot. Autom. Lett., vol. 7, no. 2, pp. 5512–
+5519, 2022.
+[22]
+S. W. Chen et al., “SLOAM: Semantic lidar odom-
+etry and mapping for forest inventory,” IEEE Robot.
+Autom. Lett., vol. 5, no. 2, pp. 612–619, 2020.
+[23]
+W. Wang et al., “TartanAir: A dataset to push the
+limits of visual SLAM,” in Proc. IEEE/RSJ Int. Conf.
+Intell. Robots Syst. (IROS), 2020, pp. 4909–4916.
+[24]
+Y. Li, S. Si, G. Li, C.-J. Hsieh, and S. Bengio, “Learn-
+able Fourier features for multi-dimensional spatial po-
+sitional encoding,” in Proc. Adv. Neural Inf. Process.
+Syst. (NeurIPS), vol. 34, 2021, pp. 15 816–15 829.
+[25]
+J. Su, M. Ahmed, Y. Lu, S. Pan, W. Bo, and
+Y. Liu, “RoFormer: Enhanced transformer with ro-
+tary position embedding,” Neurocomputing, vol. 568,
+p. 127 063, 2024.
+[26]
+S. Elfwing, E. Uchibe, and K. Doya, “Sigmoid-
+weighted linear units for neural network function ap-
+proximation in reinforcement learning,” Neural Netw.,
+vol. 107, pp. 3–11, 2018.
+[27]
+D. Hendrycks and K. Gimpel, “Bridging nonlinearities
+and stochastic regularizers with gaussian error linear
+units,” in International Conference on Learning Rep-
+resentations - ICLR, 2017.
+[28]
+M. Hiller, K. A. Ehinger, and T. Drummond, “Per-
+ceiving longer sequences with bi-directional cross-
+attention transformers,” in Proc. Adv. Neural Inf.
+Process. Syst. (NeurIPS), vol. 37, 2024, pp. 94 097–
+94 129.
+[29]
+Y. Zhou, C. Barnes, J. Lu, J. Yang, and H. Li, “On
+the continuity of rotation representations in neural
+networks,” in Proc. IEEE/CVF Conf. Comput. Vis.
+Pattern Recognit. (CVPR), 2019, pp. 5745–5754.
+[30]
+R. Pautrat, I. Suárez, Y. Yu, M. Pollefeys, and V. Lars-
+son, “GlueStick: Robust image matching by sticking
+points and lines together,” in Proc. IEEE/CVF Int.
+Conf. Comput. Vis. (ICCV), 2023, pp. 9706–9716.
+[31]
+F. Radenovi´c, A. Iscen, G. Tolias, Y. Avrithis, and
+O. Chum, “Revisiting Oxford and Paris: Large-scale
+image retrieval benchmarking,” in Proc. IEEE/CVF
+Conf. Comput. Vis. Pattern Recognit. (CVPR), 2018,
+pp. 5706–5715.
+[32]
+Z. Li and N. Snavely, “MegaDepth: Learning single-
+view depth prediction from Internet photos,” in Proc.
+IEEE/CVF Conf. Comput. Vis. Pattern Recognit.
+(CVPR), 2018, pp. 2041–2050.
+[33]
+A. Kendall, Y. Gal, and R. Cipolla, “Multi-task learn-
+ing using uncertainty to weigh losses for scene geome-
+try and semantics,” in Proc. IEEE/CVF Conf. Comput.
+Vis. Pattern Recognit. (CVPR), 2018, pp. 7482–7491.
+[34]
+I. Ali et al., “FinnForest dataset: A forest landscape
+for visual SLAM,” Robot. Auton. Syst., vol. 132,
+p. 103 610, 2020.
+[35]
+V. Larsson and contributors. “PoseLib: Minimal
+solvers for camera pose estimation. ”[Online]. Avail-
+able: https : / / github . com / vlarsson /
+PoseLib

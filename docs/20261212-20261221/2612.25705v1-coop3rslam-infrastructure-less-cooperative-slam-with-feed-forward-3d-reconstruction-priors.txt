@@ -1,0 +1,2064 @@
+Coop3rSLAM: Infrastructure-less Cooperative SLAM with
+Feed-forward 3D Reconstruction Priors
+Justin Yue1, Anatulya Nandi2, Neda Farahmandi1, Stanley Lew1, Xiang Chen3,
+Jiasi Chen3, Srikanth V. Krishnamurthy1, Hang Qiu1
+1University of California, Riverside
+2University of Illinois Urbana-Champaign
+3University of Michigan
+{jyue009,nfara011,slew013,krish,hangq}@ucr.edu,nandi6@illinois.edu,{xiangch,jiasi}@umich.edu
+Abstract
+Cooperative simultaneous localization and mapping (C-SLAM) un-
+derpins emerging multi-agent applications such as collaborative
+AR/VR and multi-agent robotics. While decentralized C-SLAM re-
+moves the reliance on central infrastructure, existing systems typi-
+cally exchange sparse visual features over peer-to-peer links and
+rely on coupled joint pose graph optimization (PGO), where noisy
+inter-agent constraints can compound errors and deform locally
+consistent maps. In this paper, we present Coop3rSLAM, a decen-
+tralized, infrastructure-less monocular cooperative SLAM frame-
+work powered by dense 3D reconstruction priors from vision foun-
+dation models. Rather than coupling peer trajectories all together
+in a joint PGO, Coop3rSLAM decouples local trajectory optimiza-
+tion from inter-agent alignment: first, incoming peer keyframes
+are relocalized directly into each receiver’s local map, turning the
+subsequent multi-agent merging and alignment step into a light-
+weight direct correspondence problem. To remain practical over
+peer-to-peer links, Coop3rSLAM further combines selective shar-
+ing with compression to minimize transmitted feature payloads.
+Evaluation on a public benchmark demonstrates that Coop3rSLAM
+achieves the lowest overall error (5.80 cm ATE RMSE), improving
+global map accuracy by 32.3%–65.7% over decentralized baselines
+while matching or surpassing centralized systems with 2.7×–43.2×
+lower data transmission. On real-world benchmarks, Coop3rSLAM
+further reduces error by 85.9% over a commercial method, while
+our four-agent prototype incurs minimal overhead of 0.7 GB more
+GPU memory at 8.6 FPS.
+1
+Introduction
+Cooperative simultaneous localization and mapping (C-SLAM)
+enables multiple agents to collaboratively construct and localize
+within a shared map of an environment. Such capabilities help es-
+tablish the correspondence between individual agents’ scene under-
+standings that is critical to a broad range of applications, including
+multi-robot exploration, infrastructure inspection, and multi-user
+mixed reality (XR). The precision of the common global frame, and
+in turn the established correspondences, often determines the qual-
+ity of these applications (e.g., whether the position of a common XR
+object can be rendered consistently across different user headsets).
+Conventional C-SLAM approaches [2, 7, 39, 50] and commercial
+solutions [18] rely heavily on a centralized architecture, where an
+edge or cloud server maintains a global map or global anchors, col-
+lects new observations from each agent via stable high-throughput
+connections, and performs heavy global pose graph optimizations
+(PGO) to refine all agents’ maps. However, pre-existing maps, net-
+work connections to a remote server, and compute resources may
+not always be available, and they limit deployable scenarios. It is de-
+sirable to remove these dependencies and establish collaboration in
+an on-demand fashion. Distributed C-SLAM approaches [1, 10, 24,
+25] eliminate these dependencies by leveraging peer-to-peer (P2P)
+connections to exchange sparse feature descriptors judiciously for
+global PGO to obtain agent poses in a shared map.
+Key Challenge: Local Drift and Coupled Global PGO. Existing
+decentralized C-SLAM systems [10, 11, 24, 25, 49] exchange sparse
+visual features such as ORB, SIFT, and SURF [6, 28, 37] to recognize
+common places and estimate relative poses between agents. These
+features match well between nearby frames of one camera, but lack
+3D geometry, so matching often fails when two agents observe the
+same region from different viewpoints, yielding few or noisy cross-
+agent constraints [26, 44, 53]. Learned place recognition and feature
+matching [4, 38] improve appearance matching across viewpoints,
+but still do not recover dense 3D geometry. Meanwhile, small errors
+in each agent’s frame-to-frame tracking accumulate into trajectory
+drift, which is why prior systems add additional sensors (stereo
+cameras and calibrated IMUs [10, 49]) or offload heavy global opti-
+mization to a server [36, 39]. Finally, all cross-agent constraints feed
+a single optimization shared by every agent (coupled global PGO),
+where errors from one agent can spread to all [26]. Outlier rejec-
+tion, such as pairwise consistency maximization (PCM) [25, 30] and
+graduated non-convexity (GNC) [10, 51], removes gross errors, but
+any inaccurate constraint that survives still pulls on every agent’s
+map, leading to high run-to-run variance and map deformation.
+Our Insight: Direct Correspondences for Map Alignment.
+Our key idea is to decouple local trajectory optimization from inter-
+agent map alignment. Unlike prior C-SLAM systems [10, 24, 36, 39]
+that jointly optimize all agents’ local trajectories and inter-agent
+constraints in a single coupled PGO, each Coop3rSLAM agent
+maintains its own local map and directly relocalizes incoming peer
+keyframes against as many overlapping local observations as possi-
+ble, refining their poses within its local map. Next, because each
+relocalized keyframe now has an estimated pose in both its owner’s
+coordinate frame and the receiving peer’s coordinate frame, multi-
+agent merging becomes a direct correspondence formulation. This
+formulation first yields a strong rigid Sim(3) alignment prior across
+agents, and then initializes a controlled deformable alignment stage
+that allows trajectories to adjust for residual local drifts, avoiding
+the severe map distortion of typical cold-started, coupled joint PGO.
+This decoupled design is made practical by recent vision foun-
+dation models such as MASt3R [27], which provide strong feed-
+forward dense 3D reconstruction and visual relocalization priors
+directly from monocular imagery. While recent works have lever-
+aged these priors to advance single-agent SLAM [15, 29, 34], we
+observe that they unlock two properties essential for decentralized
+arXiv:2612.25705v1  [cs.RO]  16 Dec 2026
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+C-SLAM: low-drift monocular local trajectories (reducing the need
+for stereo-inertial rigs or heavy global trajectory warping) and high-
+precision cross-viewpoint relocalization via dense 3D pointmap
+matching rather than brittle sparse descriptors. Together, these
+capabilities turn individual peer-frame relocalizations into reliable
+direct correspondences for holistic map alignment.
+Contributions. We present Coop3rSLAM, the first decentralized
+cooperative SLAM framework that leverages strong 3D reconstruc-
+tion priors to achieve state-of-the-art global map precision. In de-
+signing the framework, Coop3rSLAM makes the following contri-
+butions:
+• A decoupled C-SLAM framework that transforms a complicated
+global pose graph optimization problem into an elegant map
+alignment problem with quality correspondences.
+• A robust relocalization module that leverages feed-forward 3D
+reconstruction priors to generate only high-precision correspon-
+dences between agents’ trajectories.
+• A map-aware selective transmission policy that maximizes band-
+width efficiency while maintaining high precision relocalization.
+• A real-world prototype with an optimized feature codec, asyn-
+chronous pipelining, and memory management to run in real
+time over Wi-Fi Direct connections.
+We evaluate Coop3rSLAM on both public and real-world bench-
+marks against existing centralized and decentralized baselines. The
+results show that Coop3rSLAM can achieve 2.35 to 8.34 cm global
+map error on the EuRoC [8] dataset, achieving 32.3%–65.7% better
+accuracy over decentralized baselines while matching or surpass-
+ing centralized baselines with 2.7×-43.2× lower data transmission.
+While achieving SoTA results, a real-world Coop3rSLAM proto-
+type incurs minimal GPU memory overhead, 0.7 GB, and runs at
+8.6 FPS in four-agent groups compared to single-agent runs, and
+outperforms a commercial baseline by 85.9% on global map error.
+2
+Background and Motivation
+Collaborative Mapping in Mobile Systems. The core goal of
+cooperative SLAM (C-SLAM) is to establish a shared 6-DoF refer-
+ence frame across multiple agents so their maps and trajectories
+align accurately. In mobile and networked systems, existing ap-
+proaches fall along a spectrum of infrastructure and sensor assump-
+tions. Centralized edge- or cloud-assisted systems offload heavy
+map stitching and global optimization to a server, either streaming
+raw observations for server-side localization (e.g., Edge-SLAM [7],
+SLAM-Share [14]) or periodically uploading local sub-maps and
+keyframes for global merging (e.g., SwarmMap [50], CarMap [2],
+COVINS-G [36], CCM-SLAM [39]). Commercial alternatives (e.g.,
+Google Cloud Anchors [18]) reduce payload sizes by hosting sparse
+cloud anchors, but require a persistent server connection.
+Removing central infrastructure is essential for ad hoc C-SLAM
+applications such as robot exploration, multi-user XR, and vehicu-
+lar collaboration, but agents must then exchange map information
+directly over peer-to-peer (P2P) wireless links with limited, shared
+bandwidth. Existing decentralized C-SLAM systems [3, 10, 24] ex-
+change sparse features infrequently, trading bandwidth for accuracy.
+Dense 3D information that would make cross-agent matching more
+robust is much heavier, often exceeding the bandwidth limit. Other
+alternatives, such as Cappella [31], sidestep visual map sharing
+altogether by relying on ultra-wideband (UWB) ranging along-
+side visual-inertial odometry. Commercial P2P solutions like Apple
+ARKit [1] incur a heavy upfront transfer before interaction begins
+and cannot align regions explored beyond the initial transfer.
+Limitations of Decentralized C-SLAM. Decentralized robotic
+C-SLAM frameworks (e.g., Kimera-Multi [10], Swarm-SLAM [24],
+DOOR-SLAM [25]) enable continuous ad hoc exploration over P2P
+links, but face three intertwined bottlenecks for commodity mobile
+devices: (1) Sensor dependencies: relying on sparse 2D visual fea-
+tures lacks dense 3D geometric priors, pushing systems to require
+stereo rigs, IMUs, or LiDAR to maintain metric scale and accurate
+inter-agent constraints. (2) Coupled PGO scaling and fragility: as
+the number of agents and accumulated poses grows, distributed
+joint PGO becomes increasingly expensive [10, 45] and remains
+sensitive to local drift and outliers across the coupled pose graph.
+(3) Bandwidth–accuracy tension: exchanging rich visual or geomet-
+ric observations to improve cross-agent matching quickly saturates
+wireless P2P links, whereas overly aggressive sparsification de-
+grades alignment quality.
+3D Reconstruction Priors from Vision Foundation Models.
+Recent 3D vision foundation models such as MASt3R [27] offer a
+geometric prior for monocular C-SLAM. Given a pair of monocular
+RGB images (𝐼𝑖, 𝐼𝑗), MASt3R first extracts per-image patch tokens
+using a Vision Transformer (ViT) encoder, and then applies a sym-
+metric cross-attention decoder to regress dense 3D pointmaps (pixel-
+aligned point clouds) (𝑋𝑖,𝑋𝑗), pointmap confidences (𝐶𝑖,𝐶𝑗), local
+feature descriptors (𝐷𝑖, 𝐷𝑗), and descriptor confidences (𝑄𝑖,𝑄𝑗) in a
+shared coordinate frame. Due to ambiguous scale, MASt3R frames
+have poses defined in the Sim(3) manifold. Single-agent systems
+such as MASt3R-SLAM [34] leverage these dense geometric priors
+for accurate monocular tracking and visual relocalization. Crucially,
+because MASt3R’s encoder runs independently per keyframe while
+cross-view geometric matching occurs in the decoder, an agent
+can repurpose single-agent visual relocalization to be across peers:
+by transmitting compressed encoded representations of selected
+keyframes rather than raw sensor data or full 3D maps. A recip-
+ient can directly relocalize those frames into its own monocular
+map during the decoder step and obtain accurate cross-agent pose
+correspondences, setting the stage for map alignment.
+These priors, however, are built for a single agent: using them
+across agents requires relocalizing views that a peer captured from
+a different viewpoint, reconciling maps that each have their own
+scale and drift, and this process needs to be realized over limited
+P2P bandwidth (§3).
+3
+Coop3rSLAM Design
+3.1
+Overview
+Figure 1 depicts the end-to-end architecture of Coop3rSLAM. The
+local mapping module encapsulates modern single-agent visual
+SLAM, and Coop3rSLAM adds additional modules to enable co-
+operative SLAM. During runtime, a Coop3rSLAM agent trans-
+mits periodic beacons to discover peer agents. Upon establish-
+ing a connection, Coop3rSLAM agents broadcast compressed, en-
+coded keyframes to nearby agents. Received keyframes are denoted
+as shadow frames to differentiate them from the receiver’s local
+keyframes. Concurrently, agents also share shadow map messages,
+lightweight representations of their respective trajectories. Both
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+Coop3rSLAM Agent
+Peer
+Agents
+Local
+Mapping
+Orchestration
+Map-aware
+Selective Sharing
+Shadow Map
+Alignment
+Shadow
+Cache
+Shadow
+Frame
+Relocalization
+Keyframes
+Shadow
+Frames
+Maps &
+Constraints
+Aligned Shadow Maps
+Beacons
+Shadow
+Frames
+Shadow
+Maps
+Shadow
+Frames
+Shadow
+Maps
+Figure 1: Coop3rSLAM System Architecture. From Local Map-
+ping, Orchestration exchanges periodic beacons with peer
+agents for discovery and coordinates outgoing Shadow Maps
+and selectively shared Shadow Frames. Incoming shadow
+frames undergo Shadow Frame Relocalization in the local
+frame and are stored in the Shadow Cache. Shadow Map Align-
+ment uses cached shadow frames as constraints to align peer
+shadow maps into a unified reference frame, feeding the
+resulting Aligned Shadow Maps back to inform future Map-
+aware Selective Sharing within Orchestration.
+shadow frame and map messages are used for relocalization and
+map alignment in a decentralized manner. In our implementation,
+the local mapping reuses the 3D feed-forward reconstruction priors
+from MASt3R-SLAM [34] for visual odometry and local PGO. We
+detail Coop3rSLAM modules below.
+Shadow Frame Relocalization (§3.2). This module receives a
+shadow frame and attempts the process of relocalization, also re-
+ferred to as shadow relocalization. Each shadow frame proceeds
+through a candidate frame discovery phase and outlier rejection to
+ensure that only high-quality shadow frames are used for relocal-
+ization in the local map and hence to create inter-agent constraints,
+which are used for downstream shadow map alignment.
+Shadow Map Alignment (§3.3). The shadow map alignment mod-
+ule leverages relocalized shadow frames and shadow maps. The
+shadow map represents the latest known state of a peer’s trajectory
+maintained by the local agent, also referred to as an ego-agent.
+With enough shadow relocalizations, Coop3rSLAM can align
+the received shadow maps with the ego-agent’s. Our key insight
+is that, under a common global frame, a shadow frame and its
+corresponding local frame in another user’s map should occupy
+the same pose. This correspondence structure enables trajectory
+alignment through Umeyama alignment [46] and global PGO.
+Map-aware Selective Sharing (§3.4). After an initial map
+alignment, an agent is spatially aware of its peers’ trajectories
+with respect to its own. This provides useful context in informing
+Coop3rSLAM on where to send future shadow frames. In
+map-aware selective sharing, Coop3rSLAM jointly targets areas
+with high map overlap—where relocalization is feasible—while
+prioritizing regions within that overlap that have fewer prior
+shadow relocalizations. These complementary goals filter out
+unshared regions while favoring sparsely relocalized areas expands
+spatial coverage where inter-agent constraints are still limited.
+This strategy avoids redundant transmissions to areas with many
+relocalizations, and once spatial coverage is established, subsequent
+updates can fine-tune the alignment.
+Orchestration (§3.5) and Shadow Cache. To orchestrate shadow
+map alignment, an agent first sends beacon messages to discover
+peers in nearby areas before sending their own shadow frames and
+shadow maps. Successfully relocalized shadow frames are stored in
+the shadow cache to denote a valid inter-agent constraint. Likewise,
+received shadow maps are maintained in the shadow cache and are
+retrieved when performing shadow map alignment.
+3.2
+Shadow Frame Relocalization
+Earlier C-SLAM approaches [17, 39, 40] focus on estimating the
+relative transforms between frames belonging to different agents
+during loop closure. In Coop3rSLAM, we propose using shadow
+frames relocalized in peers’ trajectories. This design choice intro-
+duces a strong invariant: after aligning the trajectories in a common
+global frame, a sender’s keyframe and its corresponding shadow
+frames in peers’ trajectories should have the same pose, yielding the
+identity matrix I ∈Sim(3) as the relative transform between these
+two frames and creating a strong alignment constraint. Figure 2
+outlines the life cycle of a shadow frame. We detail the steps taken
+to ensure relocalization quality and its efficacy to C-SLAM.
+Shadow
+Frame
+Find Candidate
+Frames
+Shadow
+Relocalization
+Shadow
+Cache
+Candidate Rejection
+Rejection Guards
+Figure 2: Shadow Frame Lifecycle
+Find Candidate Frames. Selecting high-quality candidate frames
+is an integral mechanism for accurate relocalizations of shadow
+frames. Candidate frames share overlapping views with an incom-
+ing shadow frame and are retrieved from the local keyframe cache.
+Single-agent SLAM systems assume stricter retrieval criteria, as
+incoming frames are consecutively observed in similar perspec-
+tives. However, in multi-agent cases, observations from different
+perspectives rarely pass these criteria. To overcome this limitation,
+Coop3rSLAM treats the initial retrieved candidate frames as seeds
+and expands the search space. Since neighboring keyframes are
+likely to observe similar parts of the scene, we search a local tem-
+poral window around each retrieved candidate. Given a window
+size 𝑤, Coop3rSLAM picks the top 𝑘candidates and considers the
+𝑤preceding and 𝑤following keyframes in addition to the initial
+candidates, forming 𝑘expanded candidate pools (Figure 3). From
+each pool, Coop3rSLAM selects the candidate keyframe 𝑗with
+the highest visual overlap, measured by the symmetric match frac-
+tion score 𝑚(𝑖, 𝑗) = 1
+2
+(︂|V𝑖→𝑗|
+𝑁𝑖
++ |V𝑗→𝑖|
+𝑁𝑗
+)︂
+, where 𝑁𝑖and 𝑁𝑗are the
+total pixel counts of shadow frame 𝑖and candidate 𝑗, and V𝑖→𝑗
+(V𝑗→𝑖) denotes the set of geometrically valid, high-confidence pixel
+correspondences derived from their features, pointmaps 𝑋, and con-
+fidences𝐶. Each selected candidate must still satisfy𝑚(𝑖, 𝑗) ≥𝜏match,
+where 𝜏match is the match fraction threshold.
+Figure 3 illustrates a representative example of candidate discov-
+ery for a shadow frame. The leftmost image is the shadow frame
+from the EuRoC [8] machine hall (MH) dataset, and the middle
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+Extended 
+Candidate 
+Pool 1
+Extended 
+Candidate 
+Pool 2
+Extended 
+Candidate 
+Pool 3
+Figure 3: Extended Candidate Frame Pool Example. Indus-
+trial tanks seen in the shadow frame are also viewable after
+extending the candidate frame pools, increasing the success
+rate for relocalization.
+column consists of the retrieved candidate images, which do not
+view the industrial storage tanks present in the shadow frame. After
+extending the candidate pool, the industrial storage tanks are now
+visible in the final candidate frames in the right column. The final
+frames also view the same industrial pipes present in the initially
+retrieved candidate frames. This example supports the idea that 3D
+priors may not always return viable candidates but generally pro-
+vides a decent initial guess, which necessitates extended windows
+for discovering better candidates.
+Shadow Relocalization. After finding the best candidate frames
+for the shadow frame, Coop3rSLAM proceeds to relocalize the
+shadow frame through local PGO. To initialize the optimization, the
+shadow frame inherits the pose of the candidate with the highest
+match fraction score with the shadow frame. Factor edges are then
+drawn from the candidate frames to the shadow frame to constrain
+the shadow frame’s pose. Local PGO runs a second-order Gauss-
+Newton optimization [19], formulated as:
+{T★
+𝑖}𝑖∈V = arg min
+{T𝑖}𝑖∈V
+∑︁
+(𝑖,𝑗)∈E
+𝑟𝑖,𝑗(T𝑖, T𝑗).
+(1)
+where 𝑟𝑖,𝑗is the residual between keyframe 𝑖and 𝑗where a factor
+edge exists in edge list E. If camera intrinsics 𝐾are available, 𝑟𝑖,𝑗
+minimizes the pixel reprojection error between frames given their
+Sim(3) poses T𝑖and T𝑗. If no calibration information is provided,
+𝑟𝑖,𝑗minimizes the ray projection error between frames. Solving
+for this Gauss-Newton formulation yields the optimized Sim(3)
+poses for Coop3rSLAM’s keyframes. The shadow frames’ poses
+are optimized alongside the local map in these local PGO updates,
+independent of downstream map alignment.
+Admission Control. Not all shadow frames are accurate, necessitating
+a rejection guard to filter out harmful relocalizations. One failure is
+when the iterative Gauss-Newton optimization fails and converges
+on a zero-update, i.e., the shadow frame’s pose retains its seed
+pose from the candidate frame. This failure can be attributed to the
+numerical instability in the underlying Cholesky factorization [19]
+and can be mitigated by dampening the optimization with small
+constants. However, this mitigation is not always effective. While
+standard damping generally suffices, shadow-frame relocalization
+introduces potential false-positive matches that require explicit
+handling. The final shadow frame pose can become undefined or
+infinite, or the last optimization update is larger than the first,
+indicating divergence. Coop3rSLAM’s rejection policy that handles
+these divergence cases is denoted as the step guard.
+The second case for rejection is when the optimization does
+converge but results in a pose that drifts far away from the seed pose.
+A correct relocalization should place the shadow frame within view
+of the candidate frame, so its distance from the seed pose should be
+reasonable. Deciding the maximum acceptable distance is not trivial
+because Coop3rSLAM’s monocular sensing results in each agent’s
+map having an arbitrary scale. To address this, we estimate the
+drift relative to the map by leveraging the depth from the candidate
+frame’s pointmap, computed as the median distance of its points
+from the camera, expressed in the map’s scale. This filter rejects
+a relocalization whose pose moved an order of magnitude of the
+pointmap’s depth from its seed pose. We denote this as the depth
+guard. Because the depth guard is relative to the observed scene,
+it adapts to each agent’s map scale and needs no per-environment
+tuning. Finally, when a shadow frame passes both step and depth
+guards, the shadow frame is admitted into the system.
+For near-miss frames that fall below strict acceptance yet retain
+partial geometric support, Coop3rSLAM also extracts an isolated,
+down-weighted pose constraint exclusively for downstream map
+alignment without perturbing the local map (Appendix A.2).
+Relocalization Reattempts. If a shadow relocalization fails, it could
+be the case that the receiver has not seen the scene yet. Therefore,
+Coop3rSLAM keeps the shadow frame in a retry buffer for later at-
+tempts. When a new local keyframe is added, we score the buffered
+shadow frames against it with the same match fraction scoring used
+for candidate discovery. A shadow localization is re-attempted only
+if its score passes 𝜏𝑚𝑎𝑡𝑐ℎand is higher than its best match fraction
+score against local keyframes in its previous attempt(s). This sug-
+gests that the map now contains another location that matches the
+shadow frame well. The re-attempt runs the unchanged relocaliza-
+tion pipeline, including top-𝑘candidate retrieval and strict match
+verification, with the new local keyframe now its strongest candi-
+date. At most one shadow relocalization is re-attempted per new
+local keyframe. A buffered shadow frame is removed upon success,
+after a fixed number of triggered re-attempts fail the relocalization
+pipeline, or via eviction when the retry buffer reaches capacity. In
+the capacity case, the match fraction score is used to find and evict
+a redundant shadow frame.
+3.3
+Shadow Map Alignment
+Figure 4 illustrates the map alignment process. Each accepted relo-
+calization (§3.2) pairs a peer’s keyframe with its shadow frame (left).
+Because both are constrained by the identity Sim(3) invariant, align-
+ing the two maps should bring every pair to a single point (right).
+These known one-to-one correspondences reduce map alignment
+to registration. Coop3rSLAM first estimates a Sim(3) transform be-
+tween the two maps in closed form with Umeyama alignment [46].
+Umeyama alignment, however, treats every pair as equally correct
+and keeps each map rigid. Coop3rSLAM therefore refines its result
+in two stages of PGO: joint alignment down-weights inaccurate
+pairs while keeping each map rigid, and deformable alignment then
+corrects drift and scale within each map.
+Initial Alignment. Given the correspondences between the origi-
+nal local keyframes’ poses T𝑎and a receiver’s shadow frames with
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+Agent A
+Agent B
+Align
+Agent A Agent B
+Local Keyframe
+Shadow Frame
+Shadow Map
+Aligned Pose
+Figure 4: Shadow Frame Relocalization and Map Alignment.
+Left: Each agent’s keyframe (dark) is relocalized as a shadow
+frame (light) in the peer’s map; dashed arrows link each
+pair. Accepted pairs (✓) become correspondences, and failed
+relocalizations (×) are dropped. Right: Aligning the two maps
+brings each keyframe and its shadow frame to the same pose
+(green), merging the trajectories into one frame.
+poses T𝑏, the Sim(3) relative transform can be calculated by estimat-
+ing a similarity transformation T𝑏
+𝑎∈Sim(3) between the peer and
+the ego-agent. This transform T𝑏
+𝑎aligns the positions of the ego-
+agent’s local keyframes with the positions of their corresponding
+shadow frames observed in peer trajectories.
+T𝑏
+𝑎= arg min
+𝑠,R,t
+R∈𝑆𝑂(3)
+𝑁
+∑︁
+𝑘=1
+∥q𝑘−(𝑠Rp𝑘+ t)∥2
+2 ,
+(2)
+where 𝑠∈R+ is the scale, R ∈𝑆𝑂(3) and t ∈R3 form the trans-
+formation T𝑏
+𝑎= [𝑠R t], and {p𝑘}𝑁
+𝑘=1 and {q𝑘}𝑁
+𝑘=1 represent the 3D
+position vectors derived from the keyframe and shadow frame poses
+T𝑎and T𝑏, respectively. We leverage this formulation, Umeyama
+alignment [46], to obtain T𝑏
+𝑎, to place all agents’ maps in a common
+frame. Correspondences are pooled bidirectionally from shadow
+frames relocalized in both the ego and peer maps, pairing each
+shadow frame with its original keyframe.
+Pose Graph Optimization. Following Umeyama alignment, PGO
+serves as another opportunity to refine the agents’ map alignment,
+which we perform in two stages.
+• Joint alignment refines Umeyama alignment’s Sim(3) transforms.
+In Figure 5, we illustrate the first stage in the 2-agent case: a sparse
+factor graph where pose variables either belong to received shadow
+frames or local frames that correspond to shadow frames success-
+fully relocalized in other agents’ maps. Intra-agent constraints are
+drawn as horizontal lines in Figure 5 between the local frames and
+shadow frames in each trajectory, keeping all maps rigid. Finally,
+inter-agent constraints are drawn as vertical lines between the lo-
+cal frames from one agent’s trajectory and corresponding shadow
+frames in a peer agent’s trajectory. For the sparse factor graph for-
+mulation, we use robust Levenberg-Marquardt optimization [32],
+where the inter-agent constraint’s residual is:
+r𝑎→𝑏= logSim(3)
+(︂
+(T𝑏)−1 T𝑏
+𝑎T𝑎
+)︂
+∈R7,
+(3)
+where r𝑎→𝑏is the residual cost in Lie algebra form. Minimizing a
+Cauchy-weighted cost over these residuals down-weights inaccu-
+rate constraints and optimizes for T𝑏
+𝑎, the relative transform from
+agent A to agent B (details in Appendix A.1).
+…
+…
+Agent A
+Agent B
+Optimize for Tb
+a
+Agent A
+Agent B
+Optimize for Ta
+b
+Figure 5: Sparse Factor Graph for Shadow Map Alignment.
+Inter-agent constraints are created based on local keyframes
+(darker circles) and shadow relocalizations (lighter circles) to
+create a sparse graph to solve for the initial relative transform
+between agents.
+• Deformable alignment addresses the remaining accumulated drift
+in pose and scale present in each agent’s map. In this stage, we
+treat every keyframe pose as an optimization variable, allowing
+each agent’s map to deform as needed. For each pair of connected
+keyframes 𝑖and 𝑗belonging to agent 𝑎, an intra-agent residual is
+constructed from the measured relative transform
+Z𝑎
+𝑗𝑖=
+(︂
+T𝑎
+𝑗
+)︂−1
+T𝑎
+𝑖,
+(4)
+where T𝑎
+𝑖and T𝑎
+𝑗are the original keyframe poses. During optimiza-
+tion, these poses are adjusted through minimizing
+r𝑎
+𝑗𝑖= logSim(3)
+(︃(︂
+Z𝑎
+𝑗𝑖
+)︂−1 (︂
+T𝑎
+𝑗
+)︂−1
+T𝑎
+𝑖
+)︃
+(5)
+and ensure that each agent’s trajectory retains its shape under PGO.
+Inter-agent constraints link each local keyframe 𝑖in Agent 𝑎’s map
+to the candidate keyframe(s) 𝑐in Agent 𝑏’s map that successfully
+relocalized its shadow frame (§3.2), giving up to 𝑘constraints per
+keyframe. Because Agent 𝑎’s keyframe 𝑖and its shadow frame
+in Agent 𝑏represent the same pose, the relative transform Z𝑏,𝑐
+𝑎,𝑖
+measured between the shadow frame and candidate frame 𝑐during
+relocalization directly constrains the poses T𝑎
+𝑖and T𝑏
+𝑐:
+r𝑏,𝑐
+𝑎,𝑖= logSim(3)
+(︃(︂
+Z𝑏,𝑐
+𝑎,𝑖
+)︂−1 (︂
+T𝑏
+𝑐
+)︂−1
+T𝑎
+𝑖
+)︃
+.
+(6)
+Initialized from the rigid alignment prior, deformable alignment
+uses robust Levenberg-Marquardt optimization to absorb residual
+drift and scale differences across the aligned trajectories.
+3.4
+Map-aware Selective Sharing
+The map alignment quality depends on the distribution of shadow
+relocalizations. Areas with minimal amounts of shadow relocaliza-
+tions with overlapping views should be prioritized. To optimize
+this distribution, Coop3rSLAM attaches successful relocalization
+frames’ IDs in a beacon message, so that peer agents are aware of
+the poses of those successful relocalizations.
+Given these poses and the current peer-to-ego alignment,
+Coop3rSLAM selects which local candidate keyframe to share next
+using a geometric view-overlap formulation. To estimate overlap,
+for each unsent local keyframe, Coop3rSLAM projects sampled 3D
+points from the candidate’s confidence-weighted pointmap into
+every aligned peer keyframe. Each projected point’s visibility is
+scored by three geometric factors: whether it projects in front of
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+the peer keyframe and within its image bounds, the depth ratio
+between the two viewpoints (penalizing difference in scale), and
+the cosine alignment between the two cameras’ viewing rays to
+that point. A candidate’s predicted overlap is then defined as its
+confidence-weighted visibility under the best single peer view
+(because relocalization matches a shadow frame against a single
+peer keyframe and its local neighborhood).
+To avoid redundant transmissions in high-overlapping areas,
+Coop3rSLAM also estimates which of the candidate’s 3D points are
+already visible from sent shadow frames that the peer previously
+relocalized. Aggregating visibility across these views yields the por-
+tion of the candidate’s view already covered in the peer’s map, and
+restricting its predicted overlap to the remaining uncovered points
+gives its novel overlap. Coop3rSLAM selects the candidate with the
+highest novel overlap and transmits it only when its novel over-
+lap exceeds its already-covered overlap; otherwise, transmission is
+skipped for that cycle.
+Peer Chaining. Map-aware selective sharing assumes that an
+agent is already aware of the relative transform from the peer’s
+trajectory to itself. In cases with at least three agents, denoted as
+agents A, B, and C, agent A may have only computed its relative
+transform to agent B but not to agent C, preventing map-aware
+selective sharing. However, if agent B has aligned with agent C,
+then we have the opportunity for peer chaining. Let T𝑏
+𝑎be the align-
+ment transform between agent A and B, and let T𝑐
+𝑏be the alignment
+transform between agent B and C. These two transforms can be
+chained as T𝑐
+𝑎= T𝑐
+𝑏× T𝑏
+𝑎, allowing selective map sharing between
+agents A and C. Because composing uncertain relative 3D trans-
+formations accumulates rotation, translation, and scale error with
+each hop [5, 42], Coop3rSLAM restricts transitive peer chaining
+to at most a single intermediate agent to bound alignment drift.
+Nevertheless, selective sharing provides the freedom to optimize
+shadow frame sending without explicit alignment between agents.
+3.5
+Shadow Cache and Orchestration
+In the distributed scenarios of interest, it is important to establish
+coordination among the multiple agents to scale up the above-
+mentioned pair-wise map alignment to all users in the vicinity.
+Therefore, Coop3rSLAM devises a beacon and orchestration mech-
+anism to manage the transmission.
+Related work has used mmWave [20] and ultra-wide-band
+(UWB) [31] for beaconing. Coop3rSLAM uses a simple wireless
+message to formulate an implicit handshake and establishing a
+connection. Specifically, if an agent receives a beacon from a peer,
+the assumption is that there is at least a chance that these two
+users can hear each other. As shown in Figure 6, beacon messages
+include the necessary information on how to establish a connection
+through the provided host address. Optionally, agents can share
+which agents are their current peers. Success IDs correspond to
+the frame IDs of successful shadow frames (§3.4) to help facilitate
+the selective sharing without the need for infrastructure to help
+coordinate across multiple agents.
+Figure 6 also depicts the shadow map messages. They contain
+up-to-date information of each agent’s trajectories. The T𝐶
+𝑊data
+field stores the Sim(3) poses for the keyframes that make up a user’s
+trajectory. The factor edges data field, denoted as edge indices I and
+J, provide information on reconstructing the factor edges between
+Beacon
+Agent ID
+Host Address
+Port
+Peers
+Success IDs
+Shadow map
+Agent ID
+Edge Indices I
+Edge Indices J
+TWC
+Shadow frame
+Agent ID
+Frame ID
+Timestamp
+Features
+Pos. Enc.
+Intrinsics
+Header
+Coordination
+Pose graph
+MASt3R encoder
+Optional
+Figure 6: Beacon, Shadow Map, and Shadow Frame Messages
+keyframes. Upon reception, shadow map messages are stored in
+the shadow cache and are retrieved when needed for shadow map
+alignment.
+Finally, Figure 6 shows the packaged data in shadow frames.
+To save bandwidth, Coop3rSLAM only packages encoded infor-
+mation, e.g., features, and positional encoding. Intrinsics are in-
+cluded if made available to Coop3rSLAM. The keyframe’s pose
+T is omitted during sending since the receiver will assign a new
+pose upon successful shadow relocalization. Optionally, timestamps
+can be transmitted. Upon receipt, the receiver completes decod-
+ing the shadow frame. Once a shadow frame is successfully relo-
+calized, Coop3rSLAM stores the shadow frame as a valid inter-
+agent constraint in the shadow cache. With enough shadow frames,
+Coop3rSLAM can then orchestrate the downstream map alignment
+(§3.3) and selective sharing (§3.4) of shadow frames.
+Bandwidth Efficiency. Coop3rSLAM intends to be bandwidth
+efficient. However, encoded visual feature tokens are the heavi-
+est component to transmit. For example, a resized 320 × 512 Eu-
+RoC [8] image will produce 640 tokens with a dimension size of
+1024, amounting to 2.62 megabytes (MB). To lower the transmission
+requirements, we turn to finite-scalar quantization (FSQ).
+Vector quantization can be performed with a small multi-layer
+perceptron (MLP) through FSQ. Each MASt3R encoder token f ∈
+R1024 is mapped by an MLP encoder to a latent vector of 𝐷dimen-
+sions. Each dimension is bounded and rounded to one of 𝐿levels,
+so every token becomes 𝐷integer codes on a fixed grid, at a cost
+of 𝐷log2 𝐿bits. Unlike codebook-based vector quantization, FSQ
+needs no learned codebook: the grid is fixed, and gradients pass
+through the rounding with a straight-through estimator. An MLP
+decoder maps the quantized latent back to a reconstructed token ˆf.
+We use 𝐷= 64 and 𝐿= 8, i.e. 192 bits per token. FSQ is typically
+trained with a reconstruction objective alone,
+L𝑟𝑒𝑐𝑜𝑛= ∥˜f −˜ˆf∥2
+2 + (︁1 −cos(f, ˆf))︁,
+where ˜· denotes features standardized per dimension. In practice,
+we find this objective insufficient. Tokens that reconstruct well on
+average can still lose the information that MASt3R’s retrieval and
+matching rely on. We therefore add two additional objectives that
+pass the original and reconstructed tokens through frozen MASt3R
+components and penalize any disagreement. The retrieval term Lret
+applies MASt3R’s retrieval head to both and matches their whitened
+retrieval descriptors and the attention weights that select which
+tokens are used for retrieval. The distillation term Ldist decodes
+pairs of frames with MASt3R’s decoder from both the original and
+the reconstructed tokens, and matches the resulting pointmaps,
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+descriptors and their confidences. The final objective is then:
+L = L𝑟𝑒𝑐𝑜𝑛+ 𝜆ret Lret + 𝜆dist Ldist,
+where 𝜆ret and 𝜆dist weight the two terms; we set both to 0.5. The
+second term keeps a shadow frame retrievable by its peer, and the
+third keeps it matchable for relocalization. FSQ thus compresses
+each token from 1024 floating-point values to 192 bits, a reduction
+of over 100× relative to the original size while preserving fidelity.
+4
+Implementation
+Coop3rSLAM is implemented in Python and C++/CUDA as a single-
+process, multi-threaded application with dedicated threads for track-
+ing, backend local optimization, peer communication, and asyn-
+chronous multi-agent alignment. Local map optimization is imple-
+mented in custom CUDA/C++ extensions for MASt3R-related oper-
+ations, e.g., geometric matching, Gauss-Newton optimization, while
+GTSAM [13] handles the multi-agent PGO. For real-time inference,
+all MASt3R components are compiled into fixed shape TensorRT
+engines with fixed address CUDA Graph replay. The ViT encoder
+and cross-attention decoder run in FP16 while the dense prediction
+heads use mixed-precision (FP16/TF32) compute with FP32 I/O,
+and the retrieval head runs in FP32 to preserve 3D pointmap and
+retrieval accuracy. For inter-agent communication, Coop3rSLAM
+compresses each 1024-D encoder token to 192 bits (64 dimensions,
+8 levels) via an FSQ autoencoder trained on indoor [12, 52] and out-
+door [9, 16, 43, 48] datasets, reducing each shadow frame to ∼19 KB.
+For shadow relocalization, Coop3rSLAM uses an extended window
+𝑤= 3 to find useful candidates for relocalization. 𝑘= 3 for top-𝑘
+candidate retrieval and the match fraction threshold 𝜏match = 0.3
+are inherited from MASt3R-SLAM. In our infrastructure-less setup,
+agents connect directly over 5 GHz Wi-Fi Direct (one Group Owner
+and peer clients managed via wpa_supplicant), exchanging
+lightweight beacons over UDP and shadow frames and factor graph
+updates over persistent WebSockets. Each agent’s clock is synchro-
+nized through the NTP protocol.
+5
+Evaluation
+In this section, we first describe the setup, then evaluate the end-
+to-end Coop3rSLAM system in terms of localization accuracy with
+respect to existing approaches. Then we dive deeper into each
+component to analyze the sensitivity of each design choice and its
+contribution. Finally, we report overall system performance metrics
+such as bandwidth and GPU memory usage.
+5.1
+Experimental Setup
+Public
+Dataset.
+For
+accuracy
+evaluation,
+we
+evaluate
+Coop3rSLAM in a two-agent and four-agent configuration
+on EuRoC [8] machine hall (MH) trajectories. Pairs of trajectories
+represent different agents: MH12 denotes a pair of agents running
+on MH01 and MH02 trajectories, and MH45 denotes a pair of
+agents running on MH04 and MH05. Four-agent configurations
+follow a similar naming scheme, e.g., MH1234 denotes four agents
+running MH01, MH02, MH03, and MH04 respectively.
+Real-World Benchmarks. We also provide two real-world bench-
+marks with a focus on multiple AR users: ARCore for more accuracy
+comparisons and Office for system evaluation. ARCore is collected
+on Pixel 10 phones under three representative AR-user motion pat-
+terns [22, 23], shown in Figure 7 in our motion capture studio. The
+(a) Forward-backward
+(b) Circle
+(c) Long-horizon
+Figure 7: Illustration of user motion patterns in our custom
+dataset, for the ARCore benchmark.
+Agent 1
+Agent 2
+First-Person POV
+XR Headset
+Laptop
+Figure 8: Office Benchmark. Coop3rSLAM runs on laptops
+and receives first-person camera stream (top-left) from XR
+headsets over serial. The resulting map alignment (top-right)
+is made viewable to XR users.
+forward-and-backward trajectory (f ) has the user walking away
+from and returning to the origin. The circle trajectory (c) has the
+user move around the room with the camera facing outward. The
+more challenging long-horizon trajectory (l) features moving in a
+circle before temporarily leaving the area and re-entering, creating
+a temporary loss of visual overlap and larger accumulated drift. In
+these trajectories, the phone records camera and IMU traces. We
+evaluate three agents (one leader, two peers), and x + y + z denotes
+each agent’s respective trajectory. Ground truth pose is collected
+using an 8-camera Vicon motion capture system. The second bench-
+mark, Office, is a case study where users can move arbitrarily in
+the office (Figure 8). We use this benchmark to test the feasibility
+of real-world deployment with up to four users.
+Baselines. On the EuRoC dataset, Coop3rSLAM is benchmarked
+against both centralized (CarMap [2], COVINS-G [36]) and decen-
+tralized (Swarm-SLAM [24], Kimera-Multi [10]) baselines. CarMap
+uses an ORB-feature detector [37] as its frontend and assumes a
+local copy of the global map. It then detects and shares only the
+map differences of a segment to the cloud. COVINS-G proposes a
+generic backend algorithm to align trajectories for systems running
+visual and visual-inertial odometry. Swarm-SLAM is a distributed
+method based on a traditional SLAM pipeline and exchanges in-
+formation such as descriptors, inter-agent loop closures, and map
+information. Kimera-Multi is a decentralized SLAM system that
+uses heuristics to robustly filter poor inter-agent constraints before
+the final alignment. All baselines use stereo and/or IMU sensors.
+For the ARCore benchmark, we compare Coop3rSLAM with the
+Cloud Anchor application [18], a centralized, monocular + IMU
+solution based on Google’s Android ARCore SDK. Its use of spatial
+anchors serves a similar purpose to Coop3rSLAM’s shadow relo-
+calizations. A leader agent places a spatial anchor, and peer agents
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+Table 1: End-to-end comparison on EuRoC Dataset. Coop3rSLAM achieves the lowest average ATE while transmitting 2.7–5×
+less data than the distributed baselines. TX is the total data sent per agent per run; Dist. marks distributed systems.
+System
+Sensors
+Dist.
+Total Average
+ATE (cm) per Sequence Combination
+ATE (cm)
+TX (MB)
+MH12
+MH45
+MH1235
+MH1245
+MH1345
+MH2345
+COVINS-G [36]
+Stereo
+X
+6.71 ± 0.35
+74.78
+4.84 ± 0.39
+8.59 ± 0.32
+5.87 ± 0.13
+8.04 ± 0.69
+6.65 ± 0.27
+6.28 ± 0.29
+COVINS-G [36]
+Mono + IMU
+X
+7.91 ± 5.63
+56.75
+3.10 ± 0.27
+5.90 ± 0.78
+5.30 ± 0.71
+14.61 ± 16.98
+6.98 ± 1.39
+11.58 ± 13.66
+CarMap [2]
+Stereo
+X
+9.14 ± 1.18
+30.25
+4.57 ± 0.76
+12.55 ± 1.43
+5.85 ± 0.67
+9.77 ± 1.29
+10.61 ± 0.81
+11.51 ± 2.11
+Kimera-Multi [10]
+Stereo + IMU
+✓
+16.92 ± 3.24
+4.59
+11.19 ± 0.50
+9.92 ± 0.25
+15.30 ± 1.46
+33.75 ± 14.33
+16.07 ± 1.21
+15.28 ± 1.69
+Swarm-SLAM [24]
+Stereo
+✓
+8.57 ± 1.66
+8.67
+4.91 ± 1.73
+13.42 ± 2.20
+6.51 ± 1.52
+10.28 ± 2.52
+7.46 ± 0.40
+8.84 ± 1.59
+Coop3rSLAM (Ours)
+Mono
+✓
+5.80 ± 0.11
+1.73
+2.35 ± 0.05
+8.34 ± 0.12
+5.33 ± 0.22
+6.16 ± 0.14
+6.17 ± 0.07
+6.42 ± 0.03
+relocalize with respect to the spatial anchor to align themselves in
+a common global frame with the leader agent. During evaluation,
+the Cloud Anchor application hosts an anchor from the recorded
+scene and later resolves it to recover the device pose relative to the
+shared anchor.
+Metrics. The main objective of Coop3rSLAM is accurate align-
+ment between each agent’s trajectory. We evaluate all baselines’
+accuracies by reporting the absolute trajectory error (ATE) in the
+root mean squared error (RMSE) form:
+𝑒𝐴𝑇𝐸=
+⌜⃓
+⎷
+1
+𝐾
+𝐾
+∑︁
+𝑘=1
+x𝑘⊟ˆx+
+𝑘
+2
+2
+(7)
+where, x𝑘is the ground truth pose, ˆx+
+𝑘is the aligned estimated
+trajectory pose, and 𝐾denotes the number of poses/keyframes. To
+evaluate the aligned trajectories, we concatenate them to form a
+combined map across all agents and then follow standard monocular
+and stereo SLAM evaluation.
+Methodology. We evaluate Coop3rSLAM against both decentral-
+ized and centralized baselines, reporting the mean and standard
+deviation of ATE across multiple runs for each trajectory combi-
+nation. Camera intrinsics and distortion coefficients are provided
+to each agent. On trace-driven experiments, we run Coop3rSLAM
+on desktops using RTX 4090 GPU with 24 GB of memory. For real-
+world experiments, we run Coop3rSLAM on commercial laptops
+using RTX 4060 GPUs with 8 GB of memory. XR headsets or Re-
+alSense cameras are connected to these laptops over serial and
+stream sensor data for Coop3rSLAM to process.
+5.2
+End-to-End Performance
+EuRoC Quantitative Results. Table 1 shows the results for all
+the baselines on the EuRoC dataset. Each instance runs five times
+on the EuRoC configurations. Coop3rSLAM, being a distributed
+approach, achieves an average ATE of 5.80 cm, competitive with
+the centralized baseline COVINS-G (Stereo) at 6.71 cm, while out-
+performing other baselines by a large margin. In the meantime,
+Coop3rSLAM transmits on average only 1.73 MB each run, less
+than 20% of that of Swarm-SLAM and 2–6% of centralized baselines.
+On specific sequence combinations, Coop3rSLAM achieves the
+lowest ATE among all distributed baselines on all sequences, and
+outperforms centralized baselines on MH12, MH1245, and MH1345
+at 2.35, 6.16, and 6.17 cm respectively. On MH1235 configuration,
+COVINS-G (Mono + IMU) achieves the lowest error at 5.30 cm,
+but Coop3rSLAM has an almost identical error at 5.33 cm with
+Table 2: Comparison of Cloud Anchor and Coop3rSLAM
+on the ARCore benchmark across trajectory combinations
+(circle, f orward, and long-horizon), reported as ATE (cm).
+Method
+c+c+f
+c+c+l
+c+f +f
+c+f +l
+c+l+l
+f +f +l
+f +l+l
+Avg.
+Cloud Anchor [18]
+24.0
+21.7
+65.5
+27.4
+36.1
+36.9
+46.4
+36.9
+Coop3rSLAM (Ours)
+2.7
+5.6
+4.4
+5.7
+5.9
+6.5
+5.7
+5.2
+smaller error bounds. In fact, Coop3rSLAM has almost determinis-
+tic performance with the lowest standard deviations in ATE in all
+run configurations except for MH1235. Coop3rSLAM’s lower stan-
+dard deviations in ATE can be attributed to selective sharing, which
+ensures that inter-agent constraints are consistently distributed
+across each run.
+ARCore Quantitative Results. In Table 2, Coop3rSLAM compre-
+hensively outperforms the Cloud Anchor app in all seven trajectory
+combinations, reducing average ATE from 36.9 cm to 5.2 cm—an
+85.9% error reduction (ranging from 74.2% on c+c+l to 93.3% on
+c+f +f ). Coop3rSLAM achieves its lowest error on c+c+f (2.7 cm)
+and c+f +f (4.4 cm), while maintaining consistent accuracy (5.6–
+6.5 cm) in the longer combinations (c+c+l, c+f +l, c+l+l, f +l+l, and
+f +f +l). The results demonstrate that Coop3rSLAM, a decentralized
+monocular-only system, is competitive with a commercial solution
+relying on visual-inertial odometry and cloud infrastructure.
+Qualitative Results. Figure 9 provides a qualitative visualization
+of aligned MH1245 trajectories. Coop3rSLAM’s alignment matches
+those from the COVINS-G variants, reflecting their lower error. In
+contrast, the decentralized baselines and CarMap have noticeable
+misalignment, reflecting their higher error. Overall, Coop3rSLAM
+achieves similar if not better alignment compared to centralized
+solutions and achieves noticeably better alignment compared to
+decentralized solutions.
+5.3
+Ablation Studies
+Each of Coop3rSLAM’s design choices contributes towards effec-
+tively using shadow relocalizations for aligning multiple agents’
+map. To demonstrate the effect of these design choices, we provide
+an ablation study starting with the full Coop3rSLAM and gradually
+remove each design component one by one, observing their impact
+on ATE and success rate. Table 3 shows the result where each ab-
+lation runs three times on the four-agent EuRoC configurations,
+totaling 12 agents. Here, success rate is defined as the percentage
+of successful agent evaluations across each configuration’s three
+runs; a 100% score indicates that all 12 agents successfully aligned
+the four agents in their respective maps.
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+−5.0
+−2.5
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+y (m)
+Coop3rSLAM (Ours)
+(Mono, Decentralized)
+MH01
+MH02
+MH04
+MH05
+GT
+COVINS-G
+(Mono + IMU, Centralized)
+COVINS-G
+(Stereo, Centralized)
+0
+5
+10
+15
+x (m)
+−5.0
+−2.5
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+y (m)
+Kimera-Multi
+(Stereo + IMU, Decentralized)
+0
+5
+10
+15
+x (m)
+Swarm-SLAM
+(Stereo, Decentralized)
+0
+5
+10
+15
+x (m)
+CarMap
+(Stereo, Centralized)
+Figure 9: Coop3rSLAM Aligned Trajectories on the MH1245 Trajectory.
+Table 3: Ablation study on four-agent sequence combinations. ” −” indicates a component removed cumulatively from
+Coop3rSLAM. We report combined-map ATE and the percentage of runs successful in yielding a combined map of all agents.
+ATE is reported only from successful runs.
+MH1235
+MH1245
+MH1345
+MH2345
+Configuration
+ATE (cm) ↓
+Success (%) ↑
+ATE (cm) ↓
+Success (%) ↑
+ATE (cm) ↓
+Success (%) ↑
+ATE (cm) ↓
+Success (%) ↑
+Coop3rSLAM
+5.33
+100
+6.16
+100
+6.17
+100
+6.42
+100
+−Joint Alignment
+8.88
+100
+9.15
+100
+8.75
+100
+8.31
+100
+−Deformable Alignment
+8.26
+100
+10.62
+100
+9.50
+100
+10.76
+100
+−Pooling
+10.79
+100
+47.49
+100
+14.79
+100
+16.49
+100
+−Selective Sharing
+10.43
+100
+18.01
+41.7
+31.17
+100
+78.00
+100
+−Shadow Relocalization Reattempts
+63.27
+25.0
+38.06
+50.0
+34.87
+41.7
+34.74
+66.7
+−Rejection Guards
+55.82
+25.0
+77.32
+41.7
+32.19
+83.3
+100.76
+66.7
+−Damping
+69.00
+50.0
+102.52
+41.7
+117.08
+66.7
+265.23
+75.0
+−Extended Window
+53.09
+25.0
+119.55
+16.7
+26.36
+25.0
+95.32
+25.0
+We first ablate the alignment stages. Disabling joint alignment
+tests whether refining the Sim(3) transform improves subsequent de-
+formable alignment. Disabling deformable alignment as well leaves
+Umeyama as the sole alignment strategy. The pooling ablation then
+restricts Umeyama to inter-agent constraints derived from received
+shadow relocalizations, excluding those obtained from peer maps.
+The remaining configurations examine how Coop3rSLAM obtains
+and uses shadow relocalizations. The selective sharing ablation tests
+the effect of their spatial distribution across peer maps, while the
+reattempts ablation measures the benefit of recovering additional
+relocalizations through retries. Disabling the rejection guards tests
+sensitivity to errors in the relocalization solver. We ablate damping
+separately from the guards to examine its role when the extended
+window is enabled.
+Table 3 reports the combined-map ATE and success rate for each
+ablation. The full Coop3rSLAM configuration achieves the lowest
+ATE on all four sequence combinations and produces a complete
+combined map in every trial. The effects of removing individual
+components vary across sequence combinations. Without joint
+alignment, ATE increases on all four combinations, indicating that
+refining the Sim(3) transform benefits the subsequent deformable
+alignment stage. The configuration without deformable alignment
+also yields higher errors than the full system. Removing pooling has
+a particularly large effect on MH1245, where ATE reaches 47.49 cm,
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+Table 4: Trajectory pair-wise shadow relocalization ATE (cm).
+Each entry reports the mean ± standard deviation over run
+pairs. Rows: receiver; Columns: sender.
+MH01
+MH02
+MH03
+MH04
+MH05
+MH01
+—
+2.53 ± 0.3
+3.00 ± 1.7
+8.61 ± 1.0
+9.05 ± 1.3
+MH02
+2.61 ± 1.1
+—
+1.87 ± 0.7
+7.29 ± 4.1
+7.94 ± 1.8
+MH03
+7.41 ± 2.2
+6.46 ± 1.8
+—
+8.48 ± 2.2
+9.72 ± 0.7
+MH04
+8.91 ± 1.4
+6.77 ± 2.1
+7.53 ± 1.2
+—
+6.60 ± 0.9
+MH05
+10.68 ± 3.1
+9.90 ± 3.0
+9.14 ± 2.4
+7.52 ± 1.5
+—
+Table 5: Comparison of inter-agent constraint estimation
+methods. Baseline column: replacing Coop3rSLAM’s estima-
+tor with the one from the corresponding baseline in each row.
+Both estimators use the same query and candidate frames,
+taken from MH12 and MH45 runs.
+Combined-map ATE (cm) ↓
+Baseline
+Sensors
+Baseline
+Coop3rSLAM (Ours)
+Kimera-Multi [10]
+Stereo + IMU
+25.0
+9.4
+COVINS-G [36]
+Stereo
+7.0
+6.8
+Swarm-SLAM [24]
+Stereo
+7.5
+7.8
+CarMap [2]
+Stereo
+16.0
+9.4
+even though all trials still produce a complete map. Selective sharing
+is the first ablation in the table to reduce map completion success
+rate. On MH1245, the success rate drops from 100% to 41.7%. With-
+out shadow relocalization reattempts, ATE exceeds 30 cm on all
+four sequence combinations. Removing the rejection guards raises
+ATE to 100.76 cm on MH2345, suggesting that poor relocalizations
+can degrade map alignment. With the extended window enabled,
+removing damping raises the MH2345 error to 265.23 cm. Removing
+the extended window yields the lowest success rates in the table,
+ranging from 16.7% to 25.0% across the four combinations.
+5.4
+Individual Components
+Shadow Relocalizations. For shadow relocalizations to be useful
+for the downstream map alignment, their relocalizations must be
+as accurate as possible. Table 4 provides a confusion matrix where
+rows represent the receiver’s trajectory while columns represent the
+sender agent’s trajectory. We evaluate only the shadow relocaliza-
+tions that are not down-weighted during the joint alignment stage.
+On average, the ATE across all evaluated shadow relocalizations is
+7.32 ± 3.05 cm. We observe that shadow frames originating from
+MH01 and MH02 and exchanged between each other achieve about
+2.53 cm in error, reflecting the lower difficulty of MH01 and MH02
+trajectories and their overlapping areas. Other trajectory pairs with
+lower error include MH03 →MH01 and MH03 →MH02 with 3 cm
+and 1.87 cm ATE, respectively. Outside of these shadow frames,
+the ATE RMSE is typically at least 6 cm in error. This is especially
+true for shadow frames exchanged between the following groups
+of trajectories, (MH01, MH02), (MH03,*), (MH04, MH05), which
+have little overlap between them other than the starting location.
+Additionally, the shadow relocalization ATEs also have very small
+standard deviations, signaling the consistency of relocalizations.
+Figure 10 provides visualizations of the shadow relocalizations
+across the five trajectories, showing how the final shadow frames’
+poses closely match the ground-truth poses. By achieving high ac-
+curacy and wide spatial distribution across the trajectories, shadow
+relocalizations serve as reliable constraints for alignment.
+Table 6: Effect of the shadow-frame codec on combined-map
+ATE (cm) for the four-agent runs.
+Codec
+Packet Size
+MH1235
+MH1245
+MH1345
+MH2345
+None
+2.64 MB
+5.95
+7.89
+7.10
+7.52
+Quantization
+1.32 MB
+5.96
+8.08
+8.06
+7.44
+K-means VQ
+494 KB
+5.74
+7.42
+6.68
+7.13
+FSQ
+19.4 KB
+5.33
+6.16
+6.17
+6.42
+Table 7: Effect of window size on combined-map ATE (cm)
+and final tracking throughput (FPS) for four-agent EuRoC
+sequence combinations. Bold indicates the lowest mean ATE
+or the highest mean FPS in each column.
+Window
+MH1235
+MH1245
+MH1345
+MH2345
+FPS
+0
+6.96 ± 0.57
+7.10 ± 0.52
+7.32 ± 0.35
+7.85 ± 0.25 17.87 ± 2.95
+1
+7.81 ± 5.36
+6.09 ± 0.08
+6.38 ± 0.14
+6.83 ± 0.39
+17.06 ± 2.72
+3
+5.33 ± 0.22
+6.16 ± 0.14 6.17 ± 0.07 6.42 ± 0.03
+16.22 ± 2.56
+5
+5.26 ± 0.06 6.01 ± 0.13 6.32 ± 0.11 6.38 ± 0.10 15.62 ± 2.50
+To motivate the usage of shadow relocalizations to create inter-
+agent constraints, we compare against the baselines’ inter-agent
+constraint methodology on the MH12 and MH45 trajectories. Given
+a set of aligned MH12 and MH45 trajectories from Coop3rSLAM,
+we treat the successful shadow relocalizations as opportunities to
+test the baselines’ inter-agent constraint methods. Not all relocal-
+izations are used due to each method having different rejection
+policies, and for fairness, Coop3rSLAM uses the same inter-agent
+constraints that the baselines identify as valid. These methods also
+require frames from sender and receiver agent’s maps, so we facili-
+tate this by creating a constraint between the shadow frame and
+the best candidate frame retrieved during the shadow relocaliza-
+tion process. Table 5 shows that Coop3rSLAM achieves a lower
+alignment error compared to most baselines. Only Swarm-SLAM
+beats Coop3rSLAM but not by a large margin and also requires
+stereo camera sensors.
+Codec. While shadow frames are integral in facilitating map align-
+ment in Coop3rSLAM, they are costly to transmit, requiring 2.64
+MB in 32-bit floating-point numbers (FP32) data. To address this
+issue and reduce the network bandwidth usage, we primarily use
+an FSQ autoencoder (§3.5) to compress the MASt3R features. We
+benchmark our FSQ codec against alternative codec variants: quan-
+tization to floating-point precision 16 (FP16) and K-means vector-
+quantization (VQ) [41]. Quantizing from FP32 to FP16 halves the
+message size while K-means VQ is a lossy but training-free method
+to create codebooks for transmission.
+Table 6 shows the ATE results of our different codec strategies.
+Each codec gradually reduces the original packet size from 2.64 MB
+(no compression) to 19.4 KB (FSQ). Despite the reduced packet size,
+the quad-runs remain stable at each compression level. In fact, the
+FSQ codec yields marginally better results on all quad configura-
+tions. We hypothesize that the additional loss terms used in training
+the FSQ codec improved the matching and retrieval performance in
+the shadow frame’s decoded MASt3R features, leading to the small
+ATE improvement. Overall, we find that FSQ is strong at decreasing
+network overhead while preserving performance.
+Extended Window. Identifying suitable candidate frames
+increases shadow relocalization success. Although expanding
+the candidate window improves accuracy, it incurs higher
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+Figure 10: Relocalizations in the five EuRoC [8] MH trajectories. Circles denote the predicted pose of relocalized shadow frames
+while squares denote their ground-truth pose.
+Table 8: Laptop GPU memory usage for Coop3rSLAM. Over-
+head is measured relative to MASt3R-SLAM.
+Metric
+Coop3rSLAM
+MASt3R-SLAM
+Overhead (GB)
+Reserved
+2.63
+2.31
++0.32 (+13.9%)
+Peak
+5.79
+5.10
++0.69 (+13.5%)
+computational overhead. We evaluate window sizes 𝑤∈{0, 1, 3, 5}
+to determine the optimal trade-off, as presented in Table 7. While
+𝑤
+= 5 yields the lowest error on three sequences (MH1235,
+MH1245, and MH2345) and 𝑤= 3 on MH1345, 𝑤= 3 achieves
+lower mean error than 𝑤= 0 on all four combinations and than
+𝑤= 1 on all but MH1245. Concurrently, increasing the window
+size causes a gradual decline in throughput from 17.87 to 15.62
+FPS1. Because 𝑤= 3 balances accuracy gains with computational
+constraints, we adopt 𝑤= 3 for our final implementation.
+5.5
+System Performance
+In this section, we evaluate Coop3rSLAM’s system performance
+on our real-world prototype on our Office benchmark.
+System Overhead. Coop3rSLAM makes an effort to lower any ad-
+ditional overhead in GPU memory. For example, Coop3rSLAM pe-
+riodically frees its CUDA memory cache to prevent out-of-memory
+errors. In the shadow cache, all received data, such as shadow
+frames and shadow map messages, live on the CPU for the major-
+ity of their lifetimes. Shadow frames only move once to the GPU
+at the time of relocalization, and shadow maps move to the GPU
+sparingly for map alignment before moving back to the CPU. To
+evaluate Coop3rSLAM’s GPU memory overhead, we compare it
+with MASt3R-SLAM [34] on our custom data traces. For fairness,
+MASt3R-SLAM obtains the same periodic CUDA memory release
+optimization because its default PyTorch behavior reserves more
+than it allocates. Table 8 shows Coop3rSLAM’s overhead compared
+to single-agent MASt3R-SLAM on the laptop deployment. In prac-
+tice, Coop3rSLAM only reserves an average 2.63 GB of memory,
+only 13.9% more than MASt3R-SLAM. Because PyTorch reserves
+more than it allocates, Coop3rSLAM peaks at 5.79 GB on average,
+still comfortably within the laptops’ 8 GB limit and at 13.5% over-
+head (+0.69 GB) over MASt3R-SLAM. Thus, Coop3rSLAM’s GPU
+memory requirements keep deployment practical.
+In terms of computational overhead, Coop3rSLAM only adds
+three new computations: the map-aware decision-making for se-
+lective sharing, shadow map alignment, and shadow relocalization.
+1For this experiment, the four agents run across two desktops, hence the lower FPS
+compared to the desktop-reported two-agent FPS in §5.5.
+10
+100 1000
+Latency (ms)
+0
+0.2
+0.4
+0.6
+0.8
+1
+Fraction of frames
+2 agents
+10
+100 1000
+Latency (ms)
+3 agents
+10
+100 1000
+Latency (ms)
+4 agents
+FSQ
+FP16 + Codebook
+FP16
+None
+Figure 11: Latency CDF for 2 to 4 agent runs with different
+codecs (FSQ, FP16 + Codebook, FP16, and None).
+The first two computations are cheap and only require about 35-
+40 ms on average. Shadow frame relocalizations incur a higher
+cost of 0.3 seconds but run asynchronously, thus not impacting
+other modules such as the local mapping and PGO, and run inter-
+mittently. End-to-end, Coop3rSLAM achieves 9.18 FPS and 8.62
+FPS on the real-world prototype’s two-agent and four-agent runs.
+These FPS results amount to at most a 2 FPS decrease compared
+to a single-agent run. For reference, Coop3rSLAM runs at 38.93
+FPS on average on desktop two-agent runs. With a FPS of 8.62,
+Coop3rSLAM runs in real-time.
+Latency. Using our real-world prototype, we evaluate the latency
+incurred by each shadow-frame codec. Figure 11 shows the CDF of
+end-to-end shadow-frame latency, from the sender’s timestamp to
+arrival at the receiver, for two to four agents over Wi-Fi Direct. We
+compare FSQ against three baselines: “None” sends uncompressed
+FP32 frames, FP16 halves their precision, and “FP16 + Codebook”
+combines quantization with K-means VQ (§5.4). With two agents,
+FSQ shrinks each shadow frame to 19 KB and delivers it in 47 ms
+at the median, 85% faster than None (2.6 MB, 318 ms) and 70%
+faster than FP16 (1.3 MB, 159 ms); its 90th-percentile latency is
+96 ms, against 347–416 ms for the baselines. FP16 + Codebook
+(494 KB) shortens transmission relative to FP16 but not end-to-
+end latency (181 ms), because the time spent before transmission,
+including encoding, offsets the saving. Thus, payload size alone
+does not determine latency, and FSQ is the only codec that is both
+compact and fast. The benefit grows with more agents. More shadow
+frames now share the channel, and traffic between two client agents
+is relayed through the group owner, so each frame crosses two
+radio hops. The baselines slow down accordingly, reaching median
+latencies of 295–596 ms with three agents and 276–585 ms with
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+four, while FSQ’s median barely moves (54 ms and 58 ms). Even
+FSQ’s 90th-percentile latency (205 ms and 267 ms) stays below the
+median of every baseline. FSQ owes this to how briefly it occupies
+the channel: a frame spends a median of 10–14 ms on the wire, so
+only 26–43% of FSQ transfers overlapped another, against 71–80%
+for None, and relaying a frame through the group owner adds only
+3–9 ms for FSQ but 234–290 ms for None and FP16. No shadow
+frame was lost with any codec: WebSockets runs over TCP, so all
+993 frames arrived, and at the link layer at most 0.14% of Wi-Fi
+transmissions were dropped and at most 1.6% of TCP segments
+were retransmitted. FSQ also leaves the shared channel nearly idle:
+with four agents it needs at most 1.4 Mbps in the busiest second,
+whereas None peaks at 82 Mbps. FSQ therefore keeps shadow-frame
+latency low and nearly constant as the number of agents, and the
+contention on the shared Wi-Fi Direct channel, increases.
+6
+Discussion
+Relocalizations as Inter-Agent Constraints. Coop3rSLAM ex-
+changes shadow relocalization as a Sim(3) constraint formed on
+the receiver by its own 3D prior. The cost of cooperation shifts
+from the network to receiver-side inference, and where relocaliza-
+tions land in a peer’s map matters more than how many frames are
+sent. Coop3rSLAM transmits only 1.73 MB per agent per run yet
+achieves the lowest average ATE (Table 1), while removing selective
+sharing drops map completion on MH1245 to 41.7% (Table 3).
+For C-SLAM, run-to-run consistency matters as much as average
+accuracy: an occasional misaligned session is worse than slightly
+higher average error. Single back-end misplacements raise COVINS-
+G (Mono + IMU)’s standard deviation to 16.98 cm on MH1245,
+whereas Coop3rSLAM stays at or below 0.22 cm on every con-
+figuration. We therefore encourage C-SLAM evaluations to report
+mean and standard deviation over repeated live runs.
+Limitations and Future Directions. Shadow relocalization is
+most accurate when users’ viewpoints overlap. Shadow frames
+exchanged between trajectories that poorly overlap carry 6 cm
+or more of error, against 1.9–3 cm between well-overlapping
+ones (Table 4). Robust down-weighting limits their influence, but
+Coop3rSLAM cannot align regions that users never co-observe.
+Being monocular, each agent’s map also has its own scale, and the
+relative scale between agents is estimated only from relocalizations,
+which is why the stereo-based Swarm-SLAM constraint is slightly
+more accurate in Table 5. Built-in stereo baselines or IMUs can
+supply the absolute scale needed to ground the maps.
+On RTX 4060 laptops, Coop3rSLAM runs at 8.62 FPS with four
+agents. Cooperation costs at most 2 FPS (§5.5); the rest is foundation-
+model inference. On the same GPU class, MASt3R-SLAM runs at
+2 FPS [21] or exhausts memory [35], and VGGT-SLAM 2.0 reaches
+3.3 FPS [35]. Consequently, Coop3rSLAM is still competitive com-
+pared to even single-agent systems on our testbed.
+Finally, we evaluate up to four agents in static scenes. Larger
+groups call for per-peer sharing budgets and relay-aware topologies,
+since client-to-client Wi-Fi Direct traffic already crosses the group
+owner. Because agents need only shadow frames rather than the
+session history, late joiners or agents that disconnect and rejoin
+are a natural extension. More agents moving through the scene
+motivate masking dynamic content before relocalization.
+7
+Related Work
+Centralized. Centralized SLAM highly relies on a central server.
+CarMap [2] builds on ORB-SLAM2 [33] to track each vehicle lo-
+cally using ORB features [37]. Each vehicle uploads compact map
+segments or map updates to a cloud service, which stitches new
+segments into the shared map or applies updates to existing re-
+gions. COVINS [36, 40] enhances ORB-based visual odometry by
+incorporating an inertial measurement unit (IMU).
+Distributed. Fully-distributed SLAM requires agents to identify
+accurate inter-agent constraints amongst themselves. Kimera-
+Multi [10] proposes using outlier-rejection techniques such as
+pairwise consistency maximization and graduated non-convexity.
+Recently, Swarm-SLAM [24] has proposed a sparse-budgeted loop
+closure detection algorithm based on connectivity maximization.
+Dense Feed-Forward Geometry Estimation. Traditional simul-
+taneous localization and mapping (SLAM) frameworks heavily rely
+on hand-crafted visual descriptors, such as ORB [37] and SIFT [28]
+to recover the 6 degree-of-freedom (6DoF) camera trajectory. While
+computationally lightweight, these methods do not capture dense
+geometry that can improve trajectory estimation. To overcome
+these limitations, a paradigm shift has emerged toward data-driven,
+feed-forward geometry estimation.
+DUSt3R. Instead of decoupling feature matching from geometric op-
+timization, foundational 3D vision models predict dense structure
+and camera extrinsics directly from raw images in a single forward
+pass. DUSt3R [47] pioneered this space by treating 3D reconstruc-
+tion as a regression task over pixel-aligned dense pointmaps. By
+training end-to-end on image pairs, DUSt3R bypasses the need for
+explicit camera intrinsics or prior calibration.
+MASt3R. MASt3R [27] builds directly on DUSt3R by introducing
+a fast local feature matching head, a common subproblem in the
+classical descriptor-based SLAM, into the transformer blocks. Con-
+sequently, MASt3R-SLAM [34] and MASt3R-SFM [15] both leverage
+MASt3R in solving the SLAM problem.
+8
+Conclusion
+We design and implement Coop3rSLAM which introduces relocal-
+izations as a method to identify direct correspondences between
+agents’ trajectories. Relocalizations occur by exchanging MASt3R-
+encoded frames among agents over intermittent P2P connections
+and have high accuracy due to MASt3R’s 3D geometric priors.
+Through these direct correspondences, our framework has strong
+inter-agent constraints for downstream map alignment. Evaluations
+compared to state-of-the-art baselines demonstrate the effective-
+ness of our approach. Coop3rSLAM achieves an exceptional global
+map error of 5.80 cm on average, outperforming decentralized base-
+lines by 32.3%–65.7% and matching centralized baselines while
+transmitting 2.7×-43.2× less data. This accuracy is validated on our
+real-world comparison against industrial C-SLAM solutions. Fur-
+thermore, system evaluations confirm that Coop3rSLAM is highly
+practical for decentralized deployment. On our real-world proto-
+type, Coop3rSLAM requires only 0.7 GB more in GPU memory
+compared to single-agent instances and runs at 8.6 FPS in four-agent
+groups. Overall, we believe that Coop3rSLAM fills an important
+gap in enabling infrastructure-less cooperative SLAM.
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+References
+[1] Apple arkit. https://developer.apple.com/augmented-reality/arkit/, 2023.
+[2] F. Ahmad, H. Qiu, R. Eells, F. Bai, and R. Govindan. CarMap: Fast 3d feature
+map updates for automobiles. In 17th USENIX Symposium on Networked Systems
+Design and Implementation (NSDI 20), pages 1063–1081, Santa Clara, CA, Feb.
+2020. USENIX Association. ISBN 978-1-939133-13-7.
+[3] K. Apicharttrisorn, J. Chen, V. Sekar, A. Rowe, and S. V. Krishnamurthy. Breaking
+edge shackles: Infrastructure-free collaborative mobile augmented reality. In
+Proceedings of the 20th ACM Conference on Embedded Networked Sensor Systems,
+SenSys ’22, page 1–15, New York, NY, USA, 2023. Association for Computing
+Machinery. ISBN 9781450398862. URL https://doi.org/10.1145/3560905.3568546.
+[4] R. Arandjelovic, P. Gronat, A. Torii, T. Pajdla, and J. Sivic. Netvlad: Cnn archi-
+tecture for weakly supervised place recognition. In 2016 IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), pages 5297–5307, 2016. doi:
+10.1109/CVPR.2016.572.
+[5] T. D. Barfoot and P. T. Furgale. Associating uncertainty with three-dimensional
+poses for use in estimation problems. IEEE Transactions on Robotics, 30(3):679–693,
+2014. doi: 10.1109/TRO.2014.2298059.
+[6] H. Bay, A. Ess, T. Tuytelaars, and L. Van Gool. Speeded-up robust features
+(SURF). Computer Vision and Image Understanding, 110(3):346–359, 2008. doi:
+10.1016/j.cviu.2007.09.014.
+[7] A. J. Ben Ali, M. Kouroshli, S. Semenova, Z. S. Hashemifar, S. Y. Ko, and K. Dantu.
+Edge-slam: Edge-assisted visual simultaneous localization and mapping. ACM
+Trans. Embed. Comput. Syst., 22(1), oct 2022. ISSN 1539-9087. doi: 10.1145/3561972.
+[8] M. Burri, J. Nikolic, P. Gohl, T. Schneider, J. Rehder, S. Omari, M. W. Achtelik, and
+R. Siegwart. The euroc micro aerial vehicle datasets. The International Journal of
+Robotics Research, 35(10):1157–1163, 2016. doi: 10.1177/0278364915620033.
+[9] H. Caesar, V. Bankiti, A. H. Lang, S. Vora, V. E. Liong, Q. Xu, A. Krishnan, Y. Pan,
+G. Baldan, and O. Beijbom. nuscenes: A multimodal dataset for autonomous
+driving. In 2020 IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 11618–11628, 2020. doi: 10.1109/CVPR42600.2020.01164.
+[10] Y. Chang, Y. Tian, J. P. How, and L. Carlone. Kimera-multi: a system for distributed
+multi-robot metric-semantic simultaneous localization and mapping. In 2021 IEEE
+International Conference on Robotics and Automation (ICRA), pages 11210–11218,
+2021. doi: 10.1109/ICRA48506.2021.9561090.
+[11] A. Cunningham, M. Paluri, and F. Dellaert. Ddf-sam: Fully distributed slam using
+constrained factor graphs. In 2010 IEEE/RSJ International Conference on Intelligent
+Robots and Systems, pages 3025–3030, 2010. doi: 10.1109/IROS.2010.5652875.
+[12] A. Dai, A. X. Chang, M. Savva, M. Halber, T. Funkhouser, and M. Nießner. Scannet:
+Richly-annotated 3d reconstructions of indoor scenes. In Proc. Computer Vision
+and Pattern Recognition (CVPR), IEEE, 2017.
+[13] F. Dellaert and G. Contributors. Gtsam 4.3.0, Sept. 2026. URL https://doi.org/10.
+5281/zenodo.22866773.
+[14] A. Dhakal, X. Ran, Y. Wang, J. Chen, and K. Ramakrishnan. Slam-share: visual
+simultaneous localization and mapping for real-time multi-user augmented real-
+ity. In Proceedings of the 18th International Conference on emerging Networking
+EXperiments and Technologies, pages 293–306, 2022.
+[15] B. P. Duisterhof, L. Zust, P. Weinzaepfel, V. Leroy, Y. Cabon, and J. Revaud. MASt3r-
+sfm: a fully-integrated solution for unconstrained structure-from-motion. In
+International Conference on 3D Vision 2025, 2025. URL https://openreview.net/
+forum?id=5uw1GRBFoT.
+[16] A. Geiger, P. Lenz, and R. Urtasun. Are we ready for autonomous driving? the
+kitti vision benchmark suite. In 2012 IEEE Conference on Computer Vision and
+Pattern Recognition, pages 3354–3361, 2012. doi: 10.1109/CVPR.2012.6248074.
+[17] P. Geneva, K. Eckenhoff, W. Lee, Y. Yang, and G. Huang. Openvins: A research
+platform for visual-inertial estimation. In 2020 IEEE International Conference on
+Robotics and Automation (ICRA), pages 4666–4672, 2020. doi: 10.1109/ICRA40945.
+2020.9196524.
+[18] Google. ARCore Cloud Anchors. https://developers.google.com/ar/develop/
+cloud-anchors, 2025. Accessed: 2026-05-31.
+[19] G. Grisetti, R. Kümmerle, C. Stachniss, and W. Burgard. A tutorial on graph-based
+slam. IEEE Intelligent Transportation Systems Magazine, 2(4):31–43, 2010. doi:
+10.1109/MITS.2010.939925.
+[20] Y. Guan, X. Hou, B. Han, Y. Deng, M. Yin, and T. Han. Proxlink: A lightweight
+decentralized synchronization framework for multi-user xr. In Proceedings of
+the 32nd Annual International Conference on Mobile Computing and Networking,
+MobiCom ’26, page 1222–1239, New York, NY, USA, 2026. Association for Com-
+puting Machinery. ISBN 9798400725050. doi: 10.1145/3795866.3844481. URL
+https://doi.org/10.1145/3795866.3844481.
+[21] L. Hu, N. A. Oufroukh, F. Bonardi, and R. Ghandour. Ec3r-slam: Efficient and
+consistent monocular dense slam with feed-forward 3d reconstruction. In 2026
+IEEE International Conference on Robotics and Automation (ICRA), pages 5006–
+5013, 2026. doi: 10.1109/ICRA57385.2026.11695732.
+[22] T. Hu, T. Du, Z. Qu, and M. Gorlatova. Xr reality check: What commercial devices
+deliver for spatial tracking. In 2025 IEEE International Symposium on Mixed and
+Augmented Reality (ISMAR), pages 932–942. IEEE, 2025.
+[23] Z. Huang, C. Shu, H. Qiu, and J. Chen. Replayar: A tool for visual evaluation
+of mixed reality. In Proceedings of the 30th Annual International Conference on
+Mobile Computing and Networking, pages 2106–2112, 2024.
+[24] P.-Y. Lajoie and G. Beltrame. Swarm-slam: Sparse decentralized collaborative
+simultaneous localization and mapping framework for multi-robot systems. IEEE
+Robotics and Automation Letters, 9(1):475–482, 2024.
+doi: 10.1109/LRA.2023.
+3333742.
+[25] P.-Y. Lajoie, B. Ramtoula, Y. Chang, L. Carlone, and G. Beltrame. Door-slam:
+Distributed, online, and outlier resilient slam for robotic teams. IEEE Robotics
+and Automation Letters, 5(2):1656–1663, 2020. doi: 10.1109/LRA.2020.2967681.
+[26] P.-Y. Lajoie, B. Ramtoula, F. Wu, and G. Beltrame. Towards collaborative simul-
+taneous localization and mapping: A survey of the current research landscape.
+Field Robotics, 2:971–1000, 2022. doi: 10.55417/fr.2022032.
+[27] V. Leroy, Y. Cabon, and J. Revaud. Grounding image matching in 3d with mast3r.
+In ECCV, 2024.
+[28] D. G. Lowe. Distinctive image features from scale-invariant keypoints. In-
+ternational Journal of Computer Vision, 60(2):91–110, 2004.
+doi: 10.1023/B:
+VISI.0000029664.99615.94.
+[29] D. Maggio, H. Lim, and L. Carlone. VGGT-SLAM: Dense rgb slam optimized on
+the sl (4) manifold. Advances in Neural Information Processing Systems, 39, 2025.
+[30] J. G. Mangelson, D. Dominic, R. M. Eustice, and R. Vasudevan. Pairwise consistent
+measurement set maximization for robust multi-robot map merging. In 2018 IEEE
+International Conference on Robotics and Automation (ICRA), pages 2916–2923,
+2018. doi: 10.1109/ICRA.2018.8460217.
+[31] J. Miller, E. Soltanaghai, R. Duvall, J. Chen, V. Bhat, N. Pereira, and A. Rowe.
+Cappella: Establishing multi-user augmented reality sessions using inertial esti-
+mates and peer-to-peer ranging. In 2022 21st ACM/IEEE International Conference
+on Information Processing in Sensor Networks (IPSN), pages 428–440, 2022. doi:
+10.1109/IPSN54338.2022.00041.
+[32] J. J. Moré. The levenberg-marquardt algorithm: Implementation and theory. In
+G. A. Watson, editor, Numerical Analysis, pages 105–116, Berlin, Heidelberg, 1978.
+Springer Berlin Heidelberg. ISBN 978-3-540-35972-2.
+[33] R. Mur-Artal and J. D. Tardós. Orb-slam2: An open-source slam system for
+monocular, stereo, and rgb-d cameras. IEEE Transactions on Robotics, 33(5):1255–
+1262, 2017. doi: 10.1109/TRO.2017.2705103.
+[34] R. Murai, E. Dexheimer, and A. J. Davison. MASt3R-SLAM: Real-time dense
+SLAM with 3D reconstruction priors. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, 2025.
+[35] J. Pang, L. Zhou, B. Chen, and Z. Wei. Hyvggt-vo: Hybrid dense visual odometry
+with classical vo and feed-forward model. IEEE Robotics and Automation Letters,
+11(10):11633–11640, 2026. doi: 10.1109/LRA.2026.3728304.
+[36] M. Patel, M. Karrer, P. Bänninger, and M. Chli. Covins-g: A generic back-end
+for collaborative visual-inertial slam. In 2023 IEEE International Conference on
+Robotics and Automation (ICRA), pages 2076–2082, 2023. doi: 10.1109/ICRA48891.
+2023.10160938.
+[37] E. Rublee, V. Rabaud, K. Konolige, and G. Bradski. Orb: An efficient alternative to
+sift or surf. In 2011 International Conference on Computer Vision, pages 2564–2571,
+2011. doi: 10.1109/ICCV.2011.6126544.
+[38] P.-E. Sarlin, D. DeTone, T. Malisiewicz, and A. Rabinovich. Superglue: Learning
+feature matching with graph neural networks. In 2020 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages 4937–4946, 2020. doi:
+10.1109/CVPR42600.2020.00499.
+[39] P. Schmuck and M. Chli. Ccm-slam: Robust and efficient centralized collaborative
+monocular simultaneous localization and mapping for robotic teams. Journal of
+Field Robotics, 36(4):763–781, 2019. doi: https://doi.org/10.1002/rob.21854.
+[40] P. Schmuck, T. Ziegler, M. Karrer, J. Perraudin, and M. Chli. Covins: Visual-
+inertial slam for centralized collaboration. In 2021 IEEE International Symposium
+on Mixed and Augmented Reality Adjunct (ISMAR-Adjunct), pages 171–176, 2021.
+doi: 10.1109/ISMAR-Adjunct54149.2021.00043.
+[41] Sivic and Zisserman. Video google: a text retrieval approach to object matching
+in videos. In Proceedings Ninth IEEE International Conference on Computer Vision,
+pages 1470–1477 vol.2, 2003. doi: 10.1109/ICCV.2003.1238663.
+[42] R. Smith, M. Self, and P. Cheeseman. Estimating uncertain spatial relationships
+in robotics. In Proceedings. 1987 IEEE International Conference on Robotics and
+Automation, volume 4, pages 850–850, 1987. doi: 10.1109/ROBOT.1987.1087846.
+[43] P. Sun, H. Kretzschmar, X. Dotiwalla, A. Chouard, V. Patnaik, P. Tsui, J. Guo,
+Y. Zhou, Y. Chai, B. Caine, V. Vasudevan, W. Han, J. Ngiam, H. Zhao, A. Timofeev,
+S. Ettinger, M. Krivokon, A. Gao, A. Joshi, Y. Zhang, J. Shlens, Z. Chen, and
+D. Anguelov. Scalability in perception for autonomous driving: Waymo open
+dataset. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), June 2020.
+[44] T. Taketomi, H. Uchiyama, and S. Ikeda. Visual slam algorithms: a survey from
+2010 to 2016. IPSJ Transactions on Computer Vision and Applications, 9(1):16, 2017.
+doi: 10.1186/s41074-017-0027-2.
+[45] Y. Tian, K. Khosoussi, D. M. Rosen, and J. P. How. Distributed certifiably correct
+pose-graph optimization. IEEE Transactions on Robotics, 37(6):2137–2156, 2021.
+doi: 10.1109/TRO.2021.3072346.
+[46] S. Umeyama. Least-squares estimation of transformation parameters between
+two point patterns. IEEE Transactions on Pattern Analysis and Machine Intelligence,
+13(4):376–380, 1991. doi: 10.1109/34.88573.
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+[47] S. Wang, V. Leroy, Y. Cabon, B. Chidlovskii, and J. Revaud. Dust3r: Geometric 3d
+vision made easy. In CVPR, 2024.
+[48] B. Wu*, R. Mo*, J. Yue, Y. Zhang, J. Nguyen, G. Wu, A. Roy-Chowdhury, M. J.
+Barth, and H. Qiu. Cooperscene: Multi-modal cooperative autonomy benchmark
+with c-v2x communication characterization. In European Conference on Computer
+Vision, 2026.
+[49] H. Xu, P. Liu, X. Chen, and S. Shen. 𝑑2slam: Decentralized and distributed
+collaborative visual-inertial slam system for aerial swarm. IEEE Transactions on
+Robotics, 40:3445–3464, 2024. doi: 10.1109/TRO.2024.3422003.
+[50] J. Xu, H. Cao, Z. Yang, L. Shangguan, J. Zhang, X. He, and Y. Liu. SwarmMap:
+Scaling up real-time collaborative visual SLAM at the edge. In 19th USENIX
+Symposium on Networked Systems Design and Implementation (NSDI 22), pages
+977–993. USENIX Association, 2022. ISBN 978-1-939133-27-4.
+[51] H. Yang, P. Antonante, V. Tzoumas, and L. Carlone. Graduated non-convexity for
+robust spatial perception: From non-minimal solvers to global outlier rejection.
+IEEE Robotics and Automation Letters (RA-L), 5(2):1127–1134, 2020.
+[52] C. Yeshwanth, Y.-C. Liu, M. Nießner, and A. Dai. Scannet++: A high-fidelity
+dataset of 3d indoor scenes. In Proceedings of the IEEE/CVF International Confer-
+ence on Computer Vision, pages 12–22, 2023.
+[53] G. Younes, D. Asmar, E. Shammas, and J. Zelek. Keyframe-based monocular
+slam: Design, survey, and future directions. Robotics and Autonomous Systems,
+98:67–88, 2017. doi: 10.1016/j.robot.2017.09.010.
+[54] W. Zhang, K. Adachi, Y. Hara, and S. Nakamura. Loop closure using anyloc
+visual place recognition in dpv-slam. In 2026 IEEE/SICE International Symposium
+on System Integration (SII), pages 1216–1221, 2026. doi: 10.1109/SII64115.2026.
+11404452.
+
+
+Coop3rSLAM
+Conference’17, July 2017, Washington, DC, USA
+A
+Appendix
+A.1
+Additional Details on Map Alignment
+We implement both PGO stages of §3.3 in GTSAM [13] using
+Levenberg-Marquardt optimization (up to 100 iterations).
+In joint alignment, the ego agent holds its own coordinate frame
+fixed as the reference and solves simultaneously for the Sim(3) trans-
+forms {T𝑏
+𝑎} of all connected peers using relocalizations across all
+agent pairs (including peer-to-peer relocalizations). The solve is ini-
+tialized by growing a spanning tree of pairwise Umeyama fits from
+the reference agent, admitting any peer with at least 3 relocaliza-
+tions to already-placed agents. Each relocalization residual r ∈R7
+is evaluated in decoupled translation (normalized by the holder’s
+median keyframe spacing), rotation, and log-scale blocks, scaled
+by the median absolute deviation (MAD) of the current residuals,
+and optimized via Levenberg-Marquardt under Cauchy iteratively
+reweighted least squares (IRLS, 6 iterations, weight 𝑐= 2.3849).
+A per-agent acceptance gate verifies the final Cauchy weights of
+each peer’s incident relocalizations, dropping any failing peer and
+re-solving. (During live execution, online per-peer Sim(3) updates
+for selective sharing run a lightweight GTSAM [13] Levenberg-
+Marquardt solve with a Huber kernel, 𝛿= 1.345, per peer.)
+In deformable alignment, all placed keyframes are first
+transformed into the ego frame using the refined {T𝑏
+𝑎}, and
+every local keyframe pose becomes an optimization variable
+with the reference agent’s first keyframe fixed to remove
+gauge freedom. Intra-agent factors (Eqs. 4–5) preserve each
+trajectory’s local geometry under a relative-error noise model
+(𝜎𝑡
+=
+max(edge length, keyframe spacing)), while inter-agent
+factors (Eq. 6, up to 𝑘= 3 candidates per relocalization, normalized
+by 1/
+√
+𝑘so each relocalization carries unit total weight) inherit the
+final Cauchy weights from joint alignment without an inter-agent
+scale term. The sparse Sim(3) system is solved with damped
+Gauss-Newton/Levenberg-Marquardt; a deformation guard rejects
+the update and retains the rigid joint alignment if the solve fails to
+converge or deforms any agent’s local map beyond a fixed bound.
+A.2
+Alignment-Only Weak Relocalizations
+Strict binary admission control (§3.2) is essential to prevent false-
+positive shadow frames from corrupting an agent’s local map. How-
+ever, in challenging wide-baseline overlap regions (such as Euroc [8]
+traces), valid shadow frames frequently achieve partial geometric
+agreement that falls just short of the strict acceptance threshold.
+Discarding these near-misses outright loses useful inter-agent con-
+straints that can improve alignment.
+To recover useful geometric signal from these near-misses
+without risking local map integrity, Coop3rSLAM retains shadow
+frames that fail strict acceptance yet clear a lower minimum-
+support floor on at least one candidate group. We set this floor to
+a match fraction of 0.05, against the strict acceptance threshold
+𝜏acc = 0.3 inherited from MASt3R-SLAM [34]. For such a frame,
+the receiver solves for only the shadow frame’s Sim(3) pose against
+its matched candidate edges while holding all local keyframes
+completely fixed, and applies the same step and depth guards used
+in admission control (§3.2). If the pose passes both guards, it is
+stored solely as a relative transform anchored to its best-matched
+local keyframe. This constraint is strictly isolated from local
+SLAM. Consequently, the sender continues to target that region
+as uncovered; if a later reattempt achieves stronger weak-band
+support it upgrades the stored constraint, and if a reattempt passes
+strict admission control, the resulting accepted shadow frame
+supersedes the weak constraint entirely.
+During downstream two-stage map alignment (§3.3), each
+alignment-only constraint is reconstructed in the receiver’s current
+frame via its anchor keyframe and included in both the joint and
+deformable PGO stages. Rather than assigning full weight, each
+weak constraint receives a prior weight equal to the fraction of
+acceptance evidence it attained across its candidate groups:
+𝑤=
+∑︁
+𝑔min(︁𝑠𝑔, 𝜏acc
+)︁
+𝑁𝑔𝜏acc
+∈(0, 1],
+(8)
+where𝑠𝑔is the match score of candidate group𝑔, 𝑁𝑔is the number of
+candidate groups, and 𝜏𝑚𝑎𝑡𝑐ℎis the match fraction score threshold
+(so fully accepted relocalizations carry 𝑤= 1). Combined with
+robust Cauchy reweighting inside the alignment optimizer, genuine
+near-miss anchors gently stabilize otherwise sparse overlap regions
+across runs, while any geometrically inconsistent weak matches
+are automatically down-weighted.
+Table 9: Combined-map ATE (cm, mean ± std over runs) when
+Coop3rSLAM keeps only strictly accepted shadow relocal-
+izations, and when it also keeps alignment-only weak con-
+straints, with COVINS-G (stereo) as reference. Best mean and
+best std per row in bold.
+Set
+Strict only
+Strict + Weak (Ours)
+COVINS-G (stereo)
+MH12
+2.31 ± 0.00
+2.35 ± 0.05
+4.84 ± 0.39
+MH45
+8.20 ± 0.02
+8.34 ± 0.12
+8.59 ± 0.32
+MH1235
+7.45 ± 0.04
+5.33 ± 0.22
+5.87 ± 0.13
+MH1245
+8.10 ± 0.45
+6.16 ± 0.14
+8.04 ± 0.69
+MH1345
+7.69 ± 0.25
+6.17 ± 0.07
+6.65 ± 0.27
+MH2345
+7.34 ± 0.04
+6.42 ± 0.03
+6.28 ± 0.29
+Table 9 compares Coop3rSLAM keeping only strictly accepted
+shadow relocalizations against also keeping alignment-only weak
+constraints. On all four four-agent combinations, weak constraints
+lower combined-map ATE by 0.9–2.1 cm. With strict admission
+alone, the near-miss relocalizations that anchor sparse overlap
+regions (e.g., the start area shared by MH01/MH02 and MH05) rarely
+clear the threshold, so these combinations consistently settle into a
+worse alignment; weak constraints retain those anchors in every
+run. The two-agent pairs, which do not depend on such anchors,
+change by at most 0.14 cm. With weak constraints, Coop3rSLAM
+outperforms COVINS-G on five of the six combinations (all except
+MH2345), compared with two of six (MH12, MH45) with strict
+admission alone.
+A.3
+Pose-Guided Loops
+Herein, we detail an optimization that, while not necessary for
+multi-agent coordination, improves accuracy on loop-heavy tra-
+jectories, i.e., trajectories that return to previously visited scenes.
+Pose-guided loops target revisits that loop-closure candidate re-
+trieval misses. Coop3rSLAM retrieves loop-closure candidates with
+the same candidate retrieval used for shadow relocalization (§3.2).
+
+
+Conference’17, July 2017, Washington, DC, USA
+Yue et al.
+When an agent loops through the environment, however, the re-
+trieved candidates are dominated by its most recent keyframes,
+which are already connected through tracking. We therefore mod-
+ify retrieval to prioritize older keyframes over the most recent ones
+and, similar to the proximity loop closure of DPV-SLAM [54], ad-
+ditionally propose an older keyframe that is estimated to be close
+to the new keyframe with a similar viewing direction. As with
+any candidate, an edge is added only if the pair passes the match-
+fraction threshold 𝜏𝑚𝑎𝑡𝑐ℎ. Pose-guided loops had the most impact
+on EuRoC MH04, reducing its mean ATE from 13.1 cm to 9.2 cm,
+and thus improved combined-map RMSE on Euroc configurations
+containing MH04. The other MH trajectories did not change in
+accuracy.

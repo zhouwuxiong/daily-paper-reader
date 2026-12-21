@@ -1,0 +1,1817 @@
+PanoOVM: Open-Vocabulary Object-Centric 3D Mapping from Sparse 360°
+RGB-D Observations
+Jiaqi Yao, Zhongmiao Yan, Jingyi Xu, Songpengcheng Xia, Ling Pei*
+*Corresponding author
+Abstract
+Open-vocabulary object-centric 3D mapping is essential for
+constructing flexible and queryable scene representations for
+robotic perception and interaction in open-world environ-
+ments. Existing approaches are predominantly developed for
+dense pinhole RGB-D streams, in which stable object maps
+are obtained by aggregating highly overlapping observations.
+This reliance becomes problematic under sparse 360° RGB-
+D acquisition, where individual equirectangular frames pro-
+vide broad scene coverage but limited inter-frame overlap.
+We propose PanoOVM, an open-vocabulary object-centric
+3D mapping framework for sparse 360° RGB-D perception.
+The framework first generates object proposals from equirect-
+angular RGB-D observations and subsequently incorporates
+them into an object-level map through a two-stage association
+and update strategy guided by geometric compatibility and
+multimodal semantic evidence. By reducing dependence on
+dense temporal redundancy, it maintains object-level consis-
+tency across sparsely sampled panoramic views. Experiments
+on public datasets demonstrate competitive mapping perfor-
+mance with substantially fewer observations, while improving
+semantic ranking quality in large-scale scenes. These results
+highlight the potential of sparse 360° RGB-D perception for
+efficient open-vocabulary object-centric 3D mapping.
+Introduction
+In embodied intelligence and 3D scene understanding, open-
+vocabulary object-level semantic maps are fundamental for
+representing object instances as persistent and language-
+queryable 3D entities. Such representations provide a struc-
+tured interface for downstream embodied tasks, including
+object-goal navigation, embodied question answering, and
+spatial reasoning in interactive environments (Ramakrish-
+nan et al. 2022; Azuma et al. 2022; Huang et al. 2023).
+Unlike scene parsing methods that produce pixel-level labels
+or single-view recognition outputs, open-vocabulary object-
+level mapping must recognize categories beyond the train-
+ing label space while maintaining object identity and persis-
+tence over time. Recent advances in vision-language mod-
+els provide transferable language-conditioned semantics for
+recognition, grounding, and segmentation beyond fixed cat-
+egory sets, making it increasingly feasible to transfer open-
+vocabulary semantics from 2D images to 3D maps (Zhang
+et al. 2024c). Nevertheless, constructing stable object-level
+representations in complex environments remains challeng-
+ing, especially when observations provide incomplete or in-
+consistent evidence across views.
+Most existing open-vocabulary object-level mapping
+methods address this challenge using dense perspective im-
+age streams with sufficient adjacent-view overlap for tempo-
+ral aggregation. ConceptGraphs (Gu et al. 2024) associates
+region-level observations with open-vocabulary semantics,
+while HOV-SG (Werby et al. 2024) and DualMap (Jiang
+et al. 2025) construct object-level maps through proposal
+aggregation and 3D association. Despite differing in seman-
+tic extraction and map construction, these methods rely on
+dense inputs and strong cross-view consistency to mitigate
+segmentation fragmentation and semantic ambiguity.
+Sparse panoramic RGB-D observations, which have been
+explored for efficient geometric scene reconstruction, pro-
+vide a practical alternative for efficient scene scanning (Yan
+et al. 2025; Yao et al. 2025; Wu et al. 2024; Chen et al. 2025;
+Li et al. 2022; Lu et al. 2024). Compared with a standard
+perspective frame, a panoramic RGB-D frame represented
+in equirectangular projection (ERP) covers a substantially
+wider field of view, allowing each viewpoint to observe more
+of an indoor scene and reducing the number of frames needed
+for scene coverage. However, using fewer frames weakens
+the effective overlap between viewpoints, making temporal
+aggregation less reliable than in dense perspective streams.
+ERP images further introduce latitude-dependent distortion,
+seam-induced truncation, and local scale variation, which al-
+ter the appearance and spatial support of objects across views.
+As a result, sparse panoramic mapping cannot rely primarily
+on repeated temporal confirmation. Its central challenge in-
+stead lies in maintaining object-level consistency from partial
+and weakly overlapping evidence.
+In this work, we study open-vocabulary object-level 3D
+mapping from sparse panoramic RGB-D observations and
+propose an ERP-based framework tailored to this setting. The
+framework addresses this challenge through panoramic seg-
+ment construction and sparse-aware object maintenance. For
+segment construction, concept-prompted instance segmen-
+tation generates object candidates from ERP inputs, while
+category-agnostic proposals complement missed instances.
+The resulting masks are lifted into structured 3D segment
+observations containing geometric and semantic evidence
+for association. For object maintenance, reliable correspon-
+dences are first identified using geometric overlap, while un-
+arXiv:2612.21651v1  [cs.CV]  14 Dec 2026
+
+
+resolved segments are handled through spatially constrained
+semantic selection. Segments associated at either stage up-
+date existing map objects, whereas segments rejected by both
+stages initialize new objects. This design reduces reliance on
+dense temporal redundancy and supports stable object-level
+mapping under sparse panoramic observations.
+Experiments on Replica (Straub et al. 2019), HM3D (Ya-
+dav et al. 2023) and Matterport3D (M3D) (Chang et al.
+2017) show that the proposed framework improves semantic
+mapping and object-level retrieval under sparse panoramic
+sampling while using substantially fewer observations. The
+results further show that the two-stage association strategy
+improves the reliability of object construction, especially in
+larger HM3D scenes where object-level consistency is harder
+to maintain. These findings indicate that sparse panoramic
+observations should not be treated as simple wide-field
+substitutes for dense perspective streams. Effective open-
+vocabulary object-level mapping in this setting requires both
+ERP-aware segment construction and sparse-aware object
+maintenance, which jointly convert panoramic masks into
+persistent object-level map entities.
+Our main contributions are summarized below.
+• We present an ERP-based pipeline for open-vocabulary
+object-level 3D mapping from sparse panoramic RGB-
+D observations, constructing structured 3D segment
+observations through vision-language perception and
+panoramic geometric lifting.
+• We introduce a sparse-aware object maintenance strategy
+that combines geometry-first association with spatially
+constrained semantic selection, reducing reliance on re-
+peated confirmation from highly overlapping views.
+• We evaluate PanoOVM and ERP-adapted existing frame-
+works on public datasets. Qualitative and quantitative re-
+sults demonstrate stronger semantic mapping, improved
+object-level retrieval, and more reliable object maps un-
+der sparse panoramic observations.
+Related Work
+Open-Vocabulary Semantic Mapping
+Constructing semantic maps that generalize beyond prede-
+fined categories remains a central challenge in embodied
+intelligence and 3D scene understanding. Traditional meth-
+ods (Hughes, Chang, and Carlone 2022; McCormac et al.
+2017, 2018; Rosinol et al. 2020) often rely on closed-set de-
+tectors such as YOLO (Redmon et al. 2016), and are therefore
+constrained by the training label space. With rapid progress
+in vision-language models (Vasu et al. 2024; Radford et al.
+2021; Zhai et al. 2023), recent studies increasingly explore
+open-vocabulary mapping. Existing methods mainly differ in
+how object-level semantics are obtained. Some methods pre-
+dict category labels using recognition or grounding models
+and associate them with detected regions (Gu et al. 2024).
+This strategy provides explicit object-level semantics, but
+its mapping quality remains sensitive to detection errors
+and grounding ambiguity. Other methods construct maps
+from category-agnostic region proposals and assign seman-
+tics through embedding alignment, as in HOV-SG (Werby
+et al. 2024) and CLIO (Maggio et al. 2024). These meth-
+ods are more scalable, but they usually rely on dense over-
+segmentation and subsequent 3D merging to obtain consis-
+tent object representations, which increases computational
+cost and sensitivity to segmentation noise. DualMap (Jiang
+et al. 2025) further improves this paradigm by reducing ex-
+pensive inter-object merging through efficient consistency
+mechanisms and hybrid segmentation. OVI-MAP (Deng
+et al. 2026) decouples 3D instance mapping from open-
+vocabulary semantic inference. Nevertheless, most existing
+methods are designed for dense pinhole image streams with
+limited fields of view, where stable mapping is supported
+by highly overlapping observations across adjacent frames.
+This assumption is less suitable for sparse panoramic RGB-D
+sampling, where fewer observations cover a much wider field
+of view but provide weaker cross-view overlap. As a result,
+maintaining object-level consistency and constructing stable
+maps remain challenging in sparse ERP-based settings.
+Open-Vocabulary 3D Instance Segmentation
+Open-vocabulary 3D instance segmentation addresses 3D
+scene parsing by recovering object instances and as-
+signing them open-vocabulary semantics. Early studies
+mainly learn open-vocabulary 3D representations by aligning
+point- or region-level features with vision-language embed-
+dings (Hegde, Valanarasu, and Patel 2023; Sun et al. 2025;
+Zhao, Lin, and Lau 2025; Kerr et al. 2023; Jatavallabhula
+et al. 2023; Zhang et al. 2024a). These methods establish fea-
+ture alignment as a common foundation for open-vocabulary
+3D understanding, but instance-level parsing requiresreliable
+grouping or proposal mechanisms. Recent methods thus em-
+phasize explicit instance proposal generation and refinement,
+together with aggregating multi-view evidence for semantic
+disambiguation (Yin et al. 2024; Lu et al. 2023; Nguyen
+et al. 2024; Takmaz et al. 2023; Jung et al. 2025; Zhou
+et al. 2025). Although these methods differ in proposal gen-
+eration and semantic decoding, they are primarily designed
+to recover complete instances from reconstructed scenes or
+dense multi-view observations. This differs from our setting,
+where objects must be maintained incrementally from sparse
+panoramic RGB-D observations. The key challenge is there-
+fore not exhaustive scene-level parsing but preserving object
+identity and object persistence under a wide field of view and
+weak cross-view overlap.
+Panoramic Semantic Segmentation
+Panoramic semantic segmentation differs from perspective-
+image segmentation because ERP images introduce latitude-
+dependent distortion and scale variation. Existing meth-
+ods address these issues through distortion-aware model-
+ing and panoramic architecture design (Zhang et al. 2022,
+2024b; Zheng et al. 2023; Li et al. 2023), or by incorpo-
+rating depth and multimodal cues for RGB-D panoramic
+parsing (Berenguel-Baeta, Bermudez-Cameo, and Guerrero
+2023; Guttikonda and Rambach 2024; Li et al. 2026). How-
+ever, these methods primarily target dense pixel-level label-
+ing within a predefined semantic label space. Our setting
+instead requires object-level observations that can be asso-
+ciated and updated across sparse panoramic RGB-D views.
+
+
+t = 1
+t = 2
+t = T
+①Sparse RGB-D ERP Views
+⑤Open-Vocabulary
+  Semantic Map
+②
+2D Instance  
+Proposal Generation
+rotate 90°
+SAM3
+FastSAM
+Rotation-Based 
+Seam Recovery
+③ 2D-to-3D Segment
+   Observations
+Local Warping
+2D Mask
+                                      
+CLIP  
+label
+Points ���� 
+rotate 90°
+rotation invariance
+rotate x 
+original
+final
+local re-detection
+②
+③
+④ Object Association  
+   and Map Update
+same
+{Points:   ����}
+{Feature:     ����}
+Segments
+Text query : “All white sofas”
+Feature ����  
+Figure 1: Overview of the framework. Given sparse RGB-D ERP views, the method generates 2D instance proposals with
+rotation-based seam recovery, then lifts them into 2D-to-3D segment observations containing 3D points, CLIP features. These
+observations support object association and map update to construct an open-vocabulary semantic map.
+Therefore, rather than adopting a panoramic semantic seg-
+mentation backbone, we use SAM3 (Carion et al. 2025) for
+prompt-driven object proposal generation and complement
+it with FastSAM (Zhao et al. 2023) to improve proposal
+coverage. This design better supports open-vocabulary gen-
+eralization while providing object candidates for subsequent
+association and map update.
+Method
+As illustrated in Fig. 1, our framework is designed for two
+difficulties specific to sparse panoramic mapping. ERP obser-
+vations provide wide scene coverage, but they distort object
+appearance through latitude-dependent deformation, seam
+truncation, and local scale variation. Sparse viewpoints fur-
+ther weaken cross-view overlap, making object identity dif-
+ficult to maintain through temporal accumulation. We there-
+fore decompose mapping into panoramic segment construc-
+tion and segment-to-object association with map update. The
+first component corrects projection-induced failures before
+lifting ERP masks into 3D segment evidence. The second
+component first resolves reliable matches geometrically and
+then applies spatially constrained semantic selection to the
+remaining segments.
+Panoramic Segment Construction
+Given a sparse panoramic RGB-D sequence O = {Ot}T
+t=1,
+each observation Ot = (It, Dt, Tt) contains an ERP image
+It, a depth map Dt, and a camera pose Tt. We convert each
+observation into structured segments that provide geometric
+and semantic evidence for object association.
+2D Instance Proposal Generation. The wide field of view
+of an ERP image exposes many objects at once, while sparse
+sampling leaves few opportunities to recover missed in-
+stances from subsequent observations. Proposal generation
+therefore prioritizes high recall while controlling redundant
+hypotheses. We use SAM3 (Carion et al. 2025) as the pri-
+mary concept-guided proposal generator, driven by a fixed
+prompt set generated once by a large language model. Dupli-
+cates across prompts are suppressed by retaining the highest-
+scoring mask within each highly overlapping group. Fast-
+SAM (Zhao et al. 2023) provides complementary proposals,
+of which only masks with limited overlap with the retained
+SAM3 set are added. The resulting proposal set improves
+object coverage while controlling redundancy.
+2D-to-3D Segment Observations. Given the 2D proposals
+in the current ERP frame, we lift each proposal into a struc-
+tured segment observation. For the i-th proposal, the masked
+depth pixels are back-projected through the panoramic cam-
+
+
+3D Segment Points(this frame)
+Text Embedding
+Image Embedding
+Stage-G:  Geometry-First Association
+Stage-S:    Semantic Association
+①Semantic Score 𝑺𝑠𝑒𝑚
+𝑺𝑔𝑒𝑜＞𝝉1
+Yes
+Cosine Similarity
+𝝉2
+1 2 3
+δ
+②Relative  Selection
+No
+(rank by 𝑺𝑠𝑒𝑚  )
+𝑺𝑠𝑒𝑚＞𝝉2
+and δ ＞𝝉3
+Yes
+Segment
+Object
+Spatial Gate
+distance
+…
+K
+Association
+…
+obj
+seg
+update object
+Association
+update object
+matched path
+unmatched path
+Center Distance
+Overlap
+Geometry Score 𝑺𝑔𝑒𝑜
+Object Embedding
+Figure 2: Overview of our two-stage association and update strategy. Geometry-first association identifies reliable object matches,
+while semantic association handles unresolved cases.
+era model and transformed into the world coordinate system
+using the camera pose, yielding a 3D point set P i
+seg.
+For semantic representation, directly using the original
+ERP crop is susceptible to projection distortion, particularly
+for regions away from the equator. We therefore reproject
+each candidate region into a local perspective view centered
+on the instance and extract a CLIP (Radford et al. 2021)
+image feature f i
+img from the rectified patch. If a valid concept
+label is available, we further encode it as a CLIP text feature
+f i
+text. The segment feature f i
+seg is then computed using a
+λ-weighted semantic fusion rule,
+f i
+seg =
+{︄
+λf i
+img + (1 −λ)f i
+text,
+if f i
+text is available,
+f i
+img,
+otherwise,
+(1)
+where λ ∈[0, 1] balances visual and textual semantics.
+After processing Ot, we obtain
+St = {si
+t}Nt
+i=1,
+si
+t =
+(︁
+P i
+seg, f i
+seg
+)︁
+,
+(2)
+where f i
+img and f i
+text are retained for subsequent prototype
+updates.
+Rotation-Based Seam Recovery. ERP seam is an artificial
+projection boundary rather than a true scene boundary. Ob-
+jects crossing the left and right image borders may therefore
+be fragmented into incomplete masks. Since ERP images are
+horizontally periodic, a cyclic shift preserves the scene con-
+tent while changing the seam location. We use this property
+to recover seam-crossing instances. When a proposal touches
+an image boundary, we regard it as a seam candidate and de-
+fine a local re-detection region according to the spatial extent
+of its mask.
+We cyclically shift the ERP image to move the candidate
+away from the seam and perform re-detection only within the
+corresponding local region. The recovered masks are mapped
+back to the original ERP coordinates and verified against
+boundary proposals using semantic and spatial consistency.
+Verified masks are used to refine the original proposals before
+3D lifting. This recovery improves seam-crossing segment
+completeness while keeping the additional detection cost
+localized.
+Segment-to-Object Association and Map Update
+Given the current segments St = {si
+t} and object map
+Mt−1 = {ok}, we associate each segment with an existing
+object or initialize a new one. Sparse ERP viewpoints often
+capture different partial surfaces of the same object, weak-
+ening cross-view geometric overlap, while the wide field of
+view introduces competition among nearby or repeated in-
+stances. We therefore first resolve reliable matches geomet-
+rically and then use spatially constrained semantic selection
+for the remaining segments, as shown in Fig. 2.
+Each object ok maintains an aggregated point cloud Pk and
+separate image and text prototypes, f img
+k
+and f text
+k
+. Their
+separation preserves modality-specific information and al-
+lows flexible semantic fusion. Applying the same fusion rule
+as Eq. (1) to the object prototypes yields the fused object
+feature fk. When no text prototype is available, the corre-
+sponding image feature is used directly.
+Geometry-First Association. We first prune spatially dis-
+tant objects by center distance, then measure the geometric
+support between segment si
+t and each remaining object ok
+using the directional observation-to-object overlap
+Sgeo(si
+t, ok) =
+1
+|P iseg|
+∑︂
+p∈P iseg
+I
+[︃
+min
+q∈Pk
+∥p −q∥2 < r
+]︃
+, (3)
+where r is a local distance tolerance. This directional nor-
+malization measures how much of the current observation
+is supported by the accumulated object geometry without
+penalizing surfaces integrated from other viewpoints. The
+segment is directly assigned to the object with the highest
+score if it exceeds τ1; otherwise, it proceeds to semantic
+association.
+Spatially Constrained Semantic Association. For each un-
+resolved segment, we first retain objects with local point-
+cloud overlap in either direction, according to the larger of
+the observation-to-object and object-to-observation overlaps.
+This permissive constraint removes spatially disconnected
+objects while preserving plausible correspondences between
+partial ERP observations.
+
+
+DualMap-ERP
+GT
+Ours
+DualMap-ERP(SAM3)
+HOV-SG-ERP(SAM3)
+Figure 3: Qualitative comparison on three Replica scenes. Colors indicate semantic categories rather than instance identities.
+Black regions denote ground-truth floor areas. Red boxes mark representative regions where semantic predictions are less
+accurate.
+The retained candidates are ranked by
+Ssem(si
+t, ok) = λsem cos(f i
+seg, fk)+λsp exp
+(︃
+−d(si
+t, ok)
+dmax
+)︃
+,
+(4)
+where the semantic term provides the main association cue
+and the distance term acts as a weak spatial prior. Since a
+single ERP view may contain multiple nearby or repeated
+instances with similar semantics, we require both sufficient
+compatibility and relative separability. Let S(1)
+sem and S(2)
+sem
+be the highest and second-highest candidate scores. The top-
+ranked object is accepted only if
+S(1)
+sem > τ2,
+S(1)
+sem −S(2)
+sem > τ3.
+(5)
+When only one candidate remains, only the absolute criterion
+is applied. Segments rejected by both stages initialize new
+map objects.
+Map Update. After association, P i
+seg is integrated into Pk.
+The image and text prototypes are updated independently
+using running means over their valid observations, preserv-
+ing modality-specific information for subsequent semantic
+association and feature readout.
+Experiments
+Experimental Setup
+Datasets and evaluation metrics. We evaluate semantic
+mapping on Replica (Straub et al. 2019) and object-level
+mapping on HM3D (Yadav et al. 2023) and M3D (Chang
+et al. 2017). Replica provides controlled indoor scenes for
+evaluating scene-level semantic mapping, while HM3D and
+M3D are used to assess object-level mapping and retrieval
+in larger indoor environments. For Replica, we report mean
+DualMap-ERP
+GT
+Ours
+DualMap-ERP(SAM3) HOV-SG-ERP(SAM3)
+Figure 4: Qualitative comparison of object completeness on
+HM3D. Our method recovers more complete and coherent
+object-level predictions, while the baseline methods exhibit
+more fragmented or incomplete object reconstructions.
+IoU (mIoU), frequency-weighted IoU (F-mIoU), and mean
+accuracy (mAcc) following prior work (Jiang et al. 2025).
+For HM3D and M3D, we report object-level Precision,
+Recall, true-positive (TP) and false-positive (FP) counts,
+Hit@K, and All-GT Success@K. Predicted and ground-
+truth (GT) objects are matched one-to-one using a 3D axis-
+aligned bounding-box IoU threshold of 0.5. Hit@K mea-
+sures whether the correct class appears among the top-K
+ranked labels for matched objects, while All-GT Success@K
+reports the fraction of all GT objects that are successfully
+matched and have the correct class ranked in the top K. To
+evaluate seam recovery, we report Seam mIoU and Split Rate
+on GT instances crossing the ERP seam, measuring mask
+completeness and fragmentation, respectively. In scene-level
+
+
+Method
+Input
+Frames
+mIoU ↑
+F-mIoU ↑
+mAcc ↑
+ConceptGraphs†
+Pinhole
+–
+15.01
+38.58
+35.59
+HOV-SG†
+Pinhole
+200
+20.50
+48.46
+38.35
+DualMap†
+Pinhole
+200
+25.38
+52.07
+40.24
+OVI-MAP†
+Pinhole
+200
+20.16
+47.97
+38.28
+HOV-SG-ERP
+ERP
+5
+13.41
+26.86
+23.31
+DualMap-ERP
+ERP
+5
+11.81
+36.03
+24.49
+OVI-MAP-ERP
+ERP
+5
+9.67
+24.51
+16.14
+HOV-SG-ERP (SAM3)
+ERP
+5
+16.94
+30.64
+28.56
+DualMap-ERP (SAM3)
+ERP
+5
+22.03
+49.30
+38.36
+OVI-MAP-ERP (SAM3)
+ERP
+5
+11.34
+31.71
+19.27
+Ours
+ERP
+5
+28.70
+60.35
+45.10
+Table 1: Semantic mapping evaluation on Replica. Methods marked with † use perspective RGB-D inputs and are provided as
+references. All other methods use ERP RGB-D inputs. Frame counts are per scene. The best results are marked in bold.
+Dataset
+Method
+Segmentation
+Precision ↑
+Recall ↑
+TP ↑
+FP ↓
+Hit@10 ↑
+Hit@25 ↑
+Hit@100 ↑
+All-GT
+Success@10 ↑
+HM3D
+DualMap-ERP
+Original
+25.17
+23.59
+63
+183
+41.58
+51.41
+62.53
+10.13
+HOV-SG-ERP
+Original
+17.63
+16.69
+49
+227
+47.01
+65.24
+84.95
+7.82
+DualMap-ERP
+SAM3
+24.92
+31.01
+82
+247
+57.44
+64.89
+75.27
+17.95
+HOV-SG-ERP
+SAM3
+33.72
+26.85
+74
+142
+44.14
+60.92
+84.19
+12.22
+OVI-MAP-ERP
+SAM3
+28.95
+5.81
+17
+39
+57.79
+76.61
+84.15
+3.34
+Ours
+SAM3
+33.17
+32.48
+86
+181
+68.53
+79.47
+90.44
+22.16
+M3D
+DualMap-ERP
+SAM3
+11.30
+44.55
+251
+2368
+51.63
+62.20
+79.65
+22.70
+HOV-SG-ERP
+SAM3
+16.98
+35.68
+207
+1238
+44.71
+66.47
+89.38
+15.84
+OVI-MAP-ERP
+SAM3
+22.66
+15.39
+80
+336
+47.82
+67.83
+79.00
+7.54
+Ours
+SAM3
+17.61
+42.96
+249
+1444
+68.45
+81.68
+94.39
+29.41
+Table 2: Object-level mapping evaluation on HM3D and M3D. The best result in each metric is bolded within each dataset.
+evaluations, we exclude large background classes such as
+wall, floor, and ceiling. Detailed metric definitions are pro-
+vided in the supplementary material.
+Baselines and input setting. We compare with Concept-
+Graphs (Gu et al. 2024), HOV-SG (Werby et al. 2024), OVI-
+MAP (Deng et al. 2026), and DualMap (Jiang et al. 2025),
+and include their original pinhole-input results for reference.
+For panoramic evaluation, we adapt HOV-SG, OVI-MAP,
+and DualMap to ERP RGB-D observations. We back-project
+radial depth along spherical camera rays and adapt other
+camera-dependent operations where needed. To examine the
+influence of the segmentation frontend, we further evalu-
+ate SAM3-based variants of the ERP-adapted baselines by
+replacing their original proposal generators while keeping
+their respective mapping backends unchanged. This con-
+trolled comparison separates improvements from stronger
+proposals from those introduced by our association and up-
+date strategy. For brevity, “SAM3” in the main comparisons
+denotes SAM3 with complementary FastSAM proposals, un-
+less otherwise specified.
+Implementation details. We use SAM3 with a concept
+prompt set for proposal generation and FastSAM to com-
+plement missed instances. Boundary proposals are refined
+through rotation-based seam recovery, and each retained
+mask is locally reprojected for CLIP image feature extraction.
+Image and text features are maintained separately and fused
+using the same fixed weighting rule for object association
+and final semantic representation. All weights and thresh-
+olds are fixed across scenes, with detailed settings provided
+in the supplementary material.
+View sampling. All ERP-based methods share the same sam-
+pled viewpoints. We remove poses caused by in-place rota-
+tions and determine the number of selected views according
+to the valid trajectory length. We then select spatially dis-
+persed viewpoints by prioritizing a large minimum distance
+between camera centers. We use five views for the single-
+room Replica scenes and set the HM3D view budget to one
+twentieth of the valid trajectory poses.
+Main Results
+We report quantitative results on Replica, HM3D, and M3D,
+with qualitative comparisons on Replica and HM3D. Addi-
+tional experimental analyses and qualitative results, includ-
+ing real-world evaluations on Holo360D (Ou et al. 2026), are
+provided in the supplementary material.
+Results on Replica. As shown in Table 1, directly adapt-
+ing existing object-level mapping methods to sparse ERP
+inputs leads to substantial performance degradation. Replac-
+
+
+ing their original segmentation frontends with SAM3-based
+proposals improves the performance of all three ERP-adapted
+baselines, demonstrating the importance of proposal quality
+under panoramic observations. Nevertheless, under the same
+five-frame ERP setting and proposal frontend, our method
+further improves mIoU from 22.03 to 28.70 over DualMap-
+ERP (SAM3), with consistent gains in F-mIoU and mAcc.
+These results indicate that stronger proposals alone are in-
+sufficient to achieve reliable semantic mapping, and that ef-
+fective cross-view association and object updates provide
+additional benefits.
+Figure 3 further shows that our method produces more
+accurate and spatially coherent semantic predictions than the
+ERP-adapted baselines.
+Object-Level Results on HM3D and M3D. We evaluate
+object-level mapping on HM3D and M3D to assess object
+consistency and semantic retrieval under sparse panoramic
+observations. As shown in Table 2, our method achieves
+improved object recovery and retrieval on HM3D, increas-
+ing the number of true-positive objects from 82 to 86 and
+Hit@10 from 57.44 to 68.53 over DualMap-ERP (SAM3).
+Similar improvements are observed on M3D, where our
+method maintains a comparable number of recovered ob-
+jects while substantially improving semantic retrieval. These
+results demonstrate the effectiveness of the proposed associ-
+ation and update strategy across different indoor datasets.
+Qualitative comparisons on HM3D in Fig. 4 further show
+that our method produces more complete and coherent
+object-level predictions, whereas baseline methods exhibit
+more fragmented or incomplete reconstructions.
+Ablation Study
+Effect of Two-Stage Association. Table 3 shows the com-
+plementary roles of the two association stages. Stage-G alone
+achieves the highest TP count but lower Precision, indicating
+that geometry-based matching recovers more objects at the
+cost of increased false associations. Stage-S alone improves
+Precision but yields lower TP and Hit@10, as semantic se-
+lection without the geometric stage cannot fully exploit reli-
+able spatial correspondences. Combining both stages retains
+strong object recovery while achieving the highest Precision
+and Hit@10. Compared with DualMap’s joint association
+score, our strategy further improves object-level matching
+and semantic retrieval.
+Stage-G
+Stage-S
+Precision ↑TP ↑Hit@10 ↑
+✓
+24.76
+90
+68.15
+✓
+30.73
+86
+66.52
+✓
+✓
+33.17
+86
+68.53
+DualMap joint score
+26.27
+83
+57.28
+Table 3: Ablation of the two-stage association strategy on
+HM3D, including a comparison with DualMap’s joint asso-
+ciation score. The best results are marked in bold.
+Effect of Sampling Density. The results across different
+sampling densities in Table 4 indicate that increasing the
+Sampling Ratio Frames Precision ↑TP ↑Hit@10 ↑
+1/10
+50
+28.38
+92
+67.32
+1/15
+33
+30.14
+86
+68.51
+1/20
+25
+33.17
+86
+68.53
+1/25
+19
+32.27
+81
+68.26
+Table 4: Effect of the HM3D sampling ratio. Frames denotes
+the average number of sampled ERP frames per scene. The
+best results are marked in bold.
+view budget does not necessarily improve object-level map-
+ping. Denser sampling recovers slightly more objects but
+introduces more redundant or noisy hypotheses, leading to
+lower Precision. The 1/20 setting retains the same TP count
+as 1/15 while achieving the highest Precision and Hit@10,
+indicating that sparse panoramic observations already pro-
+vide sufficient evidence for reliable object-level mapping.
+Effect of Seam Recovery. As shown in Table 5, SR increases
+Seam mIoU from 26.30 to 30.44 and reduces the proportion
+of seam-crossing instances represented by multiple masks
+from 18.34% to 2.77%. These results show that SR improves
+best-mask coverage and substantially mitigates fragmenta-
+tion caused by the artificial ERP boundary.
+Method
+Seam mIoU ↑
+Split Rate ↓
+w/o SR
+26.30
+18.34
+w/ SR
+30.44
+2.77
+Table 5: Evaluation of rotation-based seam recovery on
+Replica. Seam mIoU measures mask completeness, while
+Split Rate measures seam-induced fragmentation. The best
+results are marked in bold.
+Conclusion
+We study open-vocabulary object-level 3D mapping under
+sparse panoramic RGB-D observations. Here, the main dif-
+ficulty is not long-horizon accumulation under dense over-
+lap, but maintaining object identity and map consistency
+from sparse evidence. To this end, we present an ERP-based
+mapping framework combining panoramic segment observa-
+tion construction with an object-level association and update
+strategy. Experiments on Replica, M3D and HM3D show
+the proposed method achieves competitive mapping perfor-
+mance with substantially fewer observations while improving
+semantic ranking quality.
+The current framework has several limitations. Its perfor-
+mance still strongly depends on 2D proposal quality, and
+SAM3 is computationally costly. Future work will explore
+lightweight instance segmentation frontends, more robust ob-
+ject association under incomplete evidence, and extensions
+to active embodied mapping settings.
+References
+Azuma, D.; Miyanishi, T.; Kurita, S.; and Kawanabe, M.
+2022. ScanQA: 3D Question Answering for Spatial Scene
+
+
+Understanding. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+19129–19139.
+Berenguel-Baeta, B.; Bermudez-Cameo, J.; and Guerrero,
+J. J. 2023. FreDSNet: Joint Monocular Depth and Seman-
+tic Segmentation with Fast Fourier Convolutions from Sin-
+gle Panoramas. In 2023 IEEE International Conference on
+Robotics and Automation (ICRA), 6080–6086.
+Carion, N.; Gustafson, L.; Hu, Y.-T.; Debnath, S.; Hu, R.;
+et al. 2025.
+SAM 3: Segment Anything with Concepts.
+arXiv:2511.16719.
+Chang, A.; Dai, A.; Funkhouser, T.; Halber, M.; Nießner,
+M.; Savva, M.; Song, S.; Zeng, A.; and Zhang, Y. 2017.
+Matterport3D: Learning from RGB-D Data in Indoor Envi-
+ronments. In 2017 International Conference on 3D Vision
+(3DV), 667–676.
+Chen, Z.; Wu, C.; Shen, Z.; Zhao, C.; Ye, W.; Feng, H.; Ding,
+E.; and Zhang, S.-H. 2025. Splatter-360: Generalizable 360
+Gaussian Splatting for Wide-Baseline Panoramic Images.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 21590–21599.
+Deng, Z.; Tombari, F.; Pollefeys, M.; Wald, J.; and Barath,
+D. 2026. OVI-MAP: Open-Vocabulary Instance-Semantic
+Mapping. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 12606–
+12616.
+Gu, Q.; Kuwajerwala, A.; Morin, S.; Jatavallabhula, K. M.;
+Sen, B.; Agarwal, A.; Rivera, C.; Paul, W.; Ellis, K.; Chel-
+lappa, R.; et al. 2024. Conceptgraphs: Open-vocabulary 3d
+scene graphs for perception and planning. In 2024 IEEE In-
+ternational Conference on Robotics and Automation (ICRA),
+5021–5028. IEEE.
+Guttikonda, S.; and Rambach, J. 2024. Single Frame Seman-
+tic Segmentation Using Multi-Modal Spherical Images. In
+Proceedings of the IEEE/CVF Winter Conference on Appli-
+cations of Computer Vision (WACV), 3222–3231.
+Hegde, D.; Valanarasu, J. M. J.; and Patel, V. 2023. CLIP
+Goes 3D: Leveraging Prompt Tuning for Language Grounded
+3D Recognition. In Proceedings of the IEEE/CVF Interna-
+tional Conference on Computer Vision (ICCV) Workshops,
+2028–2038.
+Huang, C.; Mees, O.; Zeng, A.; and Burgard, W. 2023. Visual
+Language Maps for Robot Navigation. In 2023 IEEE Inter-
+national Conference on Robotics and Automation (ICRA),
+10608–10615.
+Hughes, N.; Chang, Y.; and Carlone, L. 2022. Hydra: A
+Real-Time Spatial Perception System for 3D Scene Graph
+Construction and Optimization. arXiv:2201.13360.
+Jatavallabhula, K. M.; Kuwajerwala, A.; Gu, Q.; Omama, M.;
+Iyer, G.; Saryazdi, S.; Chen, T.; Maalouf, A.; Li, S.; Keetha,
+N. V.; Tewari, A.; Tenenbaum, J. B.; de Melo, C. M.; Krishna,
+M.; Paull, L.; Shkurti, F.; and Torralba, A. 2023. Concept-
+Fusion: Open-Set Multimodal 3D Mapping. In Robotics:
+Science and Systems XIX. Paper 66.
+Jiang, J.; Zhu, Y.; Wu, Z.; and Song, J. 2025. DualMap: On-
+line Open-Vocabulary Semantic Mapping for Natural Lan-
+guage Navigation in Dynamic Changing Scenes.
+IEEE
+Robotics and Automation Letters, 10(12): 12612–12619.
+Jung, S.; Zheng, J.; Zhang, K.; Qiao, N.; Chen, A. Y. C.; Xia,
+L.; Liu, C.; Sun, Y.; Zeng, X.; Huang, H.-W.; Boots, B.; Sun,
+M.; and Kuo, C.-H. 2025. Details Matter for Indoor Open-
+vocabulary 3D Instance Segmentation. In Proceedings of
+the IEEE/CVF International Conference on Computer Vision
+(ICCV), 9627–9637.
+Kerr, J.; Kim, C. M.; Goldberg, K.; Kanazawa, A.; and Tan-
+cik, M. 2023. LERF: Language Embedded Radiance Fields.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision (ICCV), 19729–19739.
+Li, X.; Bao, X.; Chen, Z.; and Li, X. 2026. REL-SF4PASS:
+Panoramic Semantic Segmentation with REL Depth Repre-
+sentation and Spherical Fusion. arXiv:2601.16788.
+Li, X.; Wu, T.; Qi, Z.; Wang, G.; Shan, Y.; and Li, X. 2023.
+SGAT4PASS: Spherical Geometry-Aware Transformer for
+PAnoramic Semantic Segmentation. In Proceedings of the
+Thirty-Second International Joint Conference on Artificial
+Intelligence (IJCAI), 1125–1133.
+Li, Y.; Guo, Y.; Yan, Z.; Huang, X.; Duan, Y.; and Ren, L.
+2022. OmniFusion: 360 Monocular Depth Estimation via
+Geometry-Aware Fusion. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2801–2810.
+Lu, S.; Chang, H.; Jing, E. P.; Boularias, A.; and Bekris,
+K. 2023. OVIR-3D: Open-Vocabulary 3D Instance Retrieval
+Without Training on 3D Data. In Tan, J.; Toussaint, M.;
+and Darvish, K., eds., Proceedings of The 7th Conference
+on Robot Learning, volume 229 of Proceedings of Machine
+Learning Research, 1610–1620. PMLR.
+Lu, Z.; Zheng, Q.; Shi, B.; and Jiang, X. 2024. Pano-NeRF:
+Synthesizing High Dynamic Range Novel Views with Geom-
+etry from Sparse Low Dynamic Range Panoramic Images.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, volume 38, 3927–3935.
+Maggio, D.; Chang, Y.; Hughes, N.; Trang, M.; Griffith, D.;
+Dougherty, C.; Cristofalo, E.; Schmid, L.; and Carlone, L.
+2024. Clio: Real-time task-driven open-set 3d scene graphs.
+IEEE Robotics and Automation Letters, 9(10): 8921–8928.
+McCormac, J.; Clark, R.; Bloesch, M.; Davison, A.; and
+Leutenegger, S. 2018. Fusion++: Volumetric object-level
+slam. In 2018 international conference on 3D vision (3DV),
+32–41. IEEE.
+McCormac, J.; Handa, A.; Davison, A.; and Leutenegger,
+S. 2017. Semanticfusion: Dense 3d semantic mapping with
+convolutional neural networks. In 2017 IEEE International
+Conference on Robotics and automation (ICRA), 4628–4635.
+IEEE.
+Nguyen, P.; Ngo, T. D.; Kalogerakis, E.; Gan, C.; Tran,
+A.; Pham, C.; and Nguyen, K. 2024.
+Open3DIS: Open-
+Vocabulary 3D Instance Segmentation with 2D Mask Guid-
+ance. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 4018–4028.
+Ou, J.; Cao, Z.; Ren, Y.; Li, Z.; Zhu, J.; Hua, T.; Zhang,
+S.; Xiong, H.; and Zhao, W. 2026. Holo360D: A Large-
+Scale Real-World Dataset with Continuous Trajectories
+
+
+for Advancing Panoramic 3D Reconstruction and Beyond.
+arXiv:2604.22482.
+Radford, A.; Kim, J. W.; Hallacy, C.; Ramesh, A.; Goh,
+G.; Agarwal, S.; Sastry, G.; Askell, A.; Mishkin, P.; Clark,
+J.; et al. 2021. Learning transferable visual models from
+natural language supervision. In International conference
+on machine learning, 8748–8763. PmLR.
+Ramakrishnan, S. K.; Chaplot, D. S.; Al-Halah, Z.; Malik,
+J.; and Grauman, K. 2022. PONI: Potential Functions for
+ObjectGoal Navigation With Interaction-Free Learning. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), 18890–18900.
+Redmon, J.; Divvala, S.; Girshick, R.; and Farhadi, A. 2016.
+You only look once: Unified, real-time object detection. In
+Proceedings of the IEEE conference on computer vision and
+pattern recognition, 779–788.
+Rosinol, A.; Abate, M.; Chang, Y.; and Carlone, L. 2020.
+Kimera: an open-source library for real-time metric-semantic
+localization and mapping. In 2020 IEEE international con-
+ference on robotics and automation (ICRA), 1689–1696.
+IEEE.
+Straub, J.; Whelan, T.; Ma, L.; Chen, Y.; Wijmans, E.; Green,
+S.; et al. 2019. The Replica Dataset: A Digital Replica of
+Indoor Spaces. arXiv:1906.05797.
+Sun, B.; Liu, Y.; Wang, X.; Tian, B.; Chen, L.; and Wang,
+F.-Y. 2025.
+3D Annotation-Free Learning by Distilling
+2D Open-Vocabulary Segmentation Models for Autonomous
+Driving. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 39, 7078–7086.
+Takmaz, A.; Fedele, E.; Sumner, R. W.; Pollefeys, M.;
+Tombari, F.; and Engelmann, F. 2023. OpenMask3D: Open-
+Vocabulary 3D Instance Segmentation. In Advances in Neu-
+ral Information Processing Systems, volume 36, 68367–
+68390.
+Vasu, P. K. A.; Pouransari, H.; Faghri, F.; Vemulapalli, R.;
+and Tuzel, O. 2024.
+Mobileclip: Fast image-text models
+through multi-modal reinforced training. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 15963–15974.
+Werby, A.; Huang, C.; Büchner, M.; Valada, A.; and Burgard,
+W. 2024. Hierarchical Open-Vocabulary 3D Scene Graphs
+for Language-Grounded Robot Navigation. In Robotics: Sci-
+ence and Systems XX. Paper 77.
+Wu, Q.; Xu, X.; Chen, X.; Pei, L.; Long, C.; Deng, J.; Liu,
+G.; Yang, S.; Wen, S.; and Yu, W. 2024. 360-VIO: A Ro-
+bust Visual–Inertial Odometry Using a 360◦Camera. IEEE
+Transactions on Industrial Electronics, 71(9): 11136–11145.
+Yadav, K.; Ramrakhya, R.; Ramakrishnan, S. K.; Gervet, T.;
+Turner, J.; Gokaslan, A.; et al. 2023.
+Habitat-Matterport
+3D Semantics Dataset. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 4927–4936.
+Yan, Z.; Wu, Q.; Xia, S.; Deng, J.; Mu, X.; Jin, R.; Ye,
+C.; and Pei, L. 2025. 360Recon: An Accurate Reconstruc-
+tion Method based on Depth Fusion from 360 Images. In
+IEEE/RSJ International Conference on Intelligent Robots
+and Systems (IROS), 17556–17563. IEEE.
+Yao, J.; Yan, Z.; Xu, J.; Xia, S.; Xiang, Y.; and Pei, L.
+2025. 360-GeoGS: Geometrically Consistent Feed-Forward
+3D Gaussian Splatting Reconstruction for 360 Images. In
+2025 International Ubiquitous Positioning, Indoor Naviga-
+tion and Location-Based Services Conference (UPINLBS).
+IEEE.
+Yin, Y.; Liu, Y.; Xiao, Y.; Cohen-Or, D.; Huang, J.; and
+Chen, B. 2024. SAI3D: Segment Any Instance in 3D Scenes.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 3292–3302.
+Zhai, X.; Mustafa, B.; Kolesnikov, A.; and Beyer, L. 2023.
+Sigmoid loss for language image pre-training. In Proceed-
+ings of the IEEE/CVF international conference on computer
+vision, 11975–11986.
+Zhang, D.; Li, C.; Zhang, R.; Xie, S.; Xue, W.; Xie, X.;
+and Zhang, S. 2024a. FM-OV3D: Foundation Model-Based
+Cross-Modal Knowledge Blending for Open-Vocabulary 3D
+Detection. In Proceedings of the AAAI Conference on Arti-
+ficial Intelligence, volume 38, 16723–16731.
+Zhang, J.; Yang, K.; Ma, C.; Reiß, S.; Peng, K.; and Stiefel-
+hagen, R. 2022. Bending Reality: Distortion-Aware Trans-
+formers for Adapting to Panoramic Semantic Segmentation.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 16917–16927.
+Zhang, J.; Yang, K.; Shi, H.; Reiß, S.; Peng, K.; Ma, C.; Fu,
+H.; Torr, P. H. S.; Wang, K.; and Stiefelhagen, R. 2024b.
+Behind Every Domain There is a Shift: Adapting Distortion-
+Aware Vision Transformers for Panoramic Semantic Seg-
+mentation. IEEE Transactions on Pattern Analysis and Ma-
+chine Intelligence, 46(12): 8549–8567.
+Zhang, T.; He, S.; Dai, T.; Wang, Z.; Chen, B.; and Xia,
+S.-T. 2024c. Vision-Language Pre-training with Object Con-
+trastive Learning for 3D Scene Understanding. In Proceed-
+ings of the AAAI Conference on Artificial Intelligence, vol-
+ume 38, 7296–7304.
+Zhao, X.; Ding, W.; An, Y.; Du, Y.; Yu, T.; Li, M.;
+Tang, M.; and Wang, J. 2023.
+Fast Segment Anything.
+arXiv:2306.12156.
+Zhao, Y.; Lin, J.; and Lau, R. W. H. 2025. Hierarchical
+Cross-Modal Alignment for Open-Vocabulary 3D Object De-
+tection. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 39, 10501–10509.
+Zheng, Z.; Lin, C.; Nie, L.; Liao, K.; Shen, Z.; and Zhao,
+Y. 2023. Complementary Bi-Directional Feature Compres-
+sion for Indoor 360deg Semantic Segmentation With Self-
+Distillation. In Proceedings of the IEEE/CVF Winter Con-
+ference on Applications of Computer Vision (WACV), 4501–
+4510.
+Zhou, M.; He, C.; Wang, R.; and Chen, X. 2025. OV3D-CG:
+Open-vocabulary 3D Instance Segmentation with Contextual
+Guidance. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision (ICCV), 5305–5314.
+
+
+Technical Supplement
+Implementation details
+Panoramic
+Observations
+and
+View
+Sampling.
+All
+panoramic RGB-D observations are represented as ERP im-
+ages at a resolution of 1024 × 512. Camera extrinsics are
+provided by the corresponding dataset trajectories as camera-
+to-world transformation matrices. During panoramic obser-
+vation generation, the poses are rectified to a common hor-
+izontal coordinate convention and the camera height is nor-
+malized across scenes. The camera center of each view is then
+obtained from the translation component of its pose. We re-
+move poses corresponding to in-place camera rotations and
+perform view selection according to the spatial distribution
+of the remaining camera centers rather than their temporal
+or frame-index intervals.
+For Replica, each scene contains ten candidate view-
+points, from which we select five spatially dispersed views.
+The selected set prioritizes a large minimum pairwise Eu-
+clidean distance between camera centers, with deterministic
+tie breaking favoring a more uniform spatial distribution. For
+HM3D, we follow the trajectories adopted by prior work and
+use different sampling rates to determine how many views
+to retain, while similarly favoring spatially separated view-
+points. For Matterport3D, all compared ERP-based methods
+process the same ordered set of views without additional
+subsampling.
+Datasets.
+For Replica, we evaluate all eight scenes, namely
+office0–office4 and room0–room2. For object-
+level evaluation, we use four HM3D scenes (00824,
+00829, 00843, and 00861) and three Matterport3D scenes
+(2t7WUuJeko7, jtcxE69GiFV, and pa4otMbVnkk).
+The selected HM3D and Matterport3D scenes complement
+Replica by testing object-level mapping from panoramic ob-
+servations in larger and more structurally complex indoor
+environments.
+Association and Semantic Parameters.
+We use a sin-
+gle parameter configuration across all scenes and datasets
+without scene-specific tuning. In Stage-G, spatially distant
+objects are first pruned by center distance, after which geo-
+metric compatibility is measured solely using the directional
+observation-to-object overlap. We set the local distance toler-
+ance to r = 0.02 m and directly associate a segment with the
+object having the highest geometric score when Sgeo > τ1,
+where τ1 = 0.75. Segments not assigned in Stage-G are
+passed to Stage-S, where candidate objects are first restricted
+using the bidirectional local-overlap constraint described in
+the main paper. The semantic association score combines
+feature similarity and a weak spatial prior with λsem = 0.7,
+λsp = 0.3, and dmax = 1.2 m. The top-ranked candidate is
+accepted when
+S(1)
+sem > τ2
+and
+S(1)
+sem −S(2)
+sem > τ3,
+where τ2 = 0.58 and τ3 = 0.08. When only one candidate
+remains, only the absolute semantic threshold is applied.
+Segments rejected by both stages initialize new map objects.
+These parameters are selected once and kept fixed throughout
+all experiments, and small variations around the reported
+values do not materially affect the association behavior.
+For multimodal semantic fusion, we set λ = 0.7, cor-
+responding to image and text weights of 0.7 and 0.3, re-
+spectively. We follow the fusion configuration adopted by
+DualMap to maintain a consistent semantic setting for com-
+parison, rather than tuning this weight specifically for our
+method. Image and text prototypes are maintained indepen-
+dently and fused on demand for association and final seman-
+tic readout.
+Metric Definitions
+For semantic segmentation evaluation
+on Replica, we report mIoU, F-mIoU, and mAcc following
+the evaluation protocol of DualMap. Let C be the number
+of evaluated classes, and let TPi, FPi, and FNi denote the
+true positives, false positives, and false negatives of class i.
+These metrics are computed as
+mIoU = 1
+C
+C
+∑︂
+i=1
+TPi
+TPi + FPi + FNi
+,
+(6)
+F-mIoU =
+C
+∑︂
+i=1
+TPi + FNi
+∑︁C
+j=1(TPj + FNj)
+·
+TPi
+TPi + FPi + FNi
+,
+(7)
+mAcc = 1
+C
+C
+∑︂
+i=1
+TPi
+TPi + FNi
+.
+(8)
+For HM3D and Matterport3D, we evaluate object-level
+mapping results. After one-to-one matching between pre-
+dicted and ground-truth objects, a predicted object is counted
+as a true positive if its 3D IoU with the matched ground-truth
+object is at least 0.5. Predicted and ground-truth objects with-
+out a valid match are counted as false positives and false
+negatives, respectively. Object-level precision is computed
+as
+Pre =
+TP
+TP + FP.
+(9)
+Object-level recall measures the fraction of evaluated
+ground-truth objects that are successfully matched:
+Recall =
+TP
+TP + FN.
+(10)
+For open-vocabulary retrieval, Hit@K is computed over
+true-positive objects. For each matched object, we rank all
+class names in the evaluation vocabulary by their cosine
+similarity to the final object feature, and Hit@K measures
+whether the ground-truth class appears in the top-K retrieved
+labels. Thus, Pre measures the reliability of predicted objects
+under IoU-based matching, FP Objects reflects spurious ob-
+ject insertions, and Hit@K evaluates semantic retrieval on
+correctly matched objects.
+We also report All-GT Success@K, which measures the
+fraction of all evaluated ground-truth objects that are both
+geometrically matched and correctly labeled within the top-
+K predictions. Let HK denote the number of true-positive
+matches for which the ground-truth class appears among the
+top-K retrieved labels. All-GT Success@K is computed as
+All-GT Success@K =
+HK
+TP + FN.
+(11)
+
+
+Method
+Views/scene
+Time (s/scene)
+ERP inputs
+DualMap-ERP (SAM3)
+5
+100.0
+PanoOVM
+5
+86.6
+Pinhole-input references
+DualMap (MobileSAM)
+200
+483.6
+DualMap (SAM3)
+200
+782.4
+Table 6: End-to-end mapping time on Replica. The measured
+runs used an NVIDIA A100.
+Unlike Hit@K, which normalizes by TP, this metric counts
+unmatched ground-truth objects as failures.
+For seam recovery, we evaluate only ground-truth in-
+stances crossing the horizontal ERP boundary. The evalu-
+ation is conducted on 289 seam-crossing instances from 40
+Replica ERP frames shared by both settings. Let Gseam de-
+note the set of seam-crossing ground-truth masks and P de-
+note the predicted masks. The overlap between a prediction
+p ∈P and a ground-truth instance g ∈Gseam is
+IoU(p, g) = |p ∩g|
+|p ∪g|.
+(12)
+Seam mIoU measures mask completeness by averaging the
+best prediction for each seam-crossing instance:
+Seam mIoU =
+1
+|Gseam|
+∑︂
+g∈Gseam
+max
+p∈P
+IoU(p, g).
+(13)
+A higher Seam mIoU indicates that the predicted mask more
+completely covers the object across the ERP boundary.
+Split Rate measures seam-induced fragmentation. For
+each ground-truth instance, we count the predictions with
+non-negligible overlap:
+ng = |{p ∈P | IoU(p, g) ≥τfrag}| ,
+(14)
+where τfrag = 0.1. A ground-truth instance is regarded as
+split if it overlaps with at least two predicted masks. Split
+Rate is therefore defined as
+Split Rate =
+1
+|Gseam|
+∑︂
+g∈Gseam
+I(ng ≥2).
+(15)
+A lower Split Rate indicates fewer objects fragmented by the
+artificial ERP boundary. Both Seam mIoU and Split Rate are
+reported as percentages.
+Computational Cost.
+Table 6 summarizes the scene-level
+runtime on Replica. The end-to-end runtime includes per-
+view RGB-D data loading, online perception, map updates,
+and final map saving, while excluding one-time dataset and
+model initialization. Seam recovery is enabled in this evalua-
+tion. We additionally profile its computational overhead in a
+separate run, yielding an average runtime of 1.295 s per ERP
+view. Both ERP runs use SAM3 for proposal generation and
+reach a peak PyTorch GPU memory allocation of 23.56 GiB.
+Prompt Examples.
+We use a fixed set of text prompts
+as the input vocabulary for SAM3. For Replica, we follow
+DualMap and adopt the same indoor object vocabulary to
+ensure a fair comparison under the single-scene indoor eval-
+uation setting. For HM3D and Matterport3D, we use a fixed
+dataset-level indoor vocabulary that covers common struc-
+tural elements, furniture, appliances, and daily objects ap-
+pearing in large indoor environments. The prompt vocabu-
+lary is fixed before evaluation and shared across all scenes
+within each dataset, without any scene-specific tuning or
+test-scene adaptation.
+Additional experiments
+Replica prompts. {chair, sofa, table, bed, desk,
+cabinet, shelf, book, lamp, tv, television stand,
+refrigerator, microwave, oven, sink, washing
+machine, dryer, stove, dishwasher, toaster,
+kettle, coffee maker, towel, toilet, shower,
+bathtub, mirror, picture frame, door, window,
+floor lamp, ceiling lamp, fan, air conditioner,
+heater, carpet, rug, trash can, recycling bin,
+iron, ironing board, broom, vacuum cleaner, trash
+bag, laundry basket, tissues, soap dispenser,
+toilet paper, toothbrush, toothpaste, hair
+dryer, shampoo, conditioner, conditioner
+dispenser, toilet brush, shampoo bottle, soap
+bar, candle, plant, pot, vase, clock, speaker,
+remote control, fan heater, curtains, blinds,
+curtain rod, frame, desk chair, bed frame,
+dresser, nightstand, wardrobe, closet, pillows,
+blanket, mattress, pillowcase, slippers, shoes,
+hangers, coat rack, wall, floor, ceiling,
+staircase, hallway, entryway, shelf unit, drawer,
+light switch, outlet, plug, router, computer,
+monitor, keyboard, mouse, printer, unknown.}
+HM3D and Matterport3D prompts. {wall, floor,
+ceiling, door, window, stairs, railing, table,
+chair, sofa, bed, desk, cabinet, shelf, bookshelf,
+coffee table, dining table, nightstand, dresser,
+wardrobe, closet, tv stand, bench, stool,
+armchair, refrigerator, microwave, oven, stove,
+dishwasher, washing machine, dryer, air
+conditioner, heater, fan, vacuum cleaner, sink,
+faucet, toilet, bathtub, shower, countertop,
+ceiling light, chandelier, pendant light, table
+lamp, floor lamp, desk lamp, rug, carpet, curtain,
+blinds, pillow, blanket, mirror, picture frame,
+plant, vase, clock, book, cup, plate, bowl, pot, pan,
+bottle, trash can, trash bag, laundry basket,
+storage box, keyboard, mouse, computer, monitor,
+laptop, printer, speaker, remote control, router,
+toilet paper, towel, soap dispenser, toothbrush,
+toothpaste, shampoo, hair dryer, kettle, toaster,
+coffee maker, shoes, slippers, hanger, coat rack,
+unknown.}
+Retrieval beyond Exact Prompt Matches.
+We further ex-
+amine open-vocabulary retrieval by grouping HM3D GT
+instances according to whether their normalized category
+names exactly match the proposal-generation prompts. All
+methods use the same retrieval vocabulary for both groups.
+As shown in Table 7, our method achieves the highest Hit@10
+and All-GT Success@10 among the compared methods for
+
+
+RGB Map
+Object-level Semantic Map
+RGB Map
+Object-level Semantic Map
+(a)
+(b)
+Figure 5: Qualitative results on two real-world scenes from Holo360D. For each scene, four sparse ERP RGB-D observations
+are used to construct an RGB map and an object-level semantic map, where different colors distinguish mapped object instances.
+The inset views render the RGB and semantic maps from interior viewpoints, providing a clearer view of the reconstructed
+scene and its object-level decomposition.
+instances without exact prompt matches. Notably, its Hit@10
+advantage over DualMap-ERP(SAM3) also persists when re-
+stricting the evaluation to instances geometrically matched
+by both methods. These results indicate that the object-level
+semantic features support retrieval beyond direct matches to
+the predefined detection prompts.
+Comparison with denser pinhole inputs.
+We further an-
+alyze whether denser perspective observations can compen-
+sate for the narrower per-frame field of view of pinhole inputs.
+For DualMap, we evaluate three pinhole settings with 226,
+451, and 1127 frames. For HOV-SG, we report the result with
+226 pinhole frames. This comparison is not intended to be
+strictly input-equivalent, since ERP and pinhole observations
+differ in camera model, field of view, and spatial coverage
+per frame. Instead, it provides an additional analysis of how
+increasing the number of perspective frames affects object
+coverage and open-vocabulary retrieval performance.
+As shown in Table 8, increasing the number of pinhole
+frames improves object coverage for DualMap, as reflected
+by the increase in true-positive objects. However, higher ob-
+ject coverage alone does not necessarily lead to stronger
+open-vocabulary retrieval performance. Semantic retrieval
+also depends on the completeness of object representations
+and the consistency of the accumulated semantic features.
+The results therefore indicate that increasing the density of
+perspective inputs can recover more objects, but does not by
+itself guarantee better semantic quality. Compared with these
+denser pinhole settings, our method achieves a favorable bal-
+ance between object coverage and semantic retrieval using
+only 20 ERP frames. It obtains a number of true-positive
+objects comparable to the densest DualMap setting, while
+achieving strong Hit@K performance, including the highest
+Hit@100 scores. This comparison suggests that the broad
+per-frame spatial context provided by ERP observations can
+support object-level association and semantic readout under
+sparse observations, complementing the main results in the
+paper.
+Cubemap inputs and a shared proposal frontend.
+We
+examine how the input representation affects the compari-
+son with DualMap on Replica. We use the same five source
+panoramas per scene for DualMap-ERP and PanoOVM,
+and convert each panorama into six perspective faces for
+DualMap’s original pinhole mapping pipeline. All configu-
+rations use the same SAM3 prompt set and FastSAM for com-
+plementary proposal generation. We also evaluate DualMap
+with these proposal generators in its 200-view pinhole set-
+ting to assess its performance with the shared frontend on
+conventional perspective inputs.
+As shown in Table 9, direct ERP processing gives
+DualMap slightly higher IoU scores than cubemap process-
+ing, with similar mAcc. The gap to PanoOVM persists when
+DualMap uses its original pinhole pipeline on cubemap faces
+from the same observations. A gap also remains in the 200-
+view pinhole reference after adopting the shared proposal
+frontend.
+Ablation on proposal generation strategies.
+We further
+evaluate how proposal generation affects semantic mapping
+from sparse ERP observations. As shown in Table 10, re-
+
+
+Prompt Match
+Method
+Geo. Matches
+Hit@10 ↑
+Hit@25 ↑
+Hit@100 ↑
+All-GT Success@10 ↑
+Exact match
+DualMap-ERP(SAM3)
+193
+85.67
+90.36
+91.02
+38.05
+HOV-SG-ERP(SAM3)
+184
+48.70
+65.20
+86.15
+19.95
+OVI-MAP-ERP(SAM3)
+38
+82.87
+96.45
+98.53
+6.61
+Ours
+204
+89.41
+93.12
+96.79
+41.58
+No exact match
+DualMap-ERP(SAM3)
+138
+21.54
+32.72
+55.08
+4.62
+HOV-SG-ERP(SAM3)
+112
+39.58
+57.62
+83.13
+7.35
+OVI-MAP-ERP(SAM3)
+30
+27.42
+52.80
+66.29
+1.37
+Ours
+140
+41.63
+61.73
+81.73
+9.33
+Table 7: Object-level retrieval on HM3D grouped by whether the normalized GT category name exactly matches a proposal-
+generation prompt. Geo. Matches denotes the number of geometrically matched GT instances. The best results within each
+group are marked in bold.
+Method
+Input
+Frames
+TP ↑
+Hit@10 ↑
+Hit@25 ↑
+Hit@100 ↑
+HOV-SG
+Pinhole
+226
+100
+56.00
+69.00
+92.00
+DualMap
+Pinhole
+226
+18
+77.78
+88.89
+88.89
+DualMap
+Pinhole
+451
+76
+68.42
+75.00
+82.90
+DualMap
+Pinhole
+1127
+109
+57.79
+66.05
+75.22
+Ours
+ERP
+20
+123
+74.80
+81.30
+94.30
+Table 8: Additional comparison with denser pinhole inputs on HM3D scene 00824.
+Method
+Input (views)
+mIoU F-mIoU mAcc
+DualMap (SAM3)
+Pinhole (200)
+25.44
+53.23
+42.98
+DualMap-ERP (SAM3) ERP (5)
+22.03
+49.30
+38.36
+DualMap (SAM3)
+Cubemap (5×6)
+19.42
+48.22
+38.77
+Ours
+ERP (5)
+28.70
+60.35
+45.10
+Table 9: Semantic segmentation results on Replica. The
+ERP and cubemap configurations share the same five source
+panoramas per scene. SAM3 denotes SAM3 with comple-
+mentary FastSAM proposals.
+Proposal strategy
+mIoU ↑
+F-mIoU ↑
+mAcc ↑
+YOLO-SAM
+19.94
+40.37
+34.10
+SAM3
+26.85
+55.20
+42.16
+SAM3+FastSAM
+28.70
+60.35
+45.10
+Table 10: Ablation study of proposal generation strategies on
+Replica. YOLO-SAM follows the proposal generation setting
+of DualMap, where YOLO is run with a predefined object
+vocabulary and the detected boxes are refined into masks
+by MobileSAM. SAM3 uses concept-guided proposals, and
+SAM3+FastSAM further adds non-overlapping supplemen-
+tary masks from FastSAM. The best results are marked in
+bold.
+placing the YOLO-SAM proposal pipeline with SAM3 con-
+sistently improves mIoU, F-mIoU, and mAcc by 6.91, 14.83,
+and 8.06, respectively. This result indicates that concept-
+guided mask generation provides more reliable object ev-
+idence than vocabulary-driven box detection followed by
+mask refinement under sparse panoramic inputs. The gain
+is especially important in the ERP setting, where projection
+distortion and weak cross-view overlap make incomplete or
+inaccurate proposals difficult to correct during later associa-
+tion.
+Adding FastSAM as a supplementary proposal source fur-
+ther improves mIoU, F-mIoU, and mAcc from 26.85, 55.20,
+and 42.16 to 28.70, 60.35, and 45.10, respectively. This im-
+provement suggests that proposal recall remains a limiting
+factor even with SAM3. Non-overlapping FastSAM masks
+complement the primary concept-guided proposals by recov-
+ering missed or incomplete object regions, leading to better
+proposal coverage and more accurate final semantic maps.
+Additional Qualitative Visualizations
+Open-vocabulary
+query
+visualization.
+We
+further
+demonstrate language-based object retrieval using text
+queries beyond direct category names. The queries include
+descriptive expressions and category-based descriptions with
+additional attributes. For each query, mapped objects are
+ranked according to the similarity between the query em-
+bedding and their semantic features, and the corresponding
+instances are retrieved. As shown in Fig. 6, the retrieved ob-
+jects can be localized in both the reconstructed scene and the
+object-level map.
+ERP proposal generation visualization.
+We provide ad-
+ditional qualitative examples to illustrate the proposal gen-
+eration process on ERP inputs. Fig. 7 compares the original
+ERP RGB images, the SAM3 proposals, the supplementary
+proposals introduced by FastSAM, and the final combined
+proposal sets on one Replica scene and one HM3D scene.
+SAM3 serves as the primary source of concept-guided ob-
+
+
+"a soft covering 
+on the floor"
+Text Query
+Scene Context View
+Object-level Map View
+"something to 
+put waste in"
+"a soft seat with room 
+for several people"
+"the small clock"
+Figure 6: Language-based object retrieval on the constructed
+object-level maps. For each text query, relevant object in-
+stances are retrieved according to the similarity between the
+query embedding and object-level semantic features. The
+scene context and object-level map views show the retrieved
+instances in the reconstructed scene and their correspond-
+ing map representations, respectively. Retrieved objects are
+highlighted in red.
+ject proposals, while FastSAM contributes additional non-
+overlapping masks that complement objects missed or only
+partially covered by SAM3. The zoomed regions highlight
+representative cases in cluttered object areas and panoramic
+regions with ambiguous boundaries, where the supplemen-
+tary proposals improve the completeness of the proposal set.
+These visualizations qualitatively support the proposal gen-
+eration strategy described in the Panoramic Segment Con-
+struction section and show that combining SAM3 with Fast-
+SAM provides more complete segment observations for sub-
+sequent 2D-to-3D lifting and object-level map construction.
+HM3D large-scene visualization.
+We provide an addi-
+tional qualitative visualization on HM3D to illustrate object-
+level mapping in a large indoor scene. Fig. 8 shows the re-
+constructed scene context, the predicted object-level map,
+and two representative local regions. The scene context view
+is used as a spatial reference for interpreting the predicted
+map, rather than as a pixel-level ground-truth comparison.
+For each highlighted region, we show a scene crop together
+with the corresponding map crop. The scene crop provides
+visual and spatial context, while the map crop shows the pre-
+dicted object-level representation in the same local area. This
+visualization offers a qualitative view of the constructed map
+structure and illustrates representative local predictions in a
+larger HM3D environment.
+Real-world qualitative visualization.
+We further conduct
+a preliminary qualitative evaluation on two real-world scenes
+RGB ERP
+SAM3 
+FastSAM 
+SAM3+FastSAM 
+Replica Example
+HM3D Example
+SAM3 proposals 
++ FastSAM
+SAM3 proposals 
++ FastSAM
+Figure 7: Qualitative visualization of ERP proposal genera-
+tion on Replica and HM3D. Each example shows the origi-
+nal ERP RGB input, SAM3 proposals, FastSAM-added sup-
+plementary proposals, and the final combined proposal set.
+Zoomed regions highlight representative improvements in
+object-level coverage.
+from Holo360D, as shown in Fig. 5. With only four sparse
+ERP observations per scene, the resulting RGB maps pre-
+serve the main scene structure, while the semantic maps sep-
+arate most salient object instances across views. The interior-
+view insets provide a more direct view of the reconstructed
+scene content and its object-level decomposition. These re-
+sults provide initial evidence that the proposed ERP-aware
+construction and two-stage association remain applicable be-
+yond synthetic benchmarks. Meanwhile, the real-world re-
+sults also expose limitations of the current pipeline: depth
+discontinuities and mask inaccuracies around object bound-
+aries may introduce boundary leakage during 2D-to-3D lift-
+ing, while errors from the 2D proposal and semantic front
+end can propagate to subsequent cross-view association and
+map updates, resulting in fragmented instances or imprecise
+object boundaries. Improving robustness to these upstream
+errors remains an important direction for future work.
+Additional Discussion
+Limitations and broader impacts.
+Sparse panoramic
+object-level mapping may support indoor semantic mapping,
+embodied navigation, and 3D scene understanding with fewer
+observations. However, the current framework still depends
+on the quality of 2D proposals and may produce incom-
+plete objects, spurious insertions, or semantic misidentifi-
+
+
+1
+Region 1
+Scene crop
+Map crop
+Region 2
+Scene crop
+Map crop
+2
+Figure 8: Qualitative visualization of object-level mapping
+in a large HM3D scene. The top row shows the reconstructed
+scene context and the predicted object-level map. Colored
+callouts indicate representative local regions, with corre-
+sponding scene crops and map crops shown below.
+cation in complex scenes. Such errors could affect down-
+stream embodied tasks that rely on the constructed map,
+especially when object-level predictions are used for naviga-
+tion, interaction, or language-conditioned decision making.
+In addition, real-world indoor mapping may involve privacy-
+sensitive environments. Practical deployment should there-
+fore avoid collecting, storing, or releasing object-level maps
+of private spaces without appropriate authorization.

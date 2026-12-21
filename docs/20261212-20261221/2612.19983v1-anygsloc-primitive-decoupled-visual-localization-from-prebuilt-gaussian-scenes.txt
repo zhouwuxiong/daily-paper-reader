@@ -1,0 +1,2525 @@
+1
+AnyGSLoc: Primitive-Decoupled Visual Localization
+from Prebuilt Gaussian Scenes
+Qiyuan Shen, Chunxiang Wang, and Ming Yang
+Abstract—Visual localization directly from prebuilt Gaussian
+scenes has practical limitations: query-time rendering adds
+latency, and landmark positions derived from Gaussian centers
+or rendered depths can deviate from 3D surface points of image
+features. We present AnyGSLoc, which converts these scenes
+into standalone landmark maps for single-stage pose estimation
+even when original mapping images are unavailable. Instead
+of inheriting primitive-coupled positions, AnyGSLoc performs
+primitive-decoupled reconstruction by triangulating verified feature
+tracks across rendered views. Rendered RGB structure, opacity,
+and depth filter unreliable detections before matching, while view-
+balanced fusion reduces viewpoint-sampling bias. Localization-
+oriented selection combines individual reliability with marginal
+gains in view coverage and 6-DoF pose information. Storing only
+3D coordinates and descriptors enables global 2D–3D matching
+and PnP-RANSAC without online rendering. Across 24 public
+and 5 new outdoor scenes, AnyGSLoc achieves state-of-the-
+art accuracy with lower storage and latency. On Cambridge
+Landmarks, it reaches 8.54 cm median and 19.74 cm mean
+translation error using a 25.4 MB map in 74.2 ms, cutting mean
+error by 86.9%, map size by 75.6%, and runtime by 95.3% over
+ULF-Loc. Further experiments demonstrate generalization across
+Gaussian representations and local feature extractors, cross-device
+localization, and visual odometry drift suppression. Code and
+benchmark will be released upon acceptance.
+Index Terms—Visual localization, Gaussian splatting, map
+construction, landmark selection.
+I. INTRODUCTION
+Robots need accurate, low-latency global pose recovery to
+navigate mapped environments. Visual localization meets this
+need by estimating the 6-DoF camera pose of a query image
+[1], [2]. Gaussian splatting is now widely used for scene
+reconstruction and robotic mapping [3]–[6], making prebuilt
+Gaussian scenes a practical mapping resource—especially
+when original mapping images are unavailable due to privacy
+restrictions, storage constraints, or workflows that share only
+the reconstructed scene. Yet many Gaussian-based localizers
+rely on the scene at query time for photometric alignment [7]
+or iterative pose refinement [8]–[11], adding computation and
+latency.
+To avoid online rendering, recent direct-matching localizers
+attach descriptors to Gaussian primitives or back-project 2D
+keypoints using rendered depth [9], [11]–[13]. However, such
+primitive-coupled designs conflate volumetric rendering primi-
+tives with repeatable 3D landmarks. A Gaussian center marks
+the centroid of a radiance ellipsoid rather than a surface corner,
+while alpha-composited depth averages contributions along an
+entire ray—pulling back-projected points toward foreground
+The authors are with the School of Automation and Intelligent Sensing,
+Shanghai Jiao Tong University, Shanghai, China.
+Corresponding author: Ming Yang (e-mail: mingyang@sjtu.edu.cn).
+This work has been submitted to the IEEE for possible publication. Copyright
+may be transferred without notice, after which this version may no longer be
+accessible.
+Primitive-Coupled Coordinates
+Primitive-Decoupled (Ours)
+Gaussian centers
+Rendered depth
+Floater
+Surface
+Multiview triangulation
+RGB
+Pose
+estimation
+single-stage ·
+no rendering
+Query
+RGB | features
+Pose alignment
+Query | Est. pose
+Fig. 1. A continuous King’s College panorama compares primitive-coupled
+Gaussian centers and rendered-depth back-projections (distorted by bimodal
+ray weights along one viewing ray) with primitive-decoupled multiview
+triangulation over descriptor-PCA landmarks. Lower panels show 2D–3D query
+matches (RGB and features), single-stage pose estimation without rendering,
+and visual alignment at the estimated pose (Query and Est. pose).
+floaters and yielding view-dependent 3D coordinates for the
+same physical feature (Fig. 1). Surface regularization sharpens
+rendered depth [4], [5] yet still cannot guarantee consistent 3D
+positions at detected keypoints. Rather than tying landmarks
+to rendering primitives, we return to a foundational principle
+of classical multiview geometry [14]: 3D landmarks should
+be defined by multiview feature tracks across images. We
+therefore propose primitive-decoupled reconstruction, rendering
+calibrated views from the Gaussian scene and recovering 3D
+landmarks by triangulating verified feature tracks.
+Turning rendered views into a compact, reliable local-
+ization map nevertheless poses two key challenges. First,
+rendering artifacts and uneven viewpoint sampling degrade
+per-landmark reconstruction. Semi-transparent floaters, alpha-
+blended occlusion boundaries, and over-smoothed textures
+create unstable keypoints away from fixed 3D surfaces. Because
+track construction chains pairwise matches across views, even
+a single false match can merge distinct structures before post-
+matching geometric verification [11], corrupting triangulated
+positions. Even along valid tracks, dense sampling on parts of a
+mapping trajectory biases averaged descriptors toward dominant
+viewing directions. Second, retaining every reconstructed
+landmark increases map storage and online matching cost.
+Selecting landmarks by individual reliability alone can leave
+some viewpoints with too few correspondences. Even when a
+arXiv:2612.19983v1  [cs.CV]  12 Dec 2026
+
+
+2
+view retains enough visible or distinctive landmarks [15]–[17],
+their geometric constraints can still be redundant, leaving some
+pose directions poorly constrained.
+We present AnyGSLoc, a visual localization framework
+that converts a prebuilt Gaussian scene offline into a com-
+pact, standalone coordinate–descriptor map for single-stage
+2D–3D pose estimation without requiring original mapping
+images (Fig. 2). To address the first challenge, AnyGSLoc
+filters unreliable detections before matching and reconstructs
+landmarks from verified multiview tracks through fixed-pose
+triangulation and view-balanced descriptor fusion. To address
+the second, a localization-oriented selection stage evaluates
+each candidate not only by individual reliability, but also
+by its marginal gains in view coverage and 6-DoF pose
+information given the landmarks already selected. Because
+this primitive-decoupled pipeline requires only calibrated RGB,
+opacity, and depth renderings—as reflected by the prefix Any—
+it applies uniformly across diverse Gaussian reconstruction
+methods while supporting online PnP-RANSAC localization
+without Gaussian rendering, image retrieval, or scene-specific
+detector training. When original mapping images are available,
+AnyGSLoc+ can use feature observations from both the original
+images and the rendered views to build the landmark map.
+In summary, our main contributions are as follows:
+1. We quantify the geometric discrepancy between Gauss-
+ian rendering primitives and 2D feature observations,
+motivating primitive-decoupled landmark reconstruction
+through multiview track triangulation.
+2. We develop a rendering-aware track reconstruction
+pipeline combining observation filtering, fixed-pose trian-
+gulation, and view-balanced descriptor fusion to suppress
+rendering artifacts and viewpoint-sampling bias.
+3. We formulate a localization-oriented landmark selection
+strategy based on individual reliability and marginal
+gains in view coverage and 6-DoF pose information,
+substantially compressing map storage while preserving
+pose accuracy.
+4. Across 24 public scenes and a new five-scene cross-
+device outdoor benchmark, AnyGSLoc achieves state-
+of-the-art accuracy with much lower map storage and
+query time, generalizing across Gaussian representations
+and local feature extractors while suppressing monocular
+visual odometry drift.
+II. RELATED WORK
+A. Structure-Based Visual Localization and Map Selection
+Structure-based visual localization estimates 6-DoF query
+poses via 2D–3D correspondences with a prebuilt landmark
+map [1], [2], typically reconstructed from multiview feature
+tracks using structure-from-motion (SfM) [14], [18]. Advances
+in learned local features and matchers [19]–[22] have sub-
+stantially improved correspondence robustness in hierarchical
+localization pipelines [1], [23], while featuremetric refinement
+further improves landmark geometry [24].
+For large SfM maps, retaining every reconstructed point in-
+creases storage and matching cost, motivating offline landmark
+selection based on visibility and distinctiveness [15], hybrid
+compression [16], or learned point pruning [17]. Separately,
+observability- and information-theoretic selection has been
+explored in visual odometry and SLAM to retain measurements
+that best constrain single-frame 6-DoF pose estimation [25]–
+[27]. Our work adapts multiview track reconstruction to
+Gaussian-rendered observations without requiring original
+mapping images, and unifies landmark reliability, viewpoint
+coverage, and covariance-propagated 6-DoF pose conditioning
+within offline global map selection.
+B. Regression-Based Visual Localization
+Regression-based visual localization learns to predict camera
+poses or dense 3D scene coordinates directly from query
+images, avoiding explicit descriptor matching. Absolute pose
+regression (APR) methods such as PoseNet [28] regress 6-
+DoF poses end-to-end, while Marepo [29] conditions pose
+regression on scene-specific map representations using a
+scene-agnostic regressor. Scene coordinate regression (SCR)
+instead predicts pixel-wise 3D scene coordinates followed by
+geometric pose estimation: DSAC* [30] couples coordinate
+regression with differentiable RANSAC, ACE [31] accelerates
+mapping via lightweight coordinate encoding, NeuMap [32]
+encodes scenes into compact latent codes, and GLACE [33]
+integrates global and local feature encodings to scale to larger
+environments. Although learned scene representations can
+be compact, regression-based approaches generally require
+scene-specific training or learned map encodings, whereas our
+approach extracts an explicit landmark map directly from a
+prebuilt Gaussian scene without scene-specific network training.
+C. Rendering- and Gaussian-Based Visual Localization
+Prior to Gaussian splatting, renderable 3D scene represen-
+tations were already explored for visual relocalization. Mesh-
+based approaches such as MeshLoc [34] localize queries against
+rendered views of textured 3D meshes, while NeRF-based
+methods either optimize poses by aligning rendered images or
+features (e.g., iNeRF [35] and NeFeS [36]) or match radiance-
+field features followed by rendering-based refinement (e.g.,
+NeRFMatch [37] and PNeRFLoc [38]).
+3DGS [3] enables fast photorealistic rendering with explicit
+primitives and has been widely adopted in robotic SLAM
+and mapping [6], [39]. Subsequent works improve scene
+compactness through structured anchors [40], strengthen surface
+geometry via mesh alignment, planar primitives, or opacity
+fields [4], [5], [41], [42], and accelerate reconstruction from
+unordered images [43], [44]. Existing Gaussian-based localizers
+build upon these representations via two main strategies, often
+combined in a two-stage pipeline.
+The first strategy uses rendering for iterative pose refinement
+or reference-view augmentation. GSLoc [7] aligns query images
+photometrically, GS-CPR [8] refines poses using rendered RGB-
+D, and UGS-Loc [10] and LSGS-Loc [45] model uncertainty
+or mask unreliable regions during refinement. Alternatively,
+SplatHLoc [46] renders query-adaptive reference views for
+hierarchical matching, while LEGS [47] generates additional
+training views to augment regression localizers. Relying on
+
+
+3
+OFFLINE Primitive-Decoupled Map Construction
+ONLINE
+III-A
+Offline Rendering
+& Cues
+3DGS · 2DGS · Variants
+Grouped views
+RGB
+Opacity
+Depth
+III-B
+Track Construction
+1 Observation
+Filtering
+Floaters
+Depth jumps
+2 Multiview Track
+Association
+Verified Feature Tracks
+III-C
+Track-Based
+Reconstruction
+1 Fixed-Pose
+Triangulation
+2 View-Balanced
+Fusion
+Group 1
+Group G
+Equal group weight
+Full Map
+III-D
+Localization-Oriented
+Selection
+1 Quality
+Pruning
+2 Coverage
+Completion
+3 Pose-Aware
+Completion
+Compact Map
+−78% landmarks
+III-E
+Single-Stage Query
+Localization
+Query
+2D Keypoints
+Global 2D–3D Matching
++ PnP-RANSAC
+6-DoF Pose
+No Online Rendering
+No Image Retrieval
+Standalone
+Compact Map
+≈ 25 MB / scene
+Fig. 2. System overview on Great Court. Offline, grouped RGB, opacity, and depth renderings support observation filtering and multiview track association,
+fixed-pose triangulation with equal-weight group descriptor fusion, and three-stage selection into a standalone Compact coordinate–descriptor map. Online,
+global 2D–3D matching and PnP-RANSAC estimate the 6-DoF pose without online rendering or image retrieval.
+online rendering or iterative refinement increases query latency
+and requires runtime access to the Gaussian scene.
+The second strategy binds descriptors to Gaussian primitives
+for direct matching: SplatLoc [12], GSplatLoc [48], GSVisLoc
+[49], and LiteLoc [50] encode or compress primitive feature
+fields; STDLoc [9] pairs anchors with a scene-specific detector
+before dense refinement; ULF-Loc [11] fuses multiview key-
+points without feature-field training; and SplitGS-Loc [13]
+splits ambiguous Gaussians. However, tying landmarks to
+primitive centers or rendered-depth back-projections preserves
+the geometric discrepancy between rendering primitives and
+detected 2D image features. AnyGSLoc instead reconstructs
+primitive-decoupled landmarks offline via verified multiview
+track triangulation for single-stage localization.
+III. METHOD
+AnyGSLoc converts a prebuilt Gaussian scene G into a
+compact map for single-stage visual localization (Fig. 2):
+G →{Om}M
+m=1 →Mfull →MS
+(Iq,Kq)
+−−−−−→( ˆRq,ˆtq).
+Offline, we render M calibrated views and filter rendering arti-
+facts to obtain reliable 2D observations Om (Secs. III-A–III-B).
+Linking matched observations across views forms verified fea-
+ture tracks, which yield the primitive-decoupled candidate map
+Mfull = {(Xi, di, Σi)}N
+i=1 of 3D positions, view-balanced
+unit descriptors, and spatial covariances (Sec. III-C). Landmark
+selection retains a subset MS that preserves reliability, view
+coverage, and 6-DoF pose information (Sec. III-D). Online, a
+query image Iq with intrinsics Kq is localized directly against
+MS without Gaussian rendering (Sec. III-E). Throughout
+offline construction, rendered opacity and depth only filter
+detections or propose search neighborhoods, while landmark
+coordinates always come from ray triangulation.
+A. Offline Rendering and Landmark Representation
+Given G, we render RGB images Im, accumulated opacities
+αm = ∑︁
+j Tjαj, and opacity-normalized expected depths
+Zm = (∑︁
+j Tjαjzj)/αm at M cameras with intrinsics Km
+and world-to-camera poses (Rm, tm), where Tj, αj, and zj
+denote the transmittance, ray opacity, and camera-frame depth
+of primitive j. We refer to these offline mapping views as
+reference views. The reference intrinsics and poses are supplied
+as offline rendering viewpoints, which could also be sampled
+via offline viewpoint planning. In all experiments, we use the
+standard mapping-camera trajectory for fair comparison with
+previous localizers without accessing original RGB images.
+Because RGB, opacity, and expected depth are provided directly
+by Gaussian rasterizers, this formulation does not depend on
+the Gaussian parameterization. Moreover, because the reference
+poses are known directly in the scene frame, camera poses
+need no further optimization and each feature track can be
+triangulated independently without bundle adjustment.
+Uneven sampling along mapping trajectories can bias descrip-
+tor aggregation and coverage statistics toward densely observed
+viewpoints. We therefore select G representative viewpoints by
+farthest-point sampling (FPS) in a normalized camera position–
+direction space, incorporating viewing direction because nearby
+cameras can face different scene structures. Assigning each
+view to its nearest representative partitions the views into G
+viewpoint groups {Cg}G
+g=1.
+A feature track links detections of one scene point across
+views and defines a candidate landmark with position Xi ∈R3
+and unit descriptor di ∈RDf . For a selected subset S, the
+deployed map in (1) stores only these quantities:
+MS = {(Xi, di) | i ∈S},
+S ⊆{1, . . . , N}.
+(1)
+The offline candidate map Mfull includes all N landmarks
+and retains Σi for selection. A deployed Full map stores
+coordinates and descriptors for all candidates, while Compact
+stores the selected subset. When original mapping images are
+available, the Hybrid variant (AnyGSLoc+) combines rendered
+and real-image detections at shared reference poses before
+track construction and selection.
+
+
+4
+(a) Observation filtering
+RGB
+Opacity
+Depth
+Detected features
+Validity mask
+Filtered observations
+1,464 retained
+584 rejected
+(b) Multiview track association
+1. Cycle-consistent view-pair matching
+View 1
+View 2
+View 3
+Cycle-consistent
+2. Depth-guided track augmentation
+Unmatched valid detections
+Depth-guided 3D proposals
+3D voxel
+Local epipolar
+check
+Verified
+feature
+tracks
+(c) Landmark reconstruction
+Fixed-pose
+triangulation
+IRLS weights
+from pixel residuals
+4
+1
+2
+3
+Pixel Jacobians
+View-balanced
+descriptor fusion
+Group 1
+3 obs.
+Group 2
+104 obs.
+Weighted avg.
+Group descriptors
+Group 3 · 1 obs.
+Cosine-medoid filter
+Equal-weight avg.
+Reconstructed landmark
+Fig. 3. Track construction and landmark reconstruction. (a) Rendered RGB, opacity, and depth define a validity mask over detected features to retain 1,464
+filtered observations and reject 584 artifacts. (b) Cycle-consistent three-view matches and depth-guided 3D proposals from unmatched valid detections in local
+voxels with epipolar checks form verified feature tracks. (c) IRLS ray weights, propagated pixel-to-landmark covariance, and equal-weight cosine-medoid group
+fusion over PCA-colored group descriptors recover each 3D landmark, fused descriptor, and covariance estimate.
+B. Multiview Track Construction
+Observation filtering. An off-the-shelf local feature ex-
+tractor detects keypoints and unit descriptors omk
+=
+(umk, dmk, smk) from Im, comprising image coordinates,
+descriptors, and detector scores. Local detectors respond to
+rendering artifacts as well as to real scene corners. We remove
+such detections before matching rather than relying on post-
+matching checks alone. Because track construction chains
+pairwise matches across views, even one false match on an
+artifact can merge two distinct scene structures into one track
+before geometric verification.
+A rendered pixel yields a reliable keypoint only when
+one opaque, continuous, textured surface dominates its ray,
+which Gaussian renderings violate in three ways. First, in
+sky, distant background, and sparsely observed regions, a
+few semi-transparent Gaussians can reproduce training colors
+without forming a surface, leaving accumulated opacity αm
+low and expected depth Zm unstable. Second, at occlusion
+boundaries and isolated foreground floaters, alpha compositing
+mixes foreground and background depths, placing Zm between
+the two surfaces and creating sharp depth jumps across adjacent
+pixels. High-contrast occlusion contours attract strong detector
+responses whose apparent positions drift across views with
+parallax, and motion components along the epipolar line can
+still pass pairwise epipolar checks. Third, large Gaussians in
+under-reconstructed regions blur fine detail, yielding poorly
+localized keypoints with ambiguous descriptors.
+Each failure mode leaves a direct trace in the rendered
+opacity, depth, or RGB channels produced during rasterization.
+We retain a detection only if it satisfies (2) (Fig. 3(a)):
+αm(umk) ≥τα,
+Zm(umk) > 0,
+∆Zm(umk) ≤τZ ˜︁Zm,
+umk ∈Ωstr
+m ,
+(2)
+where ˜︁Zm is the median positive depth of view m and ∆Zm
+is the maximum absolute depth difference to the four adjacent
+pixels. The opacity check rejects floaters and weak background
+surfaces, while the depth-jump check rejects blended occlusion
+edges and foreground floaters. Dividing ∆Zm by ˜︁Zm makes
+one relative threshold τZ invariant to scene scale across
+indoor rooms and outdoor facades. Finally, the support region
+Ωstr
+m keeps pixels with sufficient intensity gradient or local
+variation away from image borders, removing detections in
+over-smoothed regions. We use permissive thresholds so the
+filter removes clear rendering artifacts while leaving subtle
+cases to multiview geometric verification and reliability scoring.
+The retained detections form Om.
+Multiview track association. To avoid exhaustive matching,
+a sparse view graph connects cameras with sufficient baseline
+for parallax and compatible viewing directions for descriptor
+matching. Within each pair, known epipolar geometry restricts
+the descriptor candidates. We retain reciprocal matches that
+satisfy minimum cosine similarity and descriptor margin
+thresholds in both directions (Fig. 3(b)). For an accepted
+pair (o, o′) ∈Om × Om′, the match confidence (3) combines
+appearance, geometry, and detection strength multiplicatively:
+γoo′ = ρoo′ exp
+(︄
+−(eepi
+oo′)2
+2σ2e
+)︄
+√soso′,
+(3)
+where ρoo′ is descriptor cosine similarity, eepi
+oo′ is the
+symmetric epipolar residual with scale σe, and so, so′ are
+detector scores. We initialize tracks from cycle-consistent three-
+view matches and extend them with the remaining matches in
+descending confidence order, allowing chains across sparsely
+connected views. Each track retains at most one observation
+per view and spans at least three views. To recover valid asso-
+ciations between trajectory segments not linked in the sparse
+view graph, unmatched filtered detections are back-projected
+with Zm into spatial voxels for local reciprocal matching and
+epipolar verification across at least three views. Rendered depth
+
+
+5
+only proposes candidate neighborhoods, whereas landmark
+coordinates are still recovered by multiview ray triangulation.
+C. Track-Based Landmark Reconstruction
+Fixed-pose triangulation. For a verified track i, let Wi be its
+views and (umi, dmi, smi) its observation in view m. We set
+γmi to the highest incident match confidence for primary tracks
+and to the detector score for augmented tracks. We triangulate
+using a bounded high-confidence subset Vi ⊆Wi (Fig. 3(c)).
+The camera center is Cm = −RT
+mtm and the unit ray rmi
+points along RT
+mK−1
+m [uT
+mi, 1]T. With Pmi = I3 −rmirT
+mi,
+minimizing weighted squared ray distances [51] gives
+(︄∑︂
+m∈Vi
+wmiPmi
+)︄
+Xi =
+∑︂
+m∈Vi
+wmiPmiCm.
+(4)
+For fixed weights and nonparallel positively weighted rays,
+(4) gives the unique closed-form minimizer of a strictly convex
+quadratic. Because orthogonal ray distance grows linearly
+with depth for a fixed pixel error, we evaluate observation
+consistency in image space. Starting with unit-mean confidences
+¯γmi, we refine (4) via iteratively reweighted least squares
+(IRLS) based on pixel reprojection residuals (5):
+w(t+1)
+mi
+=
+¯γmi 1[z(t)
+mi > 0] δ
+max{δ, ∥πm(X(t)
+i ) −umi∥2}
+.
+(5)
+Here, πm projects into view m, z(t)
+mi is the camera-frame
+depth, and δ is a pixel threshold. The final weights ˆ︁wmi and
+the projection Jacobians JX
+mi = ∂πm/∂X|Xi ∈R2×3 quantify
+spatial covariance Σi through the local image-space model in
+(10).
+View-balanced descriptor fusion. Learned descriptors
+vary with viewing direction, so a direct average over all
+track observations favors densely sampled trajectory segments.
+In Fig. 3(c), for instance, one viewpoint group contains
+104 observations while another contains three. To equalize
+directional contributions, we first compute a weighted unit
+descriptor ¯dig within each occupied group, weighting each
+observation by the product of its detector score and track
+confidence, smiγmi. We then retain the subset Ki of occupied
+groups closest to the cosine medoid of the group descriptors,
+removing groups affected by partial occlusion or residual
+rendering artifacts. The retained groups contribute equally to
+di in (6):
+¯dig =
+∑︁
+m∈Wi∩Cg smiγmidmi⃦⃦
+∑︁
+m∈Wi∩Cg smiγmidmi⃦⃦
+2
+,
+di =
+∑︁
+g∈Ki
+¯dig⃦⃦
+∑︁
+g∈Ki
+¯dig⃦⃦
+2
+.
+(6)
+D. Localization-Oriented Landmark Selection
+Reliable PnP-RANSAC pose estimation requires sufficient
+correspondences across views and constraints spanning all six
+pose degrees of freedom. Selecting landmarks by individual
+reliability alone often leaves sparsely observed views under-
+supported and retains geometrically redundant points along
+dominant facades. Because jointly optimizing reliability, view
+coverage, and 6-DoF pose conditioning over all candidates
+mixes disparate scales and is expensive at full-map scale, we
+decompose selection into three sequential stages evaluated
+across the offline reference views (Fig. 4). Quality Pruning
+initializes a clean, high-precision core, Coverage Completion
+restores support in under-observed views, and Pose-Aware
+Completion adds complementary constraints along weakly
+conditioned pose directions.
+Quality Pruning. We score each landmark by qi
+=
+qgeom
+i
+qassoc
+i
+, combining geometric consistency and association
+reliability, with
+qgeom
+i
+= exp
+(︃
+−¯ei
+τe
+)︃
+min
+{︃θi
+τθ
+, 1
+}︃
+,
+(7)
+where ¯ei is the median valid reprojection error over Vi, θi
+is the 75th-percentile pairwise ray angle among its robust
+inlier observations, and τe and τθ control their respective
+scales. The ray-angle factor penalizes narrow-baseline tracks
+that fit image pixels well despite uncertain depth. For pairwise-
+matched tracks, association reliability (8) combines mean match
+confidence µi, descriptor consistency ci, and the number gi of
+viewpoint groups Cg in Wi:
+qassoc
+i
+=
+(︂
+µici min
+{︂gi
+3 , 1
+}︂)︂1/3
+.
+(8)
+Here, ci measures how consistently the track’s observation
+descriptors agree across views, computed as their mean cosine
+similarity to the track’s normalized mean descriptor. All factors
+in qgeom
+i
+and qassoc
+i
+lie in [0, 1] without tuned relative weights;
+the viewpoint contribution saturates at three distinct groups,
+and depth-guided tracks use qassoc
+i
+= ci.
+Because primary, depth-augmented, and (in Hybrid mode)
+real-image tracks are constructed separately, multiple candidate
+landmarks can share the same 2D keypoint in view m. Since
+each 2D detection can form at most one correspondence during
+online matching, we prevent double counting by finding a one-
+to-one pairing between selected landmarks S and detections
+in view m via maximum-cardinality bipartite matching. This
+yields the effective support subset Am(S) ⊆S of size
+nm(S) = |Am(S)|. Quality Pruning then adds landmarks in
+descending qi order until 90% of reference views (the 10th
+percentile of {nm(S)}M
+m=1) reach the target correspondence
+count or candidates are exhausted, forming the quality core.
+Coverage Completion. Quality Pruning can leave sparse
+views under-supported. Objective (9) rewards extra one-to-one
+correspondences up to each view’s target:
+Fcov(S) =
+M
+∑︂
+m=1
+ωm min{nm(S), bm},
+(9)
+where bm is the target capped by the available support
+in view m. For each view m ∈Cg, the group weight ωm =
+(M/(G |Cg|))1/2 reduces viewpoint-sampling bias. We greedily
+add the landmark with the largest positive coverage gain until
+no positive gain remains.
+Pose-Aware Completion. Correspondence counts alone do
+not indicate how well the selected landmarks constrain each
+
+
+6
+Full map
+201,063
+Quality core
+37,376
+Coverage completed
+40,717
+Compact map
+44,631 (−77.8%)
+1. Quality
+Pruning
+−163,687
+2. Coverage
+Completion
++3,341
+3. Pose-Aware
+Completion
++4,096
+1 Quality Pruning
+Unselected
+Selected
+0
+0
+0.5
+0.5
+1
+1
+Association
+Geometric
+2 Coverage Completion
+450
+399
+298
+260
+37
+290
+Target
+Reference views
+Under-supported view
+Coverage restored
+Quality core
++253 added
+3 Pose-Aware Completion
+C
+D
+Reference view
+Pose uncertainty (Δ ×50)
+Before
+After
++ C
+Redundant
++ D
+Selected
+Fig. 4. Landmark selection on the Render-only Great Court map, showing (1) joint geometric versus association reliability, (2) per-view distinct support
+relative to the target view budget (256), and (3) candidate rays C and D with pose-uncertainty ellipses (semi-axis change magnified 50×). The final Compact
+map excludes 182 redundant landmarks pruned after Pose-Aware Completion.
+pose direction. Matches clustered on one distant facade, for
+example, constrain translation along the viewing axis only
+weakly. Moreover, narrow-baseline tracks can exhibit small
+pixel residuals yet large depth uncertainty. Using the final
+weights ˆ︁wmi from (5), pixel-space linearization gives the
+landmark covariance (10):
+Σi = ˆ︁σ2
+i
+(︄∑︂
+m∈Vi
+ˆ︁wmi(JX
+mi)TJX
+mi
+)︄−1
+.
+(10)
+We estimate ˆ︁σ2
+i from the median squared pixel residual over
+positive-depth observations. Propagating Σi to image space
+yields the observation uncertainty Umi and its 6-DoF pose-
+information contribution Hmi in (11):
+Umi = σ2
+pixI2 + JX
+miΣi(JX
+mi)T,
+Hmi = ηmi(˜︁Jξ
+mi)TU−1
+mi˜︁Jξ
+mi.
+(11)
+Here, σpix is the pixel noise scale. The pose-projection
+Jacobian uses a camera-frame left SE(3) perturbation with
+translation first. Scaling its columns by localization tolerances
+yields ˜︁Jξ
+mi, placing translation and rotation on comparable
+scales. The quality weight ηmi =
+1
+2qi(1 + ¯smi) modulates
+each contribution by landmark reliability and normalized
+detector strength ¯smi ∈[0, 1]. Weighting by U−1
+mi downweights
+uncertain landmark directions. We accumulate the contributions
+of the one-to-one support in each view with (12):
+Hm(S) = λI6 +
+∑︂
+i∈Am(S)
+Hmi,
+(12)
+where λ > 0 ensures Hm(S) ≻0. Augmenting paths
+preserve previously matched landmarks when increasing the
+matching cardinality. Let W+
+i (S) be the views where candidate
+i adds a one-to-one correspondence; its selection gain is
+Gi(S) =
+∑︂
+m∈W+
+i (S)
+[︁
+log det
+(︁
+Hm(S) + Hmi
+)︁
+−log det Hm(S) + βhmi(S)
+]︁
+.
+(13)
+The log-determinant increment favors landmarks that
+strengthen weakly constrained pose directions. The term
+βhmi(S) rewards newly covered image regions, camera-frame
+depth ranges, and 3D voxels in view m. After Pose-Aware
+Completion, a final support-preserving pass removes Coverage-
+Completion landmarks rendered redundant by newly added
+pose landmarks.
+Because matching cardinality, additive log-determinant in-
+formation (Hm(S) ≻0, Hmi ⪰0), and region occupancy are
+monotone submodular on matched subsets, Fcov and Gi(S)
+exhibit diminishing returns as W+
+i (S) shrinks, enabling exact
+lazy evaluation via cached upper bounds.
+E. Single-Stage Query Localization
+Given a query image with known intrinsics, the same local
+feature extractor detects keypoints and unit descriptors. We
+match each query descriptor to the highest-similarity map
+descriptor, retain the top correspondences, and estimate the
+pose with PnP-RANSAC (Sec. IV-A3). All Gaussian-dependent
+processing is offline, requiring no scene-specific detector,
+reference-image retrieval, or rendering-based pose refinement.
+The deployed map MS (1) stores only landmark positions
+and descriptors, requiring (3 + Df)|S| scalar values. Direct
+descriptor matching has a computational complexity of
+O(Nq|S|Df), where Nq is the number of query features.
+Landmark selection thus reduces both map storage and the
+online matching workload.
+IV. EXPERIMENTS
+We evaluate localization accuracy, map storage, and query
+time on public benchmarks, followed by ablation studies
+
+
+7
+TABLE I
+LOCALIZATION ON CAMBRIDGE LANDMARKS
+Median TE/RE (cm/◦). Lower is better.
+Method
+Court
+College
+Hospital
+Shop
+Church
+Average
+Feature matching
+AS (SIFT) [52]
+24/0.13
+13/0.22
+20/0.36
+4/0.21
+8/0.25
+14/0.23
+HLoc (SP+SG) [1]
+17.7/0.11
+11.0/0.20 15.1/0.31 4.2/0.20 7.0/0.22 11.0/0.21
+PixLoc [53]
+30/0.1
+14/0.2
+16/0.3
+5/0.2
+10/0.3
+15/0.2
+Pose regression
+DFNet [54]
+—
+73/2.37
+200/2.98
+67/2.21 137/4.02 119/2.90 †
+PMNet [55]
+—
+31/0.55
+44/0.79
+17/0.86
+31/0.96
+31/0.79 †
+Scene-coordinate regression
+DSAC* [30]
+33.0/0.21
+17.9/0.31 21.1/0.40 5.2/0.24 15.4/0.51 18.5/0.33
+ACE (Poker) [31]
+28/0.1
+18/0.3
+25/0.5
+5/0.3
+9/0.3
+17/0.3
+NeuMap [32]
+6/0.10
+14/0.19
+19/0.36
+6/0.25
+17/0.53
+12/0.29
+GLACE [33]
+19/0.1
+19/0.3
+17/0.4
+4/0.2
+9/0.3
+14/0.3
+NeRF / Gaussian scene methods
+NeRFMatch [37]
+19.6/0.09
+12.5/0.23 20.9/0.38 8.4/0.40 10.9/0.35 14.5/0.29
+GSplatLoc [48]
+—
+31/0.49
+16/0.68
+4/0.34
+14/0.42
+16/0.48 †
+GSFFs-PR (tuned) [56]
+—
+17/0.26
+18/0.36
+4/0.25
+8/0.26 12/0.28 †‡
+STDLoc [9]
+15.7/0.06
+15.0/0.17 11.9/0.21 3.0/0.13 4.7/0.14 10.1/0.14
+ACE+GS-CPR [8]
+—
+20/0.29
+21/0.40
+5/0.24
+13/0.40
+15/0.33 †
+ULF-Loc [11]
+7.49/0.04 17.03/0.19 10.26/0.19 2.83/0.14 3.65/0.11
+8.3/0.13
+SplitGS-Loc [13]
+9.3/0.06
+14.1/0.17 13.8/0.29 2.5/0.12 3.8/0.13
+8.7/0.15
+GSVisLoc [49]
+—
+23/0.3
+22/0.42
+8/0.29
+14/0.45
+17/0.36 †
+AnyGSLoc
+9.33/0.05 17.40/0.16 10.57/0.19 2.02/0.09 3.37/0.11 8.54/0.12
+AnyGSLoc+
+9.22/0.04 16.90/0.16 10.33/0.19 2.03/0.10 2.92/0.11 8.28/0.12
+Notes. Scene medians are equally weighted, and published precision is retained.
+AnyGSLoc and AnyGSLoc+ use Render-only and Hybrid Compact maps. HLoc
+reports published SP+SG (local runs in Table III). † Excludes Great Court
+(unbolded in Average). ‡ Recomputed from scene medians. —: unreported.
+of map construction and input representations. Real-world
+experiments evaluate cross-device localization and integration
+with monocular visual odometry.
+A. Experimental Setup
+1) Datasets: Cambridge Landmarks [28], 7Scenes [58], and
+12Scenes [59] provide 24,700 queries across five outdoor and
+nineteen indoor scenes. For Cambridge Landmarks, we use the
+original ground-truth poses [28]. For 7Scenes and 12Scenes,
+we use the SfM-based pseudo-ground-truth poses provided
+by Brachmann et al. [60]. Our five-scene outdoor benchmark
+separates scanner and smartphone acquisitions for cross-device
+and cross-session evaluation (Sec. IV-E1).
+2) Baselines and Evaluation Metrics: We compare with
+feature matching (HLoc [1], PixLoc [53]), absolute pose
+regression (DFNet [54], PMNet [55], Marepo [29]), scene-
+coordinate regression (DSAC* [30], ACE [31], GLACE [33]),
+and NeRF/3DGS localization (SplatLoc [12], STDLoc [9], ULF-
+Loc [11], SplitGS-Loc [13]). Tables I and II report published
+results under each method’s original evaluation protocol.
+However, previous studies rarely report tail errors (mean and
+P95 TE), map storage, and end-to-end query latency on unified
+hardware—metrics critical for robotic deployment—and some
+official repositories (e.g., STDLoc) include post-publication
+optimizations. We therefore re-evaluate the official implemen-
+tations of HLoc (SuperPoint+SuperGlue), STDLoc, and ULF-
+Loc on identical Cambridge Landmarks queries and the same
+workstation in Table III for a fair system-level comparison.
+Translation error (TE) is the distance between estimated
+and ground-truth camera centers, and rotation error (RE) is
+the angular difference between orientations. We report median
+and mean TE/RE, 95th-percentile translation error (P95 TE)
+where applicable, and recall at 5 cm/5◦(R5) and 15 cm/5◦
+(R15). Map storage includes all scene-specific localization data
+(including retrieval databases where applicable), and query
+time covers all online stages through the reported pose. All
+accuracy, storage, and per-scene mean query-time metrics are
+averaged equally across scenes.
+3) Implementation
+Details:
+Unless
+stated
+otherwise,
+AnyGSLoc uses Render-only Compact maps built from vanilla
+3DGS on Cambridge and 2DGS indoors, while i3DGS [44]
+uses 1,000 standard refinement steps. All ablation and system
+comparisons render from the original mapping intrinsics and
+poses and fix query settings per scene. We instantiate the local
+feature extractor with frozen SuperPoint [19] (256-dimensional
+descriptors, up to 2,048 detections per view); Real-only uses
+original mapping images without render filtering or depth
+augmentation, while Hybrid (AnyGSLoc+) splits the 2,048-
+detection budget equally between rendered and real views.
+We use G = 8 viewpoint groups for FPS, observation-
+filtering thresholds τα = 0.05 and τZ = 0.08 (plus ray-depth
+distortion filtering [4] when available), triangulation parameters
+δ = τe = 2 px, τθ = 1◦, and |Vi| ≤32, and selection
+parameters bm = 256, λ = 10−4, β = 0.05, and σpix = 2 px
+with R5 pose tolerances (0.05 m and 5◦). Remaining view-
+graph, spatial-binning, and stopping heuristics are fixed across
+all scenes and will be released with our code. At query time,
+we retain the top 65% of descriptor matches (at least 256 when
+available) and estimate pose with PoseLib PnP-RANSAC. All
+runtimes are measured on one desktop (Intel Core i9-12900KF
+CPU, NVIDIA RTX 3090 GPU), where AnyGSLoc uses the
+GPU only for lightweight SuperPoint extraction and inner-
+product matching while solving PnP-RANSAC on the CPU,
+whereas the baselines additionally require GPU-intensive neural
+matching or iterative Gaussian rendering.
+B. Benchmark Localization Results
+1) Public Benchmark Accuracy: Across all three public
+benchmarks (Tables I and II), Render-only Compact achieves
+scene-averaged median TE/RE of 8.54 cm/0.12◦on Cambridge
+0
+5
+10
+15
+20
+25
+60
+100
+300
+1,000
+2,000
+Scene-averaged median TE (cm)
+Mean query time (ms)
+< 10 cm · < 100 ms
+STDLoc
+ULF-Loc
+HLoc (Real)
+HLoc (Render)
+AnyGSLoc (25 MB)
+AnyGSLoc+ (33 MB)
+Map storage (MB)
+25 100
+1,000
+Initial
+Refined
+Fig. 5. Accuracy, query latency, and map storage across 1,918 Cambridge
+Landmarks queries (Table III). Bubble area scales with mean map storage per
+scene, with hatched fill for rendered-reference HLoc.
+
+
+8
+TABLE II
+LOCALIZATION ON TWO INDOOR BENCHMARKS: 7SCENES AND 12SCENES
+Median TE/RE (cm/◦). Lower is better.
+7Scenes
+12Scenes
+Method
+Chess
+Fire
+Heads
+Office
+Pumpkin
+Kitchen
+Stairs
+Avg.
+Apartments
+Offices
+All scenes
+Feature matching
+AS (SIFT) [52]
+3/0.87
+2/1.01
+1/0.82
+4/1.15
+7/1.69
+5/1.72
+4/1.01
+3.71/1.18
+—
+—
+—
+HLoc (SP+SG) [1]
+2.39/0.84
+2.29/0.91
+1.13/0.77
+3.14/0.92
+4.92/1.30
+4.22/1.39
+5.05/1.41
+3.31/1.08
+—
+—
+—
+DVLAD+R2D2 [20], [57]
+2.56/0.88
+2.21/0.86
+0.98/0.75
+3.48/1.00
+4.79/1.28
+4.21/1.44
+4.60/1.27
+3.26/1.07
+—
+—
+—
+Pose regression
+PMNet [55]
+3/1.26
+4/1.76
+2/1.68
+6/1.69
+7/1.96
+8/2.23
+11/2.97
+6/1.93
+—
+—
+—
+Marepo [29]
+1.9/0.83
+2.3/0.92
+2.1/1.24
+2.9/0.93
+2.5/0.88
+2.9/0.98
+5.9/1.48
+2.9/1.04
+1.97/1.07
+2.13/1.00
+2.1/1.04
+Scene-coordinate regression
+DSAC* [30]
+0.50/0.17
+0.78/0.29
+0.50/0.34
+1.19/0.35
+1.19/0.29
+0.72/0.21
+2.65/0.78
+1.07/0.35
+—
+—
+0.5/0.25
+ACE [31]
+0.55/0.18
+0.83/0.33
+0.53/0.33
+1.05/0.29
+1.06/0.22
+0.77/0.21
+2.89/0.81
+1.10/0.34
+0.60/0.24
+0.80/0.27
+0.7/0.26
+GLACE [33]
+0.6/0.18
+0.9/0.34
+0.6/0.34
+1.1/0.29
+0.9/0.23
+0.8/0.20
+3.2/0.93
+1.2/0.36
+0.57/0.25
+0.72/0.26
+0.7/0.25
+NeRF / Gaussian scene methods
+NeRFMatch [37]
+0.95/0.30
+1.11/0.41
+1.34/0.92
+3.09/0.87
+2.21/0.60
+1.03/0.28
+9.26/1.74
+2.71/0.73
+—
+—
+—
+PNeRFLoc [38]
+2/0.80
+2/0.88
+1/0.83
+3/1.05
+6/1.51
+5/1.54
+32/5.73
+7.29/1.76
+2.33/0.97
+3.30/1.22†
+2.8/1.08†
+SplatLoc [12]
+—
+—
+—
+—
+—
+—
+—
+—
+1.13/0.48
+1.32/0.52
+1.2/0.50
+GSplatLoc [48]
+0.39/0.13
+0.91/0.29
+0.94/0.50
+1.41/0.32
+1.41/0.26
+1.32/0.29
+3.44/0.82
+1.40/0.37
+1.08/0.24
+1.64/0.28
+1.4/0.26
+GSFFs-PR Feature [56]
+0.4/0.19
+0.6/0.26
+0.5/0.36
+1.0/0.31
+1.3/0.38
+0.6/0.23
+25.1/0.63
+4.2/0.34
+0.45/0.24
+0.72/0.31
+0.6/0.27
+ACE+GS-CPR [8]
+0.5/0.15
+0.6/0.25
+0.4/0.28
+0.9/0.26
+1.0/0.23
+0.7/0.17
+1.4/0.42
+0.8/0.25
+0.48/0.21
+0.60/0.22
+0.5/0.21
+STDLoc [9]
+0.46/0.15
+0.57/0.24
+0.45/0.26
+0.86/0.24
+0.93/0.21
+0.63/0.19
+1.42/0.41
+0.76/0.24
+0.34/0.17
+0.45/0.18
+0.4/0.18
+ULF-Loc [11]
+0.42/0.11
+0.44/0.19
+0.36/0.21
+0.73/0.20
+0.92/0.18
+0.65/0.13
+1.38/0.36
+0.7/0.20
+0.30/0.15
+0.38/0.16
+0.3/0.15
+SplitGS-Loc [13]
+0.7/0.16
+0.7/0.29
+0.6/0.26
+1.2/0.25
+1.4/0.25
+1.0/0.18
+1.6/0.47
+1.0/0.26
+—
+—
+—
+GSVisLoc [49]
+0.39/0.13
+0.58/0.24
+0.54/0.34
+1.0/0.26
+0.90/0.21
+0.73/0.18
+4.7/0.96
+1.3/0.33
+—
+—
+—
+AnyGSLoc
+0.27/0.09
+0.53/0.22
+0.35/0.22
+0.60/0.17
+0.69/0.17
+0.41/0.11
+1.61/0.48
+0.64/0.21
+0.21/0.10
+0.31/0.13
+0.26/0.11
+Notes. 7Scenes (7 scenes) and 12Scenes (12 scenes, grouped into 6 Apartments and 6 Offices) are two separate indoor benchmarks evaluated against SfM
+pseudo-ground truth. AnyGSLoc uses Render-only Compact maps. Averages weight scenes equally, and published protocols and precision are retained.
+SplitGS-Loc excludes optional GS-CPR refinement. † Covers five offices and eleven scenes in total. —: unreported.
+Landmarks, 0.64 cm/0.21◦on 7Scenes, and 0.26 cm/0.11◦on
+12Scenes without query-time rendering or original mapping im-
+ages. It achieves the lowest median translation error among pub-
+lished baselines on both indoor benchmarks, and outperforms
+HLoc, STDLoc, and SplitGS-Loc on Cambridge Landmarks
+while surpassing ULF-Loc in rotation error (0.12◦vs. 0.13◦);
+incorporating original mapping images in AnyGSLoc+ further
+reduces the Cambridge average to 8.28 cm/0.12◦, achieving
+the best overall median accuracy.
+2) System-Level Accuracy and Efficiency: Fig. 5 and Ta-
+ble III highlight a clear separation in the accuracy–latency–
+storage trade-off across the 1,918 Cambridge Landmarks
+queries. Existing baselines occupy high-cost operating regimes:
+HLoc requires over 1.1 GB per scene and 0.87–1.65 s per
+query due to retrieval and learned matching, while refined
+STDLoc and ULF-Loc depend on original mapping images,
+semantic masks, and iterative query-time rendering (450.3 and
+103.9 MB; 518.0 and 1,574.0 ms). By decoupling localization
+from Gaussian primitives and online rendering, both AnyGSLoc
+(25.4 MB, 74.2 ms) and AnyGSLoc+ (32.8 MB, 61.0 ms)
+are the only methods in the sub-10 cm, sub-100 ms regime
+(Fig. 5), cutting query time by 7–26× and map storage by
+3–18× relative to STDLoc and ULF-Loc while raising R5 to
+44.25% and 45.40%.
+More importantly, comparing P95 TE against mean TE
+exposes distinct failure modes of two-stage refinement that me-
+dian errors obscure. On St. Mary’s Church, ULF-Loc achieves
+3.65 cm median TE yet suffers 59.23 m refined P95 TE (driving
+its five-scene P95 TE above 12 m), because local photometric
+2D reprojection error
+3D correspondence error
+Cumulative (%)
+Phone-trained 3DGS
+0.1
+1
+10
+100
+0
+50
+100
+(a)
+1
+10
+100
+1000
+(b)
+9.3
+80.2 cm
+7.4
+LiDAR-initialized 3DGS
+0.1
+1
+10
+100
+0
+50
+100
+(c)
+Residual (px)
+1
+10
+100
+1000
+(d)
+P90
+9.0
+8.6
+7.4
+Error (cm)
+Gaussian centers
+Rendered depth
+Multiview triangulation
+Median
+Fig. 6. Temple Gate landmark errors on 1,461 shared tracks for (a,b) phone-
+trained 3DGS and (c,d) LiDAR-initialized 3DGS. Columns share log axes for
+2D reprojection residuals and 3D ray–mesh correspondence errors. Vertical
+ticks on the P90 line in (d) mark 3D 90th-percentile errors of 24.6, 42.2, and
+67.5 cm for rendered depth, triangulation, and Gaussian centers. Triangulation
+curves coincide across Gaussian reconstructions because tracks and cameras
+are shared.
+alignment cannot escape wrong convergence basins when
+initial matches land on repetitive facades. Conversely, refining
+STDLoc slightly reduces P95 TE (88.90 to 76.15 cm) while
+
+
+9
+TABLE III
+SYSTEM-LEVEL LOCALIZATION ACCURACY AND EFFICIENCY ON CAMBRIDGE LANDMARKS
+Method
+Original
+RGB
+Semantic
+mask
+Pose
+output
+Map
+representation
+Median TE/RE ↓
+(cm/◦)
+Mean TE/RE ↓
+(cm/◦)
+P95 TE ↓
+(cm)
+R5 ↑
+(%)
+Map/scene ↓
+(MB)
+Query time ↓
+(ms)
+STDLoc [9]
+✓
+✓
+Initial
+Feature
+Gaussians
+11.225 / 0.193
+75.060 / 1.078
+88.896 25.93
+450.26
+343.39
+Refined
+8.884 / 0.137 311.154 / 1.384
+76.145 37.43
+518.01
+ULF-Loc [11]
+✓
+✓
+Initial
+Gaussian landmarks
+12.191 / 0.199 174.099 / 2.638
+1356.747 21.78
+103.93
+549.35
+Refined
+RGB Gaussians
+8.375 / 0.133 150.339 / 2.415
+1233.953 40.22
+1574.00
+HLoc (real) [1]
+✓
+×
+Final
+SfM + reference
+features
+10.790 / 0.208
+20.727 / 0.310
+73.048 26.10
+1150.38
+1654.83
+HLoc (render) [1]
+×
+26.236 / 0.230
+32.274 / 0.317
+75.492
+3.22
+1114.28
+868.31
+AnyGSLoc
+×
+×
+Single-stage Track
+landmarks
+8.537 / 0.121
+19.740 / 0.238
+45.691 44.25
+25.35
+74.19
+AnyGSLoc+
+✓
+×
+8.282 / 0.119
+15.689 / 0.212
+51.965 45.40
+32.79
+61.01
+Notes. All methods use identical queries; AnyGSLoc variants use Compact maps. ✓/×: used/unused during mapping. HLoc uses SuperPoint+SuperGlue with
+global retrieval features; all others perform direct 2D–3D matching. Times cover all online stages; storage and time average equally across five scenes.
+TABLE IV
+EFFECTS OF LANDMARK COORDINATE SOURCES
+Coordinate source
+Median TE/RE ↓
+(cm/◦)
+R5 ↑
+(%)
+(a) Vanilla 3DGS
+Gaussian centers
+9.978 / 0.141
+37.83
+Rendered depth
+94.831 / 0.878
+8.04
+Multiview triangulation
+7.950 / 0.119
+46.21
+(b) MAtCha
+Gaussian centers
+10.509 / 0.149
+35.96
+Rendered depth
+9.459 / 0.153
+31.12
+Multiview triangulation
+8.511 / 0.132
+42.34
+Notes. Render-only Cambridge results with fixed tracks, descriptors, and query
+processing. Selection is disabled. Each representation uses a common landmark
+pool: 421,224 points for vanilla 3DGS and 352,334 for MAtCha. Bold marks
+the best values within each group.
+more than quadrupling mean TE (75.06 to 311.15 cm), revealing
+severe optimization divergence on the hardest 5% of queries.
+Single-stage AnyGSLoc and AnyGSLoc+ eliminate online
+refinement divergence altogether, bounding both tail metrics
+(45.69 and 51.97 cm P95 TE; 19.74 and 15.69 cm mean TE).
+Finally, switching HLoc from real to rendered views at
+identical poses degrades median TE from 10.79 to 26.24 cm
+and collapses R5 from 26.10% to 3.22%. This drop shows
+that off-the-shelf SfM fails to transfer directly to Gaussian
+renderings: without artifact filtering, fixed-pose triangulation,
+and view-balanced fusion, rendering noise corrupts 3D structure
+and descriptor matching. Relative to rendered-reference HLoc,
+AnyGSLoc raises R5 by over 41 percentage points while cutting
+storage by 44× and query time by 12×.
+C. Ablation Studies
+1) Landmark Geometry: To isolate the effect of landmark
+coordinates, we compare Gaussian centers, rendered-depth
+back-projections, and multiview triangulation (4)–(5) for vanilla
+3DGS [3] and geometry-oriented MAtCha [5] (Table IV).
+Within each model, feature tracks, descriptors, and query
+processing are fixed, and landmark selection is disabled.
+On vanilla 3DGS, rendered-depth back-projection suffers
+severe geometric drift (94.83 cm median TE, 8.04% R5)
+because alpha-composited depths mix foreground floaters and
+background surfaces, whereas Gaussian centers remain offset
+from 2D corner locations (9.98 cm, 37.83% R5). Multiview
+TABLE V
+EFFECTS OF OBSERVATION FILTERING AND DESCRIPTOR FUSION
+Filter
+Fusion
+Points
+Med. TE/RE
+(cm/◦)
+Mean TE/RE
+(cm/◦)
+P95 TE
+(cm)
+R5 (%)
+×
+×
+116,020
+8.792/0.124
+20.438/0.267
+55.759
+41.51
+✓
+×
+121,379
+8.883/0.124
+19.178/0.258
+54.814
+41.59
+×
+✓
+116,020
+8.533/0.122
+21.244/0.283
+50.038
+44.33
+✓
+✓
+121,379
+8.537/0.121
+19.740/0.238
+45.691
+44.25
+Notes. Render-only Compact maps on Cambridge. Filter: observation filtering
+using rendered cues. Fusion: view-balanced descriptor fusion (without fusion,
+each landmark uses a single-view descriptor). Fusion variants share landmarks
+and coordinates within each filtering condition, while filtering can change map
+size. Lower errors and higher R5 are better.
+triangulation resolves both errors, reaching 7.95 cm median
+TE and 46.21% R5. Surface regularization in MAtCha narrows
+the gap for rendered depth, yet triangulation still achieves
+the lowest median TE (8.51 cm) and highest R5 (42.34%),
+confirming that surface smoothing alone does not guarantee
+geometrically consistent keypoint coordinates.
+To verify this discrepancy directly in 3D, we evaluate
+1,461 shared tracks on Temple Gate—one of our newly
+captured outdoor scenes with a LiDAR-derived reference mesh
+(Sec. IV-E1)—by intersecting calibrated observation rays with
+the mesh (Fig. 6). On phone-trained 3DGS, triangulation
+reduces median 3D error from 80.22 cm (rendered depth)
+and 9.34 cm (Gaussian centers) to 7.37 cm. Even when LiDAR
+initialization sharpens the underlying Gaussian geometry,
+triangulation retains the lowest median 3D error (7.37 cm)
+and reprojection residual (0.50 px), while its higher 90th-
+percentile error (42.16 vs. 24.56 cm) reflects depth uncertainty
+along narrow-baseline tracks—precisely the weakness that Pose-
+Aware Completion models via (10)–(11).
+2) Observation Filtering and Descriptor Fusion: For each
+filtering setting, both fusion variants share identical 3D land-
+marks, isolating the effect of descriptor aggregation (Table V).
+The two components play complementary roles: view-balanced
+fusion (6) primarily lifts fine-grained precision (raising R5
+by nearly 3 percentage points to 44.25% while lowering P95
+TE) by preventing densely sampled trajectory segments from
+dominating landmark descriptors, whereas observation filtering
+(2) suppresses rendering-induced outliers before track chaining,
+cutting P95 TE further from 50.04 to 45.69 cm.
+
+
+10
+Full map
+Overview
+Detail crop
+Compact map
+Overview
+Detail crop
+(a) Old Hospital
+72,909
+4,631
+9,224 (−87.3%)
+451 (−90.3%)
+(b) King’s College
+84,849
+12,236
+7,735 (−90.9%)
+1,235 (−89.9%)
+Retained landmarks (descriptor PCA)
+Unselected landmarks
+Fig. 7. Full and Compact Render-only maps of (a) Old Hospital and (b) King’s College from matched viewpoints, colored in a shared per-scene descriptor-PCA
+basis over faint unselected landmarks in Compact views. Exact landmark counts and percentage reductions are labeled below each overview and detail crop
+(five-scene total reduction: −78.4%).
+TABLE VI
+LANDMARK SELECTION ABLATION AND EQUAL-BUDGET COMPARISON
+Selection
+Points
+Med. TE/RE
+(cm/◦)
+P95 TE
+(cm)
+R15 (%)
+(a) Selection stages
+Full (reference)
+560,996
+7.817/0.117
+43.907
+74.54
+Q
+96,256
+8.997/0.123
+57.900
+71.68
+Q+C
+103,274
+8.931/0.123
+55.829
+72.15
+Q+C+P (Compact)
+121,379
+8.537/0.121
+45.691
+73.12
+(b) Equal-budget comparison
+Spatial sampling
+121,379
+14.222/0.197
+95.939
+59.04
+Reliability Top-K
+121,379
+8.729/0.119
+56.497
+71.99
+Track-Length Top-K
+121,379
+9.144/0.124
+49.582
+71.93
+Q+C+P (Compact)
+121,379
+8.537/0.121
+45.691
+73.12
+Notes. Render-only Cambridge results. Q, C, and P denote Quality Pruning,
+Coverage Completion, and Pose-Aware Completion. In (b), all strategies share
+matched per-scene budgets, with counts summed over the five scenes. Bold
+marks the best accuracy per panel (excluding Full); counts are not ranked.
+3) Localization-Oriented Landmark Selection: Each selec-
+tion stage addresses a distinct failure mode (Table VI(a)):
+Quality Pruning establishes a reliable core (57.90 cm P95 TE),
+Coverage Completion recovers under-supported viewpoints
+(55.83 cm), and Pose-Aware Completion delivers the largest
+tail-error drop to 45.69 cm P95 TE by reinforcing weakly
+constrained pose directions. At matched per-scene budgets
+(Table VI(b)), Compact reduces P95 TE relative to both Track-
+Length Top-K (45.69 vs. 49.58 cm) and Reliability Top-K
+(56.50 cm) while achieving the best median TE and R15,
+confirming that geometric complementarity matters beyond
+individual landmark scores.
+Visually, Compact retains the Full map’s structural skeleton
+(Fig. 7), cutting landmarks and storage by 78.4% (117.1 to
+25.4 MB/scene) while largely preserving both median and tail
+accuracy (8.54 vs. 7.82 cm median TE; 45.69 vs. 43.91 cm
+P95 TE; 73.12% vs. 74.54% R15).
+TABLE VII
+EFFECTS OF OBSERVATION SOURCES ON MAP CONSTRUCTION
+Observations/
+map
+Med. TE/RE
+(cm/◦)
+Mean TE/RE
+(cm/◦)
+R5
+(%)
+Map/scene
+(MB)
+Time
+(ms)
+Render-only Full
+7.817/0.117
+21.124/0.236 46.95
+117.14 77.22
+Render-only Compact
+8.537/0.121
+19.740/0.238 44.25
+25.35 74.19
+Real-only Full
+7.249/0.124
+13.712/0.212 43.94
+110.04 59.68
+Real-only Compact
+7.706/0.123
+14.404/0.211 42.31
+71.62 57.04
+Hybrid Full
+6.567/0.107
+12.286/0.192 47.52
+117.94 60.15
+Hybrid Compact
+8.282/0.119
+15.689/0.212 45.40
+32.79 61.01
+Notes. Evaluated on the same Cambridge queries with a 2,048-detection per-
+view cap (all rendered, all real, or 1,024 each in Hybrid). Render-only and
+Hybrid correspond to AnyGSLoc and AnyGSLoc+. Full/Compact denote maps
+before/after selection; storage and time average equally across five scenes.
+TABLE VIII
+LOCALIZATION MAPS FROM DIFFERENT GAUSSIAN REPRESENTATIONS
+Gaussian
+representation
+PSNR ↑
+(dB)
+Median TE/RE ↓
+(cm/◦)
+R5 ↑
+(%)
+Map/scene ↓
+(MB)
+Vanilla 3DGS [3]
+16.72
+8.537/0.121
+44.25
+25.35
+MAtCha [5]
+15.46
+8.844/0.132
+42.07
+39.26
+Vanilla 2DGS [4]
+15.70
+8.922/0.127
+39.95
+39.37
+i3DGS [44]
+15.14
+10.858/0.175
+30.29
+48.92
+Notes. Render-only Compact maps on Cambridge under the same downstream
+settings. PSNR is measured on mapping views. Map size is averaged with
+equal weight across the five scenes.
+D. Map Construction Across Input and Feature Configurations
+1) Observation Sources: At a shared per-view keypoint cap
+(Table VII), Render-only produces the smallest Compact maps
+(25.35 MB per scene, 44.25% R5), whereas Real-only retains
+the lowest median and mean TE at nearly triple the Compact
+storage (71.62 MB) because real mapping photos contain richer
+high-frequency texture alongside transient clutter. Combining
+both sources in Hybrid (AnyGSLoc+) achieves the highest R5
+(45.40%) while cutting Compact storage by 54.2% relative to
+Real-only (32.79 MB), as rendering-aware filtering and track
+
+
+11
+Vanilla 3DGS
+MAtCha
+Vanilla 2DGS
+i3DGS
+(a) St. Mary’s Church
+Rendered RGB
+Scene PSNR (dB)
+Compact map
+Median TE / RE
+Landmarks
+17.0 dB
+3.37 cm / 0.11°
+47,775
+15.7 dB
+3.98 cm / 0.13°
+97,671
+16.0 dB
+3.95 cm / 0.13°
+90,153
+13.3 dB
+6.61 cm / 0.25°
+131,622
+(b) Shop Facade
+Rendered RGB
+Scene PSNR (dB)
+Compact map
+Median TE / RE
+Landmarks
+18.0 dB
+2.02 cm / 0.09°
+12,014
+16.3 dB
+1.93 cm / 0.10°
+12,394
+16.6 dB
+1.90 cm / 0.09°
+13,435
+17.0 dB
+2.05 cm / 0.10°
+13,463
+Fig. 8. Gaussian representations on (a) St. Mary’s Church and (b) Shop Facade, showing rendered RGB with scene PSNR, descriptor-PCA Compact maps,
+single-scene median TE/RE, and landmark counts. Accuracy remains stable despite PSNR and density differences.
+screening prune unstable real-image detections while preserving
+real-image appearance cues. Compact query times stay within
+57–75 ms across all three sources.
+2) Compatibility with Gaussian Reconstruction Methods:
+Because AnyGSLoc consumes only calibrated RGB, opacity,
+and depth renderings, it applies uniformly across both
+slow per-scene optimization methods (vanilla 3DGS [3],
+MAtCha [5], and vanilla 2DGS [4]) and i3DGS [44], a fast,
+near-feed-forward incremental reconstruction pipeline that
+requires only brief refinement (Table VIII). Across Cambridge
+Landmarks, the three per-scene optimization methods deliver
+consistent accuracy (8.54–8.92 cm median TE, 39.95–44.25%
+R5). Even when trading photometric fidelity (15.14 dB PSNR)
+for rapid scene construction with i3DGS, AnyGSLoc still
+recovers a reliable 10.86 cm Compact map. Per-scene results
+in Fig. 8 remain within 1.90–2.05 cm on Shop Facade and
+3.37–6.61 cm on St. Mary’s Church despite clear PSNR and
+landmark-density differences.
+3) Compatibility with Local Feature Extractors: To verify
+that AnyGSLoc does not rely on a specific feature network,
+we replace self-supervised 256-D SuperPoint [19] with three
+distinct paradigms—lightweight 64-D XFeat [61], policy-
+gradient-trained 128-D DISK [62], and handcrafted 128-D
+SIFT [63]—while freezing all mapping, triangulation, fusion,
+selection, and matching hyperparameters on Cambridge Land-
+marks (Table IX). Every extractor returns valid poses for all
+1,918 queries, achieving 8.54–10.84 cm median TE and 34.46–
+44.25% R5 while cutting Full-map storage by 54.7–78.4%.
+Notably, 64-D XFeat halves Compact map storage to 12.67 MB
+TABLE IX
+LOCALIZATION MAPS ACROSS LOCAL FEATURE EXTRACTORS
+Extractor
+Dim
+Med. TE/RE ↓
+(cm/◦)
+R5 ↑
+(%)
+Map ↓
+(MB)
+Time ↓
+(ms)
+SuperPoint [19]
+256
+8.537/0.121
+44.25
+25.35
+74.2
+XFeat [61]
+64
+8.647/0.134
+39.09
+12.67
+46.6
+DISK [62]
+128
+9.629/0.137
+38.69
+15.94
+164.0
+SIFT [63]
+128
+10.842/0.153
+34.46
+32.43
+609.8
+Notes. Render-only Compact maps on Cambridge (Vanilla 3DGS) under the
+same frozen mapping and selection settings (top 2,048 detections/view, unit-L2
+descriptors). Metrics average equally across the five scenes; Time reports
+per-query core latency (SIFT runs extraction on CPU).
+and reduces query latency to 46.6 ms while attaining even
+tighter tail errors (14.15 cm mean TE, 42.25 cm P95 TE) than
+SuperPoint, which retains the highest 5 cm recall (44.25%
+R5). DISK reaches 9.63 cm median TE in 15.94 MB, with
+query latency dominated by feature extraction (127.1 ms out
+of 164.0 ms). Handcrafted SIFT achieves 10.84 cm median
+TE with zero neural components—surpassing published SIFT
+Active Search and HLoc in median accuracy (Table I)—though
+repetitive facades introduce heavier tail outliers under retrieval-
+free global matching and CPU extraction dominates latency
+(515.9 ms out of 609.8 ms).
+E. Real-World Evaluation
+1) Dataset and Ground Truth: We capture Temple Gate,
+Courtyard, Garden, Administration Building, and Park with
+a handheld XGRIDS Lixel L2 Pro, which integrates LiDAR,
+dual-fisheye cameras, an IMU, and RTK-GNSS (Fig. 9). The
+
+
+12
+(a) Sensor setup
+(b) Multi-sensor mapping data (D1)
+Lixel L2 Pro
+iPhone 12
+vivo X200 Pro mini
+D1 · multi-sensor map
+D2 · panoramic query
+P1 · RGB-only map
+P2 · RGB query
+RGB observation
+Reconstructed mesh
+Gaussian scene
+(c) Five real-world scenes
+Temple Gate
+10 m
+Courtyard
+10 m
+Garden
+10 m
+Administration Building
+10 m
+Park
+20 m
+Mapping route (D1)
+Query route (D2)
+Fig. 9. Cross-device outdoor benchmark. (a) A handheld LiDAR–visual scanner and two smartphones capture first-session maps (D1/P1) and second-session
+queries (D2/P2), with dual-fisheye captures rectified into six perspective views per panorama. (b) Courtyard (Lixel L2 Pro, D1) illustrates RGB observations,
+reconstructed mesh geometry, and Gaussian scene reconstruction, whereas P1 uses RGB-only mapping. (c) Scene photographs and metric footprints show solid
+D1 mapping and dashed D2 query routes with 10 m and 20 m scale bars across all five scenes, where smartphones follow similar trajectories in each session.
+TABLE X
+CROSS-DEVICE LOCALIZATION ON THE REAL-WORLD BENCHMARK
+P2: Smartphone
+D2: Panoramic
+Method / input
+R15 (%) Time (ms) R15 (%) Time (ms) Map
+(MB)
+(a) D1: Scanner mapping
+STDLoc [9]
+24.11
+1178.9
+71.38
+5743.2 440.2
+ULF-Loc [11]
+23.40
+1301.9
+80.20
+6934.0
+60.1
+AnyGSLoc+ (LiDAR-3DGS)
+50.04
+124.5
+83.26
+1932.1
+39.5
+AnyGSLoc+ (Vanilla 3DGS)
+50.98
+128.8
+82.92
+2047.7
+35.9
+(b) P1: Smartphone mapping
+STDLoc [9]
+40.30
+1183.3
+29.58
+12929.5 724.8
+ULF-Loc [11]
+31.87
+1286.5
+48.55
+7799.3 147.9
+AnyGSLoc+ (Vanilla 3DGS)
+50.95
+100.3
+45.25
+2345.9
+38.3
+AnyGSLoc+ (i3DGS)
+53.59
+98.2
+51.68
+2335.0
+39.0
+Notes. First-session scanner/smartphone maps (D1/P1) localized by second-
+session smartphone/six-view panoramic queries (P2/D2). AnyGSLoc+ uses
+Hybrid Compact maps, and LiDAR-3DGS denotes LiDAR-initialized 3DGS.
+Baselines use refined outputs, with missing poses counted as R15 failures.
+Metrics weight all five scenes equally. Bold: best per mapping source.
+manufacturer reports a post-processed relative point-cloud
+accuracy of 1 cm RMSE for point pairs less than 100 m
+apart [64]. The first session provides 1,777 scanner captures
+(D1) and 1,644 iPhone 12 images (P1) for mapping. The second
+session provides 1,045 scanner panoramas (D2) and 609 vivo
+X200 Pro mini images (P2) for evaluation.
+The D1 reconstruction defines the common metric frame and
+provides the reference mesh used in Fig. 6. We use the scanner
+trajectories estimated by the manufacturer’s multisensor SLAM
+system as reference trajectories and check their cross-session
+alignment against the scan geometry. For the smartphones,
+we calibrate each camera, register its image sequence to the
+scan geometry, and refine the resulting poses using multiview
+constraints, following ETH3D and LaMAR [65], [66].
+2) Cross-Device Visual Localization: AnyGSLoc+ localizes
+D2 and P2 queries against D1 or P1 maps, combining 2D–3D
+matches from six calibrated perspective views in generalized-
+camera pose estimation (and timing all six views) for D2. On
+D1 scanner maps, AnyGSLoc+ more than doubles baseline
+P2 recall (50.0–51.0% vs. 23.4–24.1% R15) and leads on
+panoramic D2 queries (82.9–83.3% R15), with LiDAR- and
+RGB-initialized 3DGS closely matched (Table X). On P1
+smartphone maps, vanilla 3DGS leads on P2 (50.95% R15)
+while trailing ULF-Loc slightly on D2 (45.25% vs. 48.55%);
+switching to fast i3DGS raises recall to 53.59% (P2) and
+51.68% (D2), surpassing all baselines on both query devices.
+Across all configurations, AnyGSLoc+ keeps maps compact
+(35.9–39.5 MB vs. 60.1–724.8 MB) and runs in 98–129 ms
+per phone query (9–13× faster than STDLoc and ULF-Loc).
+The cross-device queries in Fig. 10 illustrate why rendering-
+based refinement behaves inconsistently under sensor and
+lighting shifts: it improves both errors at Temple Gate, yet
+increases translation error at Garden due to cross-session
+photometric mismatch. Single-stage geometric matching avoids
+this failure mode and yields the lowest errors in both examples.
+
+
+13
+STDLoc
+Two-stage
+ULF-Loc
+Two-stage
+AnyGSLoc+
+Single-stage
+No rendering
+Initial solver inliers (baselines)
+Refined inliers (baselines)
+Single-stage inliers (AnyGSLoc+)
+(a) Garden · P1 → P2
+Query matches
+Map & renderings
+Feature Gaussians
+Rendered features
+Gaussian landmarks
+Rendered RGB | features
+Track landmarks
+Init
+1.8 cm / 0.23°
+1.09 s
+Ref
+2.2 cm / 0.18°
+1.17 s
+Init
+3.2 cm / 0.23°
+1.12 s
+Ref
+3.3 cm / 0.10°
+1.50 s
+1.6 cm / 0.08°
+26 ms
+(b) Temple Gate · D1 → P2
+Query matches
+Map & renderings
+Feature Gaussians
+Rendered features
+Gaussian landmarks
+Rendered RGB | features
+Track landmarks
+Init
+47.7 cm / 0.99°
+1.12 s
+Ref
+22.6 cm / 0.46°
+1.18 s
+Init
+31.5 cm / 0.62°
+1.18 s
+Ref
+8.9 cm / 0.18°
+1.54 s
+7.9 cm / 0.16°
+67 ms
+Fig. 10. Cross-device localization on (a) Garden (P1 to P2) and (b) Temple Gate (D1 to P2). Baselines show two-stage inliers on query-time renderings with
+cumulative initial and refined times; AnyGSLoc+ shows single-stage inliers on descriptor-PCA track landmarks without rendering.
+TABLE XI
+MONOCULAR VO DRIFT SUPPRESSION WITH ONLINE RELOCALIZATION
+Anchored VO
+VO + AnyGSLoc+
+Scene
+RMSE ↓
+(cm)
+RMSE ↓
+(cm)
+R15 ↑
+(%)
+Avail.
+(%)
+Garden
+163.4 / 777.1
+5.5 / 10.2
+95.8 / 89.1
+97.4 / 97.4
+Courtyard
+90.6 / 117.6
+6.2 / 22.5
+96.4 / 45.8
+97.5 / 97.5
+Temple Gate
+433.3 / 202.0
+20.2 / 17.3
+59.7 / 67.2
+96.7 / 94.3
+Admin. Bldg.
+186.9 / 157.6
+44.6 / 86.9
+32.6 / 18.3
+84.5 / 54.9
+Park
+330.7 / 637.2
+73.2 / 16.0
+24.0 / 76.9
+85.7 / 98.9
+Average
+241.0 / 378.3
+30.0 / 30.6
+61.7 / 59.5
+92.4 / 88.6
+Notes. Cells list D1/P1 results (scanner/smartphone maps) on the same 15 Hz
+P2 VO sequence. Anchored VO retains only initial alignment and scale. RMSE
+uses paired valid ground-truth timestamps, R15 (15 cm/5◦) counts missing
+poses as failures, and pose availability is the fraction of VO frames with
+map-frame poses. Scenes are equally weighted, and bold marks the lower
+RMSE between Anchored VO and VO+AnyGSLoc+ for each map source.
+3) Application to Monocular VO Drift Suppression: While
+Table X compares single-frame relocalization, two-stage STD-
+Loc and ULF-Loc take 1.18–1.30 s per phone query—nearly
+20 frames at 15 Hz—with lower recall, limiting online VO use.
+As a downstream robotic application, we integrate AnyGSLoc+
+(98–129 ms per query) with DPVO [67] on five complete
+15 Hz P2 videos, sharing the VO trajectory between D1 and
+P1. Initial global matches set alignment and scale for Anchored
+VO; online correction adds VO-guided local 2D–3D matching,
+periodic global relocalization, and robust windowed Sim(3)
+updates without post-hoc alignment across 1,213 queries (1,044
+with ground truth; Table XI).
+Compared with Anchored VO, global updates reduce position
+RMSE in all ten conditions (Fig. 11), cutting five-scene mean
+RMSE from 241.0 to 30.0 cm (D1) and from 378.3 to 30.6 cm
+(P1). On Park, P1 reaches 76.9% R15 versus 24.0% for D1;
+on Courtyard, D1 reaches 96.4% versus 45.8%, while both
+maintain 97.5% pose availability, showing that higher R15
+recall reflects tighter pose accuracy rather than more frequent
+localization updates. Even on the repetitive Administration
+Building facade, RMSE drops from 186.9 to 44.6 cm (D1) and
+from 157.6 to 86.9 cm (P1).
+Limitations. Map quality still depends on sufficient fidelity
+in the input Gaussian scene, as lower-PSNR reconstructions
+reduce fine-grained recall (Table VIII). Because selection
+evaluates coverage and pose information at the reference views,
+queries far outside the reference trajectory may receive weaker
+landmark support. Scenes dominated by repetitive facades or
+weak texture still exhibit residual drift (Table XI). Finally, our
+current evaluation focuses on individual scenes where global
+2D–3D matching runs directly over the compact map; scaling to
+
+
+14
+0
+20
+40
+x (m)
+−12
+−6
+0
+6
+y (m)
+−40
+−20
+0
+x (m)
+−8
+0
+8
+16
+y (m)
+0
+15
+30
+x (m)
+−15
+0
+15
+y (m)
+−30
+−15
+0
+x (m)
+0
+15
+30
+y (m)
+−80
+−40
+0
+x (m)
+−30
+0
+30
+60
+y (m)
+Ground truth
+VO + AnyGSLoc+ · D1
+VO + AnyGSLoc+ · P1
+Anchored VO · D1
+Anchored VO · P1
+(a) Garden
+(b) Courtyard
+(c) Temple Gate
+(d) Administration Building
+(e) Park
+A
+1 m
+B
+1 m
+C
+1 m
+D
+1 m
+E
+1 m
+Fig. 11. Five P2 video trajectories localized against D1 scanner and P1 phone
+maps. Zoomed insets A–E with 1 m scale bars highlight local drift suppression.
+city-scale environments remains future work and would require
+spatial partitioning and a coarse place-recognition front-end to
+route queries to local submaps.
+V. CONCLUSION
+AnyGSLoc
+enables
+fast,
+accurate
+visual
+localization
+from prebuilt Gaussian scenes by constructing compact,
+standalone landmark maps offline via primitive-decoupled
+reconstruction. Rendered RGB, opacity, and depth cues
+filter unreliable detections before matching, while multiview
+triangulation determines landmark coordinates and view-
+balanced fusion reduces descriptor bias. Localization-oriented
+landmark selection retains complementary view support and
+pose constraints. The resulting maps enable single-stage
+2D–3D localization without online Gaussian rendering,
+reference-image retrieval, or scene-specific feature training.
+Across 24 public scenes and 5 new outdoor scenes,
+AnyGSLoc delivers state-of-the-art localization accuracy with
+bounded tail errors, compact storage, and sub-100 ms query
+latency, while generalizing across diverse Gaussian reconstruc-
+tion methods and local feature extractors and suppressing drift
+in monocular visual odometry. Future work will explore offline
+viewpoint planning to strengthen viewpoint coverage and closer
+integration with multisensor robotic state estimation.
+REFERENCES
+[1] P.-E. Sarlin, C. Cadena, R. Siegwart, and M. Dymczyk, “From coarse
+to fine: Robust hierarchical localization at large scale,” in Proc. CVPR,
+2019, pp. 12 716–12 725, doi: 10.1109/cvpr.2019.01300.
+[2] V. Lepetit, F. Moreno-Noguer, and P. Fua, “EPnP: An accurate O(n)
+solution to the PnP problem,” Int. J. Comput. Vis., vol. 81, no. 2, pp.
+155–166, 2009, doi: 10.1007/s11263-008-0152-6.
+[3] B. Kerbl, G. Kopanas, T. Leimkühler, and G. Drettakis, “3D Gaussian
+Splatting for real-time radiance field rendering,” ACM Trans. Graph.,
+vol. 42, no. 4, pp. 139:1–139:14, 2023, doi: 10.1145/3592433.
+[4] B. Huang, Z. Yu, A. Chen, A. Geiger, and S. Gao, “2D Gaussian Splatting
+for geometrically accurate radiance fields,” in ACM SIGGRAPH 2024
+Conference Papers, 2024, doi: 10.1145/3641519.3657428.
+[5] A. Guédon, T. Ichikawa, K. Yamashita, and K. Nishino, “MAtCha
+Gaussians: Atlas of charts for high-quality geometry and photorealism
+from sparse views,” in Proc. CVPR, 2025, pp. 6001–6011, doi: 10.1109/
+CVPR52734.2025.00563.
+[6] F. Tosi, Y. Zhang, Z. Gong, E. Sandström, S. Mattoccia, M. R. Oswald,
+and M. Poggi, “How NeRFs and 3-D Gaussian Splatting are reshaping
+SLAM: A survey,” IEEE Trans. Robot., vol. 42, pp. 1405–1427, 2026,
+doi: 10.1109/TRO.2026.3666139.
+[7] K. Botashev, V. Pyatov, G. Ferrer, and S. Lefkimmiatis, “GSLoc: Visual
+localization with 3D Gaussian Splatting,” in Proc. IEEE/RSJ IROS, 2024,
+pp. 5664–5671, doi: 10.1109/IROS58592.2024.10801919.
+[8] C. Liu, S. Chen, Y. Bhalgat, S. Hu, M. Cheng, Z. Wang, V. A.
+Prisacariu, and T. Braud, “GS-CPR: Efficient camera pose refinement
+via 3D Gaussian Splatting,” in Proc. ICLR, 2025. [Online]. Available:
+https://openreview.net/forum?id=mP7uV59iJM
+[9] Z. Huang, H. Yu, Y. Shentu, J. Yuan, and G. Zhang, “From sparse to
+dense: Camera relocalization with scene-specific detector from Feature
+Gaussian Splatting,” in Proc. CVPR, 2025, pp. 27 059–27 069, doi: 10.1
+109/cvpr52734.2025.02520.
+[10] M. Kong, J. Lee, S. Lee, and E. Kim, “Rethinking pose refinement
+in 3D Gaussian Splatting under pose prior and geometric uncertainty,”
+in
+Proc.
+CVPR,
+2026,
+pp.
+25 958–25 968.
+[Online].
+Available:
+https://openaccess.thecvf.com/content/CVPR2026/papers/Kong_Rethink
+ing_Pose_Refinement_in_3D_Gaussian_Splatting_under_Pose_Prior_
+CVPR_2026_paper.pdf
+[11] Y. Gu, S. Yan, Z. Zhao, Y. Kou, J. Luo, P. Shi, and J. Li, “ULF-Loc:
+Unbiased landmark feature for robust visual localization with 3D
+Gaussian Splatting,” in Proc. CVPR, 2026, author manuscript. [Online].
+Available: https://arxiv.org/abs/2605.04730
+[12] H. Zhai, X. Zhang, B. Zhao, H. Li, Y. He, Z. Cui, H. Bao, and G. Zhang,
+“SplatLoc: 3D Gaussian Splatting-based visual localization for augmented
+reality,” IEEE Trans. Vis. Comput. Graph., vol. 31, no. 5, pp. 3591–3601,
+2025, doi: 10.1109/TVCG.2025.3549563.
+[13] M. Lee, S. Hyun, Y. Jeon, and J.-P. Heo, “Disambiguating 2D–3D
+correspondences in Gaussian splatting-based feature fields for visual
+localization,” in Adv. Neural Inf. Process. Syst., 2026, accepted; author
+manuscript. [Online]. Available: https://arxiv.org/abs/2605.07351
+[14] J. L. Schönberger and J.-M. Frahm, “Structure-from-motion revisited,”
+in Proc. CVPR, 2016, pp. 4104–4113, doi: 10.1109/CVPR.2016.445.
+[15] S. Cao and N. Snavely, “Minimal scene descriptions from structure from
+motion models,” in Proc. CVPR, 2014, pp. 461–468, doi: 10.1109/cvpr
+.2014.66.
+[16] F. Camposeco, A. Cohen, M. Pollefeys, and T. Sattler, “Hybrid scene
+compression for visual localization,” in Proc. CVPR, 2019, pp. 7653–
+7662, doi: 10.1109/cvpr.2019.00784.
+[17] L. Yang, R. Shrestha, W. Li, S. Liu, G. Zhang, Z. Cui, and P. Tan,
+“SceneSqueezer: Learning to compress scene for camera relocalization,” in
+Proc. CVPR, 2022, pp. 8259–8268, doi: 10.1109/cvpr52688.2022.00808.
+[18] L. Pan, D. Baráth, M. Pollefeys, and J. L. Schönberger, “Global structure-
+from-motion revisited,” in Proc. ECCV, 2024, pp. 58–77, doi: 10.1007/
+978-3-031-73661-2_4.
+[19] D. DeTone, T. Malisiewicz, and A. Rabinovich, “SuperPoint: Self-
+supervised interest point detection and description,” in Proc. IEEE
+CVPRW, 2018, pp. 224–236, doi: 10.1109/cvprw.2018.00060.
+[20] J. Revaud, P. Weinzaepfel, C. R. de Souza, and M. Humenberger,
+“R2D2: Reliable and repeatable detector and descriptor,” in Adv.
+Neural
+Inf.
+Process.
+Syst.,
+vol.
+32,
+2019.
+[Online].
+Available:
+https://proceedings.neurips.cc/paper/2019/hash/3198dfd0aef271d22f7bc
+ddd6f12f5cb-Abstract.html
+[21] P.-E. Sarlin, D. DeTone, T. Malisiewicz, and A. Rabinovich, “SuperGlue:
+Learning feature matching with graph neural networks,” in Proc. CVPR,
+2020, pp. 4938–4947, doi: 10.1109/cvpr42600.2020.00499.
+
+
+15
+[22] P. Lindenberger, P.-E. Sarlin, and M. Pollefeys, “LightGlue: Local feature
+matching at light speed,” in Proc. ICCV, 2023, pp. 17 627–17 638, doi:
+10.1109/iccv51070.2023.01616.
+[23] P. Yin, J. Jiao, S. Zhao, L. Xu, G. Huang, H. Choset, S. Scherer, and
+J. Han, “General place recognition survey: Towards real-world autonomy,”
+IEEE Trans. Robot., vol. 41, pp. 3019–3038, 2025, doi: 10.1109/TRO.
+2025.3550771.
+[24] P. Lindenberger, P.-E. Sarlin, V. Larsson, and M. Pollefeys, “Pixel-perfect
+structure-from-motion with featuremetric refinement,” in Proc. ICCV,
+2021, pp. 5987–5997, doi: 10.1109/iccv48922.2021.00593.
+[25] G. Zhang and P. A. Vela, “Good features to track for visual SLAM,” in
+Proc. CVPR, 2015, pp. 1373–1382, doi: 10.1109/CVPR.2015.7298743.
+[26] Y. Zhao and P. A. Vela, “Good feature matching: Toward accurate, robust
+VO/VSLAM with low latency,” IEEE Trans. Robot., vol. 36, no. 3, pp.
+657–675, 2020, doi: 10.1109/TRO.2020.2964138.
+[27] L. Carlone and S. Karaman, “Attention and anticipation in fast visual-
+inertial navigation,” IEEE Trans. Robot., vol. 35, no. 1, pp. 1–20, 2019,
+doi: 10.1109/TRO.2018.2872402.
+[28] A. Kendall, M. Grimes, and R. Cipolla, “PoseNet: A convolutional
+network for real-time 6-DOF camera relocalization,” in Proc. IEEE
+ICCV, 2015, pp. 2938–2946, doi: 10.1109/ICCV.2015.336.
+[29] S. Chen, T. Cavallari, V. A. Prisacariu, and E. Brachmann, “Map-relative
+pose regression for visual re-localization,” in Proc. CVPR, 2024, pp.
+20 665–20 674, doi: 10.1109/cvpr52733.2024.01953.
+[30] E. Brachmann and C. Rother, “Visual camera re-localization from RGB
+and RGB-D images using DSAC*,” IEEE Trans. Pattern Anal. Mach.
+Intell., vol. 44, no. 9, pp. 5847–5865, 2022, doi: 10.1109/TPAMI.2021
+.3070754.
+[31] E. Brachmann, T. Cavallari, and V. A. Prisacariu, “Accelerated coordinate
+encoding: Learning to relocalize in minutes using RGB and poses,” in
+Proc. CVPR, 2023, pp. 5044–5053, doi: 10.1109/cvpr52729.2023.00488.
+[32] S. Tang, S. Tang, A. Tagliasacchi, P. Tan, and Y. Furukawa, “NeuMap:
+Neural coordinate mapping by auto-transdecoder for camera localization,”
+in Proc. CVPR, 2023, pp. 929–939, doi: 10.1109/cvpr52729.2023.00096.
+[33] F. Wang, X. Jiang, S. Galliani, C. Vogel, and M. Pollefeys, “GLACE:
+Global local accelerated coordinate encoding,” in Proc. CVPR, 2024, pp.
+21 562–21 571, doi: 10.1109/cvpr52733.2024.02037.
+[34] V. Panek, Z. Kukelova, and T. Sattler, “MeshLoc: Mesh-based visual
+localization,” in Proc. ECCV, 2022, pp. 589–609, doi: 10.1007/978-3-0
+31-20047-2_34.
+[35] L. Yen-Chen, P. Florence, J. T. Barron, A. Rodriguez, P. Isola, and T.-Y.
+Lin, “iNeRF: Inverting neural radiance fields for pose estimation,” in
+Proc. IEEE/RSJ IROS, 2021, pp. 1323–1330, doi: 10.1109/iros51168.20
+21.9636708.
+[36] S. Chen, Y. Bhalgat, X. Li, J. Bian, K. Li, Z. Wang, and V. A. Prisacariu,
+“Neural refinement for absolute pose regression with feature synthesis,”
+in Proc. CVPR, 2024, pp. 20 987–20 996, doi: 10.1109/cvpr52733.2024
+.01983.
+[37] Q. Zhou, M. Maximov, O. Litany, and L. Leal-Taixé, “The NeRFect
+match: Exploring NeRF features for visual localization,” in Proc. ECCV,
+2024, pp. 108–127, doi: 10.1007/978-3-031-72691-0_7.
+[38] B. Zhao, L. Yang, M. Mao, H. Bao, and Z. Cui, “PNeRFLoc: Visual
+localization with point-based neural radiance fields,” in Proc. AAAI Conf.
+Artif. Intell., 2024, pp. 7450–7459, doi: 10.1609/aaai.v38i7.28576.
+[39] J. Wang and S.-H. Kong, “LoD-GS: Robust and lightweight Gaussian
+Splatting SLAM for real-time volumetric scene reconstruction,” IEEE
+Robot. Autom. Lett., vol. 11, no. 6, pp. 7668–7675, 2026, doi: 10.1109/
+LRA.2026.3686600.
+[40] T. Lu, M. Yu, L. Xu, Y. Xiangli, L. Wang, D. Lin, and B. Dai, “Scaffold-
+GS: Structured 3D Gaussians for view-adaptive rendering,” in Proc.
+CVPR, 2024, pp. 20 654–20 664, doi: 10.1109/CVPR52733.2024.01952.
+[41] A. Guédon and V. Lepetit, “SuGaR: Surface-aligned Gaussian splatting
+for efficient 3D mesh reconstruction and high-quality mesh rendering,”
+in Proc. CVPR, 2024, pp. 5354–5363, doi: 10.1109/CVPR52733.2024.0
+0512.
+[42] Z. Yu, T. Sattler, and A. Geiger, “Gaussian opacity fields: Efficient
+adaptive surface reconstruction in unbounded scenes,” ACM Trans.
+Graph., vol. 43, no. 6, pp. 271:1–271:13, 2024, doi: 10.1145/3687937.
+[43] Y. Fu, S. Liu, A. Kulkarni, J. Kautz, A. A. Efros, and X. Wang,
+“COLMAP-free 3D Gaussian splatting,” in Proc. CVPR, 2024, pp. 20 796–
+20 805, doi: 10.1109/CVPR52733.2024.01965.
+[44] A. Meuleman, L. Franke, B. Zhestiankin, C. Montemagni, and G. Dret-
+takis, “Immediate 3D Gaussian Splat reconstruction of unordered input
+with global consistency,” in ACM SIGGRAPH Conference Papers, 2026,
+doi: 10.1145/3799902.3811167.
+[45] X. Zhang, T. Wang, F. Xu, X. Wang, and Z. Zhan, “LSGS-Loc: Toward
+robust 3DGS-based visual localization for large-scale UAV scenarios,”
+IEEE Robot. Autom. Lett., vol. 11, no. 10, pp. 11 086–11 093, 2026, doi:
+10.1109/LRA.2026.3723321.
+[46] H. Tao, B. Liu, G. Chen, F. Tang, L. He, and H. Zhang, “Hierarchical
+visual relocalization with nearest view synthesis from Feature Gaussian
+Splatting,” in Proc. CVPR, 2026, pp. 40 981–40 991. [Online]. Available:
+https://openaccess.thecvf.com/content/CVPR2026/papers/Tao_Hierarch
+ical_Visual_Relocalization_with_Nearest_View_Synthesis_from_Featur
+e_Gaussian_CVPR_2026_paper.pdf
+[47] D. Kim and I.-G. Kim, “LEGS: Visual localization enhanced by 3D
+Gaussian Splatting,” J. Imaging, vol. 12, no. 2, p. 84, 2026, doi: 10.339
+0/jimaging12020084.
+[48] G. Sidorov, M. Mohrat, D. Gridusov, R. Rakhimov, and S. Kolyubin,
+“GSplatLoc: Grounding keypoint descriptors into 3D Gaussian Splatting
+for improved visual localization,” in Proc. IEEE/RSJ IROS, 2025, pp.
+12 601–12 607, doi: 10.1109/IROS60139.2025.11246406.
+[49] F. Khatib, D. Moran, G. Trostianetsky, Y. Kasten, M. Galun, and
+R. Basri, “Generalizable visual localization for Gaussian Splatting scene
+representations,” in Proc. IEEE/CVF ICCVW, 2025, pp. 178–189, doi:
+10.1109/iccvw69036.2025.00025.
+[50] Z. Li, S. Deng, L. Tang, and J. Ma, “Efficient sparse-to-dense visual
+localization via compact Gaussian scene representation and accelerated
+dense pose estimation,” IEEE/CAA J. Autom. Sinica, 2026, in press;
+author manuscript. [Online]. Available: https://arxiv.org/abs/2605.17777
+[51] K. Yang, W. Fang, Y. Zhao, and N. Deng, “Iteratively reweighted midpoint
+method for fast multiple view triangulation,” IEEE Robot. Autom. Lett.,
+vol. 4, no. 2, pp. 708–715, 2019, doi: 10.1109/LRA.2019.2893022.
+[52] T. Sattler, B. Leibe, and L. Kobbelt, “Improving image-based localization
+by active correspondence search,” in Proc. ECCV, 2012, pp. 752–765,
+doi: 10.1007/978-3-642-33718-5_54.
+[53] P.-E. Sarlin, A. Unagar, M. Larsson, H. Germain, C. Toft, V. Larsson,
+M. Pollefeys, V. Lepetit, L. Hammarstrand, F. Kahl, and T. Sattler, “Back
+to the feature: Learning robust camera localization from pixels to pose,” in
+Proc. CVPR, 2021, pp. 3247–3257, doi: 10.1109/cvpr46437.2021.00326.
+[54] S. Chen, X. Li, Z. Wang, and V. A. Prisacariu, “DFNet: Enhance absolute
+pose regression with direct feature matching,” in Proc. ECCV, 2022, pp.
+1–17, doi: 10.1007/978-3-031-20080-9_1.
+[55] J. Lin, J. Gu, B. Wu, L. Fan, R. Chen, L. Liu, and J. Ye, “Learning
+neural volumetric pose features for camera localization,” in Proc. ECCV,
+2024, pp. 198–214, doi: 10.1007/978-3-031-72995-9_12.
+[56] M. Pietrantoni, G. Csurka, and T. Sattler, “Gaussian Splatting feature
+fields for (privacy-preserving) visual localization,” in Proc. CVPR, 2025,
+pp. 1082–1092, doi: 10.1109/cvpr52734.2025.00109.
+[57] A. Torii, R. Arandjelovic, J. Sivic, M. Okutomi, and T. Pajdla, “24/7 place
+recognition by view synthesis,” in Proc. CVPR, 2015, pp. 1808–1817,
+doi: 10.1109/cvpr.2015.7298790.
+[58] J. Shotton, B. Glocker, C. Zach, S. Izadi, A. Criminisi, and A. Fitzgibbon,
+“Scene coordinate regression forests for camera relocalization in RGB-D
+images,” in Proc. CVPR, 2013, pp. 2930–2937, doi: 10.1109/cvpr.2013.
+377.
+[59] J. Valentin, A. Dai, M. Nießner, P. Kohli, P. Torr, S. Izadi, and C. Keskin,
+“Learning to navigate the energy landscape,” in Proc. 3DV, 2016, pp.
+323–332, doi: 10.1109/3DV.2016.41.
+[60] E. Brachmann, M. Humenberger, C. Rother, and T. Sattler, “On the limits
+of pseudo ground truth in visual camera re-localisation,” in Proc. ICCV,
+2021, pp. 6218–6228, doi: 10.1109/iccv48922.2021.00616.
+[61] G. Potje, F. Cadar, A. Araujo, R. Martins, and E. R. Nascimento, “XFeat:
+Accelerated features for lightweight image matching,” in Proc. CVPR,
+2024, pp. 2682–2691, doi: 10.1109/CVPR52733.2024.00259.
+[62] M. Tyszkiewicz, P. Fua, and E. Trulls, “DISK: Learning local features
+with policy gradient,” in Adv. Neural Inf. Process. Syst., vol. 33, 2020,
+pp. 14 254–14 265. [Online]. Available: https://proceedings.neurips.cc/p
+aper/2020/hash/a42a596fc71e17828440030074d15e74-Abstract.html
+[63] D. G. Lowe, “Distinctive image features from scale-invariant keypoints,”
+Int. J. Comput. Vis., vol. 60, no. 2, pp. 91–110, 2004, doi: 10.1023/B:
+VISI.0000029664.99615.94.
+[64] XGRIDS, “Lixel L2 Pro User Manual: Appendix, specifications.”
+[Online]. Available: https://docs.xgrids.com/en-us/03-lixel-l/01-lixel-l
+2-pro/v2.4.0/07-appendix.html
+[65] T. Schöps, J. L. Schönberger, S. Galliani, T. Sattler, K. Schindler,
+M. Pollefeys, and A. Geiger, “A multi-view stereo benchmark with
+high-resolution images and multi-camera videos,” in Proc. CVPR, 2017,
+pp. 3260–3269, doi: 10.1109/CVPR.2017.272.
+[66] P.-E. Sarlin, M. Dusmanu, J. L. Schönberger, P. Speciale, L. Gruber,
+V. Larsson, O. Miksik, and M. Pollefeys, “LaMAR: Benchmarking
+localization and mapping for augmented reality,” in Proc. ECCV, 2022,
+pp. 686–704, doi: 10.1007/978-3-031-20071-7_40.
+[67] Z. Teed, L. Lipson, and J. Deng, “Deep patch visual odometry,” in
+Adv. Neural Inf. Process. Syst., vol. 36, 2023, pp. 39 033–39 051, doi:
+10.52202/075280-1696.

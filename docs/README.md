@@ -44,14 +44,14 @@
       <span class="dpr-home-dashboard-kicker">2026-12-12 ~ 2026-12-21</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 4 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 20 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>4</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>3 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>6</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>14</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-21 02:53:33 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-21 03:17:12 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -62,9 +62,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>本期完成4篇速读，聚焦机器人定位、建图与路径规划，列出的3篇均获7.0/10。</p>
-<p>最值得看的是3D高斯泼溅支持几何的视觉定位，以及异构机器人共享语义地图导航，均指向复杂环境下的感知—导航协同。</p>
-<p>普通读者可先读这两篇的摘要与实验图，再按室内多层或跨机器人场景选读TTRG-Planner。</p>
+<p>本期汇总20篇论文（精读6篇、速读14篇），聚焦森林等复杂环境下的视觉里程计与多会话建图重定位。</p>
+<p>最值得看的是《MonoS6VO》用Mamba实现森林场景高效单目视觉里程计，以及《CROSS 2》针对环境变化的多会话地图构建与鲁棒重定位（均9.0分）；速读中事件-惯性里程计DEMO和基于世界-动作模型的视觉导航LARO也值得关注。</p>
+<p>普通读者可先从这两篇精读入手，了解“视觉里程计+变化鲁棒重定位”如何支撑户外长期自主导航，再按兴趣延伸至速读中的导航规划方向。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -73,12 +73,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">0 篇</strong>
+    <strong class="dpr-home-dashboard-count">6 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MonoS6VO: Efficient Mamba-Based Monocular Visual Odometry for Forest Environments">MonoS6VO: Efficient Mamba-Based Monocular Visual Odometry for Forest Environments</span></li><li><span class="dpr-home-dashboard-paper-title" title="CROSS 2: Multi-Session Mapping with Change-Robust Relocalization">CROSS 2: Multi-Session Mapping with Change-Robust Relocalization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Coop3rSLAM: Infrastructure-less Cooperative SLAM with Feed-forward 3D Reconstruction Priors">Coop3rSLAM: Infrastructure-less Cooperative SLAM with Feed-forward 3D Reconstruction Priors</span></li></ul>
   </div>
-
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>6</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -86,12 +86,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">4 篇</strong>
+    <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Observation-Supported Geometry for Visual Localization with 3D Gaussian Splatting">Observation-Supported Geometry for Visual Localization with 3D Gaussian Splatting</span></li><li><span class="dpr-home-dashboard-paper-title" title="SemBridge: Shared Semantic Mapping for Navigation across Heterogeneous Robots">SemBridge: Shared Semantic Mapping for Navigation across Heterogeneous Robots</span></li><li><span class="dpr-home-dashboard-paper-title" title="TTRG-Planner: A Robust Multi-Story Global Path Planner">TTRG-Planner: A Robust Multi-Story Global Path Planner</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="DEMO: Deep patch proposal network and multi-factor optimization for event-inertial odometry">DEMO: Deep patch proposal network and multi-factor optimization for event-inertial odometry</span></li><li><span class="dpr-home-dashboard-paper-title" title="Plann3r: Predicting Planning Costs Grounded in 3D">Plann3r: Predicting Planning Costs Grounded in 3D</span></li><li><span class="dpr-home-dashboard-paper-title" title="LARO: Look-Ahead and Roll-Out with a Dual-Mode World-Action Model for Visual Navigation">LARO: Look-Ahead and Roll-Out with a Dual-Mode World-Action Model for Visual Navigation</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>2</strong></span><span class="dpr-home-dashboard-tag">robot-nav <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">d-slam <strong>9</strong></span><span class="dpr-home-dashboard-tag">robot-nav <strong>5</strong></span></div>
 </section>
 </div>
 

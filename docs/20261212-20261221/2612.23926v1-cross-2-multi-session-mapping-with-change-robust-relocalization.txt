@@ -1,0 +1,4459 @@
+CROSS 2: Multi-Session Mapping
+with Change-Robust Relocalization
+Jiaming Wang∗, Jizhuo Chen∗, Zhiwei Xue∗, Volodymyr Shcherbyna†, Linh Kästner† and Harold Soh∗
+∗National University of Singapore
+†Singapore Management University
+Night
+Winter
+Summer
+New bedding
+Reversed route
+robot light off
+robot light on
+8 months apart
+14 months apart
+curtains open
+rendered
+Map
+Query
+CROSS 2
+final error
+0.13 m
+0.05 m
+0.11 m
+0.20 m
+0.29 m
+0.05 m
+CROSS 2 PnP
+32–34 m
+ORB-SLAM3
+RTAB-Map
+VGGT-
+SLAM 2.0
+6.1 m
+1
+2
+1
+2
+Fig. 1. CROSS 2 relocalizes a robot in a stored map at night, across seasons, after indoor change and from the opposite direction, in trials where
+feature-based systems and VGGT-SLAM 2.0 fail. Each column is a 10 s trial that starts without a pose: a map frame of the same place (top) and a frame of
+the trial (bottom). Columns 1–4: ROVER, mapped in September; 5: OpenLORIS; 6: rendered and driven in reverse (➊and ➋mark the same points). The rows
+below give the final position error of monocular CROSS 2 and the outcome of each baseline: blue, correct; orange, wrong; ×, no pose. CROSS 2 PnP is
+CROSS 2 with the feature matching and PnP of CROSS. Over all trials of these sessions, CROSS 2 succeeds in 89–97% per session, CROSS 2 PnP in 8–89%,
+ORB-SLAM3 and RTAB-Map in 0–68%, and VGGT-SLAM 2.0 in 0–42%.
+Abstract—Relocalization that is robust to changes in illu-
+mination, season and scene layout enables map reuse across
+sessions and rapid recovery from tracking failures, such as those
+caused by sensor outages or textureless environments. We present
+CROSS 2, a multi-session mapping system that builds on CROSS,
+a topological memory that maintains multiple pose hypotheses
+in SE(3) and filters them over time. CROSS 2 estimates relative
+poses with VGGT-X, a geometric foundation model that we
+fine-tune for cross-session registration and covisibility prediction,
+recovers the metric scale of each forward pass from onboard
+measurements, and verifies each registration statistically before
+it enters the map. The model proposes registrations where
+conventional feature matching fails, and temporal verification,
+which accepts a registration only after it is consistent with the
+robot’s motion and the map, removes most of its confident errors
+in perceptually aliased environments. On ROVER, across 14
+months and at night, CROSS 2 with odometry relocalizes in
+95–96% of the trials, compared with 76% with feature matching
+in the same system, 53% for CROSS and at most 33% for other
+SLAM systems, and over all real datasets 94–96% of the poses it
+returns are correct. It also ends every mapping run with one map,
+whereas nearly half of the ORB-SLAM3 maps become fragmented
+or fail. In a real robot experiment with a quadruped that mapped
+1.5 km of indoor and outdoor routes, it relocalizes in 96–99.5%
+of 207 trials. Project website https://jiaming.im/CROSS/.
+I. INTRODUCTION
+In this work, we focus on the problem of relocalization:
+the ability to estimate a robot’s pose in an existing map
+from its current observations. Relocalization is critical to
+real-world robots for three reasons. First, it enables rapid
+recovery from tracking failures caused by sharp turns, texture-
+less environments, or sensor outages. Without such recovery,
+a mapping session may fragment into disconnected maps.
+Second, relocalization in previously mapped regions enables
+loop closure, correcting accumulated drift and improving
+map accuracy [7]. Third, relocalization robust to changes in
+illumination, objects, and seasons enables map reuse across
+sessions, which is essential for long-term robotic deployment
+in ever-changing environments [11, 66].
+Existing SLAM systems struggle to achieve high relocal-
+ization success under substantial appearance changes. Feature-
+based systems [9, 30] relocalize by matching local features
+against retrieved keyframes, but such matching often fails
+under appearance changes, such as day-to-night transitions
+(Fig. 5a). Recent geometric foundation models [70, 71] are
+considerably more robust to appearance changes, enabling
+arXiv:2612.23926v1  [cs.RO]  15 Dec 2026
+
+
+SLAM systems built upon them [10, 40, 65] to register views
+where conventional feature matching fails. However, reliably
+distinguishing correct from incorrect registrations remains chal-
+lenging for these methods. In our experiments, LingBot-Map,
+which accepts every registration predicted by its foundation
+model, frequently returns incorrect poses. In contrast, VGGT-
+SLAM 2.0 and AMB3R-SLAM employ stringent verification
+criteria that maintain high precision but reject many valid
+registrations, and loosening their acceptance thresholds adds
+few correct poses (Sec. V-D). Thus, existing systems fail to
+fully translate the robustness of geometric foundation models
+into reliable relocalization.
+In this paper, we present CROSS 2 (Fig. 2), a topological
+mapping system capable of robust relocalization even under
+severe appearance changes. It builds on CROSS [66], which
+generates pose hypotheses from keyframes retrieved via place
+recognition [2] and accepts them only after establishing
+temporal consistency with the robot’s motion. However, CROSS
+relies on local feature matching and PnP for relative pose
+estimation, inheriting their sensitivity to appearance changes.
+We therefore replace the feature-based pose estimator with
+a geometric foundation model. This replacement raises three
+challenges: (a) the model predicts relative poses even between
+images with no visual overlap, (b) it can produce confidently
+incorrect predictions in perceptually aliased places, and (c) its
+predicted poses are only defined up to an arbitrary scale.
+We address these challenges by (i) developing VGGT-X
+upon VGGT-Ω[71] through training with hard negatives
+and introducing a covisibility prediction head (Secs. IV-C
+and IV-D), (ii) statistically verifying pose hypotheses before
+incorporating them into the map (Sec. IV-F), and (iii) recovering
+metric scale from physical measurements available to the robot:
+RGB-D depth, the stereo baseline, or, for monocular cameras,
+motion estimates from odometry or an IMU together with the
+relative poses stored in the map (Sec. IV-E).
+Three insights underlie this design. First, a geometric
+foundation model and temporal verification complement each
+other. The model proposes registrations where feature matching
+finds too few correspondences, and the verification rejects
+its confident errors, which acceptance thresholds on single
+registrations do not separate reliably from correct registrations,
+by judging each registration against the robot’s motion and
+the map over later observations. Second, the relative poses
+that one forward pass predicts share a single scale, so one
+metric measurement anywhere in the pass, such as measured
+depth, the stereo baseline, odometry, the stored map or an
+IMU, makes all of them metric. Third, the registration that
+relocalizes the robot also serves within a session. It closes
+loops between views of a place seen from different directions,
+and together with an IMU it keeps tracking through dark and
+textureless views where feature-based odometry loses track, so
+that a mapping session does not fragment.
+We evaluate CROSS 2 on two real multi-session datasets,
+OpenLORIS [55] and ROVER [53], on KITTI [22] for mapping,
+on SimChange, a rendered benchmark with controlled changes,
+and in a real robot experiment with a quadruped. We compare
+it with ORB-SLAM3, RTAB-Map, four SLAM systems built
+on geometric foundation models, the released CROSS, and
+CROSS 2 PnP, a control that differs from CROSS 2 only in its
+relative-pose estimator. On ROVER, CROSS 2 relocalizes in
+95–96% of the trials with odometry, compared with 76% for
+CROSS 2 PnP, 53% for CROSS and at most 33% for the other
+systems, and in the real robot experiment in 96–99.5% of the
+trials, compared with 87% for CROSS 2 PnP and at most 57%
+for the other systems. With a stereo or RGB-D camera, 94–96%
+of the poses it returns are correct, more than for ORB-SLAM3
+and RTAB-Map, and with odometry its trajectories deviate
+from metric scale by 0.8–0.9% on average. Within a session,
+it closes loops that CROSS 2 PnP misses, and it ends every
+mapping run with one map.
+We make the following contributions:
+• CROSS 2, a multi-session mapping system that uses a
+geometric foundation model as the relative-pose estimator
+of a change-robust topological memory, with metric scale
+for RGB-D, stereo, monocular and visual-inertial sensor
+configurations (Secs. IV-B and IV-E);
+• VGGT-X, a version of VGGT-Ωfine-tuned for cross-
+session registration with hard negatives and a calibrated
+covisibility head, and a statistically verified back end that
+rejects most of its confident errors before they enter the
+map (Secs. IV-C, IV-D and IV-F);
+• an evaluation on real and rendered multi-session data and
+in a real robot experiment, with analyses of which changes
+break which systems, why acceptance thresholds cannot
+replace temporal verification, and how relocalization
+affects loop closure and tracking failures within a session
+(Sec. V).
+The code, configurations, the VGGT-X weights and the
+benchmark results are publicly available.1 Two companion
+reports describe large-scale mapping with GPS and maps shared
+between cameras [67], and the deployment of the system with
+a remote GPU [68].
+II. RELATED WORK
+A. Relocalization in multi-session maps
+Multi-session SLAM systems keep the maps of earlier ses-
+sions and join a new session to them when they detect a revisit.
+ORB-SLAM3 stores sessions as separate maps of an atlas and
+merges them after a verified place-recognition detection [9, 18],
+and RTAB-Map links sessions through loop closures in its
+graph [29, 30]. Systems for several sessions or robots, such as
+maplab 2.0 [12] and Kimera-Multi [60], merge maps in the
+same way, and anchor nodes [28, 43] give each session its own
+reference frame until it is joined. All of them detect revisits with
+appearance-based retrieval [2, 3, 21] and estimate the relative
+pose from matched local features [15, 35, 37, 48, 49, 51],
+as does hierarchical localization [50]. Long-term localization
+benchmarks [52, 61] have shown that this matching step is
+the weak link under day–night and seasonal change: modern
+descriptors often retrieve the correct place [5, 38], but too few
+1https://github.com/jiaming-ai/CROSS
+
+
+Current view
+Stored map
+Right image
+One VGGT-X pass
+Metric scale
+CROSS belief
+covisibility
+I
+​
+c
+K
+​
+1
+0.57 A
+K
+​
+2
+0.45 A
+K
+​
+3
+0.19 C
+K
+​
+4
+0.35 B
+K
+​
+5
+0.12
+K
+​
+6
+0.14
+I
+​
+c
+R
+Stereo
+used here
+baseline b
+or RGB-D
+measured depth
+or Mono
+odometry +
+map keyframe pair
+or Mono+IMU
+IMU + learned depth
+Two places fit
+look-alike
+hallway ends
+ground truth
+Next pass
+fits only A
+prior
+in-pass
+posterior
+χ2
+A joins
+the map
+K
+​
+1,2
+K
+​
+3
+K
+​
+4
+K
+​
+5
+K
+​
+6
+I
+​
+c
+I
+​
+c
+R
+ A
+K
+​
+1
+ A
+K
+​
+2
+ C
+K
+​
+3
+ B
+K
+​
+4
+K
+​
+5
+K
+​
+6
+A
+B
+C
+A
+B
+C
+A
+C
+top 6
+odometry
+Fig. 2. One VGGT-X pass registers the current view to six retrieved keyframes, onboard sensors recover its metric scale, and the belief maintains
+competing pose hypotheses until a subsequent pass confirms one. A real trial of stereo CROSS 2 (OpenLORIS home1-4 in the home1-1 map) that starts
+without a pose. At 0.5 s, the pass places Ic, the keyframes and the right image IR
+c in one frame (render with depth predicted for every view), and the stereo
+baseline fixes its scale (other modes: Fig. 3). K1 and K2 place Ic at the true place (A), and K4 and K3 at the far end of the same hallway, about 6 m away
+and facing the other way (B, C); K5 and K6 fall below the covisibility gate (dashed). Right: the belief at 0.5, 0.6 and 0.7 s, with disc area for weight and
+arrows for heading (the remaining weight keeps the session in its own frame). The subsequent pass supports only A, which passes the in-pass and posterior χ2
+tests (the prior test has no verdict before the session is linked to the map) and joins the map 0.15 m from the ground truth (black ring). Blue: CROSS 2 (light
+blue: earlier frames); orange: metric scale; gray: the stored map and the parts kept from CROSS; steel: depth.
+local features match to compute a pose. Experience-based
+navigation [11] addresses this problem by storing several
+appearances of each place, which requires visiting each place
+under each condition first.
+Topological systems instead accumulate place recognition
+over time, by matching image sequences [45] or with a
+Bayesian filter over discrete places or route positions [13,
+39, 58, 78]. This filtering suppresses single wrong matches,
+but it yields a place instead of a metric pose. CROSS [66]
+carries the temporal filtering of topological systems over to
+continuous SE(3) pose hypotheses, but it still estimates the
+poses from local features. We keep this filter, add statistical
+tests, estimate the poses with a geometric foundation model
+and measure their scale with onboard sensors.
+B. Geometric foundation models and SLAM
+DUSt3R [73] regresses pointmaps for an image pair, and
+MASt3R [33] adds dense matching features. VGGT [70]
+extends this regression from pairs to many views and predicts
+their cameras, depth and points in one pass, and π3 [75],
+MapAnything [26], Depth Anything 3 [34] and VGGT-Ω[71]
+extend this line of work, while CUT3R [72] and Spann3R [63]
+process a video frame by frame. Most of these models predict
+geometry up to an unknown scale per inference, whereas
+some, such as MapAnything and the metric models of Depth
+Anything 3, predict a scale learned from their training data.
+Several SLAM systems build on these models. MASt3R-
+SLAM [46] tracks and closes loops with MASt3R, VGGT-
+SLAM [41] aligns VGGT submaps on the SL(4) manifold,
+and its successor VGGT-SLAM 2.0 [40] runs in real time, while
+VGGT-Long [14] chains submaps over kilometre-scale drives.
+LingBot-Map [10] instead streams frames through a transformer
+with a geometric context window, and AMB3R-SLAM [65],
+introduced with the metric-scale AMB3R model [64], runs
+Depth Anything 3 models in its released code. These systems
+target the accuracy and completeness of a single session, and
+they accept a registration after a single check or, like LingBot-
+Map, without one. Closer to our task, Reloc3r [16] and map-free
+relocalization [4] estimate the pose of a query relative to one
+or a few reference images, but without a persistent map. In
+contrast, we use a geometric foundation model as the relative-
+pose estimator of a persistent map, take its metric scale from
+relations that the robot measures, and rely on the belief and
+the back end to reject wrong registrations.
+C. Rejecting wrong associations
+A single wrong loop closure can bend an entire map. Robust
+back ends therefore reject such closures inside or around the
+optimization, for instance with switchable constraints [57],
+max-mixtures [47], RRR [31], pairwise consistency maximiza-
+tion [42] or graduated non-convexity [79]. Learned front ends
+also produce such closures. Learned matchers can be misled by
+perceptually aliased structures [8], and a geometric foundation
+model returns a plausible pose even for images of two different
+places. Instead of judging each closure once, CROSS delays
+commitment until a hypothesis has remained consistent with
+the motion, and CROSS 2 adds χ2 tests against the odometry,
+against the other references of the same pass and against the
+optimized graph, all with one calibrated noise model. In our
+experience, such tests only work after the noise model has
+been calibrated (Sec. IV-F).
+
+
+III. PROBLEM STATEMENT
+We consider a robot that maintains a memory M =
+{Kk}N
+k=1 of past observations. Each keyframe Kk stores an
+image and its pose TW Kk ∈SE(3) in a map frame W.
+The keyframes come from earlier sessions or from earlier
+in the current session. Starting from an unknown pose, the
+robot records images and, depending on its sensors, depth, the
+images of a second camera, odometry or inertial measurements,
+which we collect up to time t in Z1:t. A relocalization system
+estimates the pose of the current camera c in the map frame
+or reports it as unknown,
+ˆTW c = f(M, Z1:t) ∈SE(3) ∪{∅}.
+(1)
+A returned pose is correct if its position lies within a distance
+δ of the true one. We measure success, the share of trials that
+end with a correct pose, and precision, the share of returned
+poses that are correct. Since an incorrect pose corrupts the map
+and any plans built on it, we seek high success at a precision
+at least comparable to that of feature-based systems.
+Unlike visual place recognition (VPR) [38], which only
+decides which stored image shows the current place, relocaliza-
+tion returns a metric pose that can directly correct the tracking
+or close a loop. Given a keyframe Kk that overlaps the current
+view, the pose follows as TW c = TW KkTKkc, and the core
+of the problem is to estimate the relative pose TKkc under
+environmental change and to decide when to trust it.
+Most SLAM systems prioritize tracking accuracy, with
+relatively limited relocalization capabilities [69]. To avoid
+incorrect pose estimates, they reject many valid revisits,
+resulting in low relocalization success (Table II). This not
+only limits map reuse across sessions but also hinders recovery
+from tracking failures, such as in textureless environments,
+under poor illumination, or after sensor outages, leading
+to fragmented maps. We study relocalization that achieves
+both high success and high precision, even under substantial
+environmental changes such as changes in illumination, object
+arrangements, or seasons. Such relocalization enables reliable
+map reuse across sessions and rapid recovery from temporary
+tracking failures or sensor outages within a session, preventing
+map fragmentation.
+IV. METHOD
+Fig. 2 gives an overview of CROSS 2. We first summarize
+CROSS (Sec. IV-A) and then describe the components shared
+by all sensor modes: how one forward pass of VGGT-X yields
+relative poses (Sec. IV-B), how we estimate whether a retrieved
+keyframe overlaps the current view (Sec. IV-C), and how we
+fine-tune the model for registration across sessions (Sec. IV-D).
+Section IV-E explains how each sensor mode makes the poses
+metric, and Sec. IV-F describes the verified back end.
+A. Background: CROSS
+CROSS [66] stores a sparse graph of keyframes, each with
+an image, a global descriptor and a pose, and represents the
+robot pose xt ∈SE(3) as a Gaussian mixture in the tangent
+space. Each mixture component is a hypothesis, a trajectory
+branch consistent with the sensor observations so far. At each
+frame, the mixture is propagated with the odometry increment.
+At an observation, CROSS retrieves candidate map keyframes
+{Ki} with a BoQ descriptor [2] and estimates for each one the
+pose TKic of the current camera c together with a confidence
+ci. Composing TKic with the pose of the keyframe yields pose
+proposals, which are clustered and fused with the propagated
+mixture, and a proposal far from all components spawns a new
+hypothesis. The confidences also set the measurement noise
+and decide when the current frame becomes a new keyframe.
+A hypothesis that remains more likely than the tracked one
+over several observations is accepted as a relocalization or
+a loop closure, after which pose-graph optimization (PGO)
+merges the branches and updates the map. The components
+after the relative-pose estimator use only TKic and ci, whatever
+produced them. In CROSS, they come from XFeat features [48]
+matched by LightGlue [35], lifted to 3-D with the depth of
+the keyframe and solved by EPnP [32] in RANSAC [19],
+with ci derived from the inlier count. Under substantial
+appearance change these matches become scarce, so the belief
+receives no proposal at the true place. CROSS 2 replaces this
+estimator (Secs. IV-B and IV-E) and adds the verified back end
+(Sec. IV-F). We keep the PnP estimator as a control: CROSS 2
+PnP denotes the original estimator combined with the new
+back end, which also includes the changes to the belief and
+retrieval described in a companion report [67].
+B. Relative poses from one forward pass
+VGGT-Ω[71] maps a set of S images to camera-to-world
+poses ˆXs ∈SE(3) and depth maps ˆDs, s = 0, . . . , S −1,
+which are expressed in one coordinate frame chosen by the
+model. For two views a and b of the same pass,
+ˆX−1
+a
+ˆXb =
+[︃Rab
+tab/s⋆
+0
+1
+]︃
+,
+(2)
+where (Rab, tab) is the metric relative pose and s⋆> 0 is a
+scale shared by all views of the pass. As a result, rotations can
+be used directly, and a single metric length anywhere in the
+pass determines all translations. However, the scale depends
+on the content of the pass and can change from one pass to
+the next, so if we registered the current view to each keyframe
+in a separate pass, each relative pose would have a different
+scale.
+We therefore register all keyframes jointly. An observation
+builds one pass (Fig. 3), in which the current image Ic comes
+first and serves as the reference view. It is followed by up to
+B = 6 retrieved keyframes, in retrieval order, and then by the
+views that a sensor mode adds to measure the scale (Sec. IV-E).
+After the pass, we rescale all camera centres about Ic by the
+metric scale ˆs of the pass, which gives poses ˜Xs, and we take
+TKic = ˜X−1
+Ki
+˜Xc
+(3)
+as the metric measurement of keyframe i.
+The joint registration has a second benefit: the pass also
+predicts the relative poses among the keyframes. The back
+end compares these predictions with the map to reject wrong
+
+
+references (Sec. IV-F), and a monocular camera uses them to
+recover the scale (Sec. IV-E). We use six keyframes per pass
+because four reduced the localization recall in the OpenLORIS
+corridor (Sec. V-I), and each additional image adds computation
+time.
+C. Covisibility
+CROSS uses the number of PnP inliers as a confidence to
+weight measurements, to decide when the current view becomes
+a keyframe and to accumulate evidence for a hypothesis. A
+geometric foundation model, however, returns a pose for any
+two images, whether they overlap or not, and therefore requires
+a different confidence measure. A first score uses only the
+predictions of the pass. For keyframe i, we unproject a grid Gi
+of confident pixels with the predicted depth ˆDi, transform the
+resulting points xp into the current camera with the predicted
+relative pose, and compute the fraction of points that project
+inside the image I with a depth consistent with the prediction
+for the current view,
+ci =
+1
+|Gi|
+∑︂
+p∈Gi
+⊮
+[︂
+up ∈I ∧⃓⃓zc(xp)−ˆDc(up)⃓⃓≤ϵ ˆDc(up)
+]︂
+,
+(4)
+where up = πc(xp) is the projection and zc the depth in the
+current camera. This score plays the role of the PnP inlier ratio
+and does not require metric scale. It is low when the keyframe
+shows a different part of the scene, and also when the model
+registered the two views inconsistently.
+The geometric score, however, requires the depth head for
+every keyframe, which costs time, and in our offline tests it
+separated overlapping from non-overlapping pairs less well
+than a learned score. We therefore add a lightweight covisibility
+head to the model, which maps the camera and register tokens
+of each view to an embedding and scores pairs of embeddings
+with a symmetric MLP. We train the head on the symmetric
+overlap of two views (Sec. IV-D), which differs from the one-
+way score for which the thresholds of CROSS were tuned.
+Used directly, its probabilities are compressed outdoors, so
+fewer references pass the gate and relocalization success on
+ROVER drops (Sec. V-I). We therefore map its output onto the
+expected geometric score with isotonic regression [80], fitted
+on held-out training windows, and keep the thresholds of the
+geometric score. With the calibrated head, the pass no longer
+needs the depth head for the keyframes. A keyframe is used
+as a reference if ci exceeds a gate, the current view becomes
+a keyframe if no reference reaches a higher overlap, and a
+pass with two strongly covisible references counts as additional
+evidence for its hypothesis, so that a short but clear overlap
+can relocalize the robot quickly. Section A lists the thresholds.
+D. VGGT-X: fine-tuning VGGT-Ωfor cross-session registration
+Relocalization requires two abilities that the released VGGT-
+Ωlacks: registering a query to keyframes recorded under
+another condition, for example a night image to day keyframes,
+and recognizing when a retrieved keyframe shows a different
+place. On cross-session pairs of OpenLORIS, for example, its
+pose accuracy is low (Table V), likely because its training
+windows mostly contain views from a single session. We fine-
+tune the model for both tasks, while preserving the single-
+session accuracy that mapping requires, and call the result
+VGGT-X.
+Cross-session windows. We treat sessions of the same place
+that share one world frame as separate sequences, for example
+the day, night and season variants of TartanAir [74], the
+weather variants of Virtual KITTI 2 [6], the reference and
+query recordings of Map-free [4], and segments of indoor
+scans. A cross-session training window contains a query frame
+from one session and frames of the same place from other
+sessions, with nearby cameras and similar viewing directions.
+In some windows, all references come from a single distant
+place instead, which simulates a wrong retrieval. The training
+data comprise 22 public datasets, and the benchmark datasets
+and eleven further evaluation sets are held out.
+Hard negatives. To teach the model that visually similar
+places need not overlap, we replace some frames of a window
+by small groups of frames from another place. Half of these
+groups are hard negatives, taken from the places whose global
+descriptor, computed with the image encoder of the model, is
+closest to that of the query, which approximates the perceptually
+aliased places that retrieval proposes at test time. We insert
+negatives in groups because a single negative can be identified
+without comparing views, as the only frame that matches
+nothing else. The covisibility label of a pair is the fraction of
+one view that reprojects into the other with consistent depth,
+symmetrized with the minimum and set to zero for different
+places.
+Preserving single-session accuracy. When we fine-tuned
+all transformer blocks on this mixture, cross-session accuracy
+improved, but single-session pose accuracy on ETH3D [54]
+dropped substantially (Sec. V-I). We prevent this catastrophic
+forgetting with three measures. First, we freeze the image
+encoder and the early transformer blocks and distil the outputs
+of the released model. Second, we rescale the ground-truth
+depth of each window to the gauge of the model before
+computing the loss, because the depth unit of the released
+model differs between datasets and an unaligned loss distorts
+it. Third, we blend the fine-tuned weights with the released
+ones, following WiSE-FT [77], which provides a smooth trade-
+off between cross-session and single-session accuracy. The
+resulting model retains the accuracy of the released model on
+held-out single-session data and registers views across sessions
+more reliably (Table V). Section A lists the training stages and
+data.
+E. Metric scale in each sensor mode
+Following Equation (2), each sensor mode adds to the pass
+the views that carry an onboard metric measurement (Table I
+and Fig. 3). CROSS 2 supports five modes: an RGB-D, a stereo
+or a monocular camera with robot odometry, and a stereo or
+a monocular camera with an IMU instead of odometry. Each
+mode also obtains its motion between observations from a
+local source, such as wheel or leg odometry, a stereo-inertial
+odometry like Basalt [62], or, with an IMU, the window graph
+
+
+TABLE I
+SENSOR MODES OF CROSS 2. VIEWS IN THE VGGT-X PASS BESIDES THE
+CURRENT IMAGE Ic AND UP TO SIX RETRIEVED KEYFRAMES, AND THE
+SOURCE OF THE METRIC SCALE. IR
+c : RIGHT IMAGE; Iprev: IMAGE OF THE
+PREVIOUS OBSERVATION; Im, Ikf : LAST MEASURED FRAME AND
+KEYFRAME OF THE WINDOW GRAPH. THE INERTIAL MODES SCORE
+COVISIBILITY GEOMETRICALLY, THE OTHERS WITH THE CALIBRATED HEAD.
+mode
+added views
+metric scale
+RGB-D + odom.
+–
+measured depth of Ic
+stereo + odom.
+IR
+c
+stereo baseline
+mono + odom.
+Iprev
+odometry, map keyframe pairs
+stereo + IMU
+Im, Ikf, IR
+c
+stereo depth, window graph
+mono + IMU
+Im, Ikf
+window graph, map keyframe pairs
+CROSS 2 PnP (RGB-D) PnP per keyframe, scaled by its depth
+retrieved map keyframes 
+–
+Every
+pass
+RGB-D
+Stereo
+Mono
+Mono
++IMU
+I
+​
+c
+K
+​
+1 K
+​
+6
+I
+​
+c
+​
+D^c
+D
+​
+c
+log
+=
+s^
+median log(D
+​/
+​)
+c D^c
+I
+​
+c
+I
+​
+c
+R
+baseline  = 6.4 cm
+b
+I
+​
+prev
+I
+​
+c
+odometry 0.17 m
+K
+​
+1
+K
+​
+6
+map keyframe pair 0.86 m
+I
+​
+kf
+I
+​
+m
+I
+​
+c
+IMU factor
+metric depth
+pass , scale 
+i
+eλ
+​
+i
+Fig. 3. Every pass holds the current view and up to six retrieved keyframes,
+and the sensor mode decides what fixes its metric scale. Each row shows
+the views that fix the scale in one mode and, in orange, the relation that sets it:
+measured against predicted depth (RGB-D); the calibrated baseline to the right
+image IR
+c (stereo); the odometry since the previous observation Iprev and the
+relative pose that the map stores for two retrieved keyframes (mono); and IMU
+factors between the frames of a window graph, in which learned metric depth
+observes the log-scale λi of each pass (mono + IMU). Light blue: earlier
+frames of the session; gray: map keyframes; steel: depth. Real OpenLORIS
+frames (Ic from home1-2; keyframes from home1-1, with ground-truth poses
+in place of a stored map); Iprev, Im and Ikf are the frames 0.17 m, 0.3 s
+and 2.1 s before Ic.
+of Sec. IV-E. When a pass yields no valid scale, it returns no
+measurement, and the belief performs a motion-only update,
+as CROSS does when PnP finds too few inliers.
+RGB-D. An RGB-D camera measures the scale directly. We
+run the pass on the colour images of the current view and the
+keyframes, and compare the predicted depth ˆDc of the current
+view with its measured depth Dc,
+ˆs = exp
+(︂
+med
+p∈Ω
+log Dc(p)
+ˆDc(p)
+)︂
+,
+(5)
+where Ωis the set of pixels with a valid depth measurement
+and a model confidence in the upper half. A view with too
+few such pixels yields no measurement. Since only the current
+view needs depth, the stored keyframes require only colour
+images. Moreover, PnP requires depth at its matched keypoints,
+whereas this estimate uses depth wherever the sensor provides
+it. The RGB-D mode thus processes the same images, depth
+and odometry as CROSS 2 PnP, with the same back end apart
+from the in-pass test, which requires a multi-view pass. The
+released code provides both RGB-D estimators.
+Stereo. A stereo camera provides a known baseline. Inferring
+the left and right images in separate passes would give them
+two incompatible gauges, so we place the right image IR
+c in
+the same pass as the left image and the keyframes. The ratio
+between the calibrated baseline trig and the predicted one then
+gives the scale,
+ˆs =
+∥trig∥
+∥trans( ˆX−1
+c
+ˆXcR)∥
+.
+(6)
+Because a misregistered right image still produces a ratio, we
+reject the pass when the predicted rotation or baseline direction
+between the two images disagrees with the calibration. A
+short baseline can also bias this ratio when the scene is far
+away. The back end therefore tracks the median ratio ρ of
+measured to odometry translations over short verified chains,
+and every VGGT-X mode divides the scale of later passes by
+ρ. The correction matters most for the short stereo baseline: on
+KITTI 06, for example, ρ converges to 0.82, and re-optimizing
+the map with corrected lengths reduced its error by about 40%.
+Monocular. A monocular camera provides no baseline, so
+we use pairs of views with a known metric translation, which
+we call anchors. Anchor j relates two views (aj, bj) of the
+pass by a known translation tj and yields the scale sample
+sj = ∥tj∥/∥trans( ˆX−1
+aj
+ˆXbj)∥. An odometry anchor adds the
+image of the previous observation to the pass, with the odometry
+since then as its translation. Because this pair spans only the
+short motion between two observations, its sample carries no
+accumulated odometry drift. Map anchors are pairs of retrieved
+keyframes with a relative pose stored in the map, which allows
+a relocalizing robot to recover the scale from the map itself.
+We fuse the samples robustly in log space, since scale errors
+are multiplicative,
+log ˆs = arg min
+ℓ
+∑︂
+j
+wj h(ℓ−log sj),
+(7)
+where h is the Huber loss [24] and the weight wj increases
+with the predicted baseline of the pair and decreases with its
+rotation error and with the deviation of log sj from the median.
+The spread of the samples inflates the translation noise of all
+measurements of the pass, so that a distant keyframe measured
+through an uncertain scale acts as a weak constraint.
+Map anchors fail in one characteristic way. A keyframe that
+overlaps no other view of the pass is placed at an arbitrary
+position, and all map anchors that involve it inherit this error,
+so they agree with each other on a wrong scale. On one
+OpenLORIS home sequence, for instance, the fused scale was
+about seven times too large, although the samples agreed
+closely. We therefore keep a map anchor only if its two
+keyframes overlap each other in both directions, a filter that
+
+
+improved monocular localization on our indoor validation
+queries (Table VI).
+With an IMU. Between relocalizations, a camera without
+odometry still requires metric motion. With an IMU, we
+estimate the scale of each pass jointly with the motion in
+a sliding-window factor graph over the most recent visual
+measurements. Each node i holds a rotation Ri, a position pi,
+a velocity vi and the log-scale λi (metres per model unit) of
+its pass, and the window also estimates gravity, the gyroscope
+and accelerometer biases, and a log-bias β of the learned depth
+prior. Each measurement pass contains the current frame, the
+last measured frame Im and a keyframe Ikf about 2 s older, and
+it contributes relative-pose factors between its views, expressed
+in the units of the pass,
+rab = e−λi R⊤
+a (pb −pa) −ˆtab,
+(8)
+so that each pass keeps its own gauge. IMU preintegration
+factors [20] connect consecutive nodes, and a frame that appears
+in two passes links their log-scales through the median ratio of
+its two predicted depth maps; we call this factor a gauge link.
+Since metric scale is only weakly observable from the IMU
+under insufficient motion excitation, metric depth anchors the
+log-scales. With a stereo camera, semi-global matching [23]
+of the current pair observes λi. With a monocular camera,
+learned metric depth observes λi +β, where the slowly drifting
+bias β absorbs the error of the learned model, which was off
+by a factor of 1.9 on ROVER. This depth can come from
+a metric-scale head trained on VGGT-X, which requires no
+additional network, or from a pretrained model such as Depth
+Anything 3 [34], which we use in our experiments. For stereo
+cameras, we use semi-global matching rather than the baseline
+predicted in the pass, because on KITTI the predicted baseline
+underestimated the scale by 12–33%, whereas semi-global
+matching remained within 4%.
+Two gates reject passes that are inconsistent with the IMU.
+The first compares the rotation of the pass with the integrated
+gyroscope. The second checks its translation against the IMU
+prediction, but only while the gyroscope has recently agreed
+with vision, so that the IMU overrules vision only while it is
+itself reliable. In the inertial modes, the passes of the back end
+keep the stereo pair (stereo) or add the latest metric motion
+of the graph as an odometry anchor next to the map anchors
+(monocular).
+F. A statistically verified back end
+Both estimators can return wrong poses in repetitive places.
+PnP typically fails by finding too few inliers, but repeated
+structures can produce a consistent set of wrong matches, and
+a geometric foundation model, in addition, returns a plausible
+pose with a high covisibility score for any perceptually aliased
+place. The temporal filtering of CROSS rejects many of these
+errors by requiring a hypothesis to remain more likely than the
+tracked one over several observations. However, in repetitive
+environments such as arcades and corridors, a wrong place
+can remain consistent with the motion for several steps, so
+we also test each visual edge before it enters the pose graph.
+The tests are independent of the estimator, and CROSS 2 PnP
+uses them as well, except for the in-pass test, which requires
+a multi-view pass. Each test compares the residual of an edge
+with its expected noise, so it can reject an incorrect edge only
+if this expected noise matches the actual error.
+A calibrated noise model. When we compared the standard
+deviations that the original back end assigned to its edges with
+their actual errors on rendered sequences with ground truth,
+the assigned values were 20 to 60 times too large. With such
+covariances, any measurement passes any test, and no true loop
+is significant enough to correct the graph. We therefore model
+the standard deviation of a visual edge as growing linearly
+with the distance d between its two views, σv = a + b d, and
+that of an odometry edge as proportional to the motion L
+that it integrates from n readings, σo = k L/√n. We fitted
+the constants once on rendered sequences and use the same
+values on all datasets and on the real robot. A fixed calibration,
+however, rejected about 40% of the true edges at night, where
+the registrations are noisier. To adapt to such conditions, we
+scale σv online by the median normalized innovation of the
+recent edges,
+κ = min
+(︂
+max
+(︂
+1, med
+k
+∥rk∥Σk/m
+)︂
+, 5
+)︂
+,
+(9)
+where ∥rk∥Σk is the Mahalanobis norm of the residual of edge
+k in the prior test and m is its median under the calibrated
+model, separately along and across the viewing direction. Thus,
+κ remains 1 while the calibration is valid and increases with the
+registration noise. When we re-optimized the recorded graphs
+of the rendered sequences offline with calibrated covariances
+and a Huber kernel, the maps became 1.8 to 3.6 times more
+accurate than those of the original online system.
+Three tests at one level. All three tests compare the
+Mahalanobis distance of a residual with the same χ2 threshold.
+The prior test checks a measurement against the relative
+pose that the odometry chain predicts between the referenced
+keyframe and the current frame, with the covariance of the
+chain compounded along the path. In a relocalization session,
+the prediction for a map keyframe runs through a verified
+edge to the stored map. A consistent measurement updates
+the tracked hypothesis, even when it lies far from the belief
+because the odometry has drifted, whereas an inconsistent one
+cannot update it. The in-pass test requires the relative poses
+that the pass predicts between its references to match those
+stored in the map, and it keeps the most consistent subset of
+references. This test rejects, for example, a neighbouring arcade
+bay that the wide prior of a long loop still admits: a wrong
+reference disagrees with the other references of its pass by 5
+to 14 m in median. The posterior test re-optimizes the graph
+with Gaussian odometry factors and Huber visual factors when
+a new edge has a significant residual, and it quarantines new
+edges that remain outliers. This quarantine matters in practice.
+On a cloister sequence, four aliased edges 17 m off passed the
+prior test, and their Huber-weighted influence alone left an
+error of 9.5 m.
+
+
+On rendered sequences with injected aliased loops 3–15 m
+off, the prior test accepted all true loop edges, and the posterior
+test rejected all false ones. Edges within a session also pass
+a rotation test, which rejected 51 of 52 aliased or reversed
+corridor loops on OpenLORIS and kept all 2,199 true loops
+of two KITTI sequences. Finally, under the placement rule, a
+relocalization session is merged into the stored map only after
+its placement has been supported over several steps and clearly
+more often than any competing placement, which removes
+about 40% of the wrong relocalizations of stereo CROSS 2 at
+the cost of a few correct ones (Sec. V-I).
+Mapping sessions. In the original CROSS, a session without
+a stored map treated a loop like a relocalization. An aliased
+place could spawn a hypothesis, and after this hypothesis had
+outscored the tracked one for a few steps, it replaced the map
+from the branch point, without optimization or verification. On
+OpenLORIS, adopting a hypothesis without a test displaced
+parts of RGB-D maps by 7 to 14 m. In CROSS 2, mapping
+sessions instead close loops only through the verified tests: a
+true revisit passes the prior test and closes the loop directly,
+as all 4,061 loop measurements on KITTI 00 did. Without a
+loop closure, a map therefore equals its odometry, which lets
+us measure what loop closures contribute (Sec. V-F).
+Odometry scale guard. An external odometry can fail with
+a wrong scale. On a ROVER night sequence, for example,
+a stereo-inertial odometry diverged to many times the true
+speed. When the visual estimate is metric by itself, as in the
+stereo mode or the RGB-D mode, the back end compares
+measured and odometry translations over short chains. If their
+median ratio leaves a band around its long-term value in two
+consecutive windows, and the speed reported by the odometry
+changed in the same direction, the odometry is rescaled and its
+edges receive a scale-error covariance. On that night sequence,
+the guard reduced the stereo map error from 38.9 to 1.9 m, and
+over all benchmark runs it was triggered on no other sequence.
+A monocular camera takes its scale from the odometry and
+the map, so it cannot detect such a fault.
+G. Real-time operation
+We propagate the belief at the camera rate, but run an
+observation only after a minimum motion or a few frames,
+and the other steps take about 3 ms. Within an observation,
+the computation is dominated by the pass. To accelerate it,
+we cache the image tokens of map keyframes, evaluate the
+depth head only where it is needed, compile the transformer
+blocks, keep the filter state on the CPU, and capture the pass
+in CUDA graphs. With these optimizations, an observation
+with an eight-image pass takes 93 ms on an RTX 5090
+(95th percentile 104 ms), of which the pass takes 75 ms, and
+relocalization success on 90 validation trials changes by at
+most one trial. Since observations are triggered by motion,
+every mode processes a query session at 15 to 40 frames per
+second (Sec. V-J).
+V. EXPERIMENTS
+Our experiments address five questions. First, does the
+learned estimator relocalize where feature matching fails, and
+why (Secs. V-B and V-C)? Second, where does the precision
+of CROSS 2 come from, and can the baselines reach it by
+adjusting their acceptance thresholds (Sec. V-D)? Third, how
+accurate is the metric scale in each sensor mode (Sec. V-E)?
+Fourth, does robust relocalization also improve mapping within
+a session, through loop closures and where feature tracking
+fails (Secs. V-F and V-G)? Finally, does CROSS 2 carry over
+to a real robot of our own (Sec. V-H)? We then analyze the
+design choices, the runtime and the remaining failures.
+A. Setup
+Tracks. We evaluate all systems with one protocol and three
+tracks. T1 (mapping) measures the absolute trajectory error
+(ATE, RMSE) [56] of the final trajectory after SE(3) alignment,
+or after Sim(3) alignment for monocular systems without
+metric input. We call a run broken when it fails, that is, crashes
+or covers less than 80% of the frames, or when it ends with a
+fragmented map. For all systems, we also report the scale error,
+the median of max(s, 1/s) −1 over the finished sequences of
+a dataset for the scale s of a Sim(3) fit, averaged over KITTI,
+OpenLORIS and ROVER.
+T2 (multi-session localization) runs a query session once
+in a map from another session, without an initial pose, and
+reports the localization recall LR, the fraction of frames whose
+pose in the map frame lies within a threshold of the ground
+truth. T3 (relocalization), our main track, starts an independent
+10 s trial every 5 s of each query session. Each trial loads the
+map, starts without a pose and succeeds if its final position
+lies within a threshold of the pose implied by the map, so that
+map drift does not count as a relocalization error. We report
+success at 1 m indoors and 3 m outdoors, and the appendix
+also gives 2 m and 5 m. A pose counts only after the system
+has joined the stored map, and we score only trials in which
+the robot moves and the map covers its position.
+Datasets. We use KITTI [22] (ten odometry sequences) for
+T1 only. OpenLORIS-Scene [55] contains 22 indoor sequences
+of five scenes (office, corridor, home, cafe and market),
+recorded on different days with people, moved furniture and
+changing illumination, and provides 17 map–query pairs and
+215 relocalization trials. On ROVER [53], a daylight map of
+a campus, recorded in September 2024, is queried by four
+sessions recorded 5 to 14 months before the map and by
+three recorded on the day before the map, at dusk, at night,
+and at night with the robot’s lamp, which yields 1,020 trials.
+SimChange adds 43 rendered query sessions of three scenes
+with controlled changes (774 trials). In the real robot experiment
+(Sec. V-H), a quadruped relocalizes in 207 trials after changes
+in illumination and object arrangement.
+SimChange. Real multi-session datasets fix the amount of
+change between map and query, and they typically change
+many factors at once. A new season, for example, alters
+vegetation, illumination, parked cars and the route at the same
+time. SimChange instead renders several traversals of the same
+
+
+Map
+Light
+Objects
+Route
+Direction
+Objects 50 %
+Day, sun 45° high
+Overcast
+Low sun, 10° high
+Dusk, 50 % lit
+Night, 100 % lit
+Night, 50 % lit
+Night, 25 % lit
+40 % of features
+90 % of features
+Full rearrangement
+0.25 m sideways
+Reversed
++ Night, 100 % lit
++ 0.25 m sideways
+Fig. 4. SimChange changes one factor at a time, or a stated combination: light, objects, route and direction. One place of the restaurant scene in the
+map traversal (outlined) and the nearest frame of each query traversal; Reversed faces back. Percentages are targets for the share of the route lit by lamps and
+the share of image features on changed objects. All images pass through a camera model with auto-exposure, motion blur and sensor noise.
+scene, and each query differs from the map in one factor or in
+a stated combination of factors (Fig. 4). Each frame has exact
+ground truth in a coordinate frame shared by all traversals, and
+all systems receive the same images, IMU data and odometry.
+We render each traversal through a camera model with auto-
+exposure, motion blur and sensor noise, and we illuminate
+the scenes physically, with the sun at different elevations, an
+overcast sky, dusk, and night with all, half or a quarter of
+the room lamps switched on. Objects change by a measured
+share of the image features of each map view, and queries can
+also deviate from the map route or traverse it in reverse. We
+use a house and a waterfront restaurant from HSSD [27] and
+a procedurally generated lab corridor, with 14 or 15 queries
+each. In a test with identical viewpoints, these changes reduce
+night views to a median of 7–19 verified SIFT matches per
+frame, close to the 9–16 matches of the real datasets. However,
+revisits without change still match much better than real ones,
+so SimChange remains easier than real data.
+Sensors and odometry. On OpenLORIS and ROVER, the
+RGB-D setup uses the colour camera and depth of the
+RealSense D435i, the stereo setup uses the rectified T265
+fisheye pair, and the monocular setup uses the same D435i
+colour camera as RGB-D. Monocular CROSS 2 and CROSS 2
+PnP thus process the same images with the same odometry,
+and RGB-D CROSS 2 additionally shares the measured depth
+with CROSS 2 PnP. On KITTI and SimChange, the RGB-D
+rows take depth from semi-global matching of the stereo pair.
+The external odometry is the wheel odometry of the robot on
+OpenLORIS, dead reckoning from the OXTS unit without GPS
+on KITTI, and ground truth with added noise on ROVER and
+SimChange. In the IMU rows, the IMU of the camera feeds the
+window graph. All CROSS 2 runs use the released configuration
+of their mode, with synchronous pose-graph optimization for
+reproducibility and an outdoor setting (larger clustering radii
+and a lower covisibility gate) on KITTI and ROVER.
+Baselines. We compare with the feature-based systems ORB-
+SLAM3 [9], with its multi-map atlas, and RTAB-Map [30].
+The main comparison runs both with an IMU, ORB-SLAM3
+in its visual-inertial mode and RTAB-Map with its own
+visual-inertial odometry, and the appendix lists every other
+configuration, including RTAB-Map with the external odometry.
+We also compare with four SLAM systems built on geometric
+foundation models: VGGT-SLAM 2.0 [40], LingBot-Map [10],
+AMB3R-SLAM [65], a preprint whose released code we run
+with its Depth Anything 3 models, and MASt3R-SLAM [46].
+Since MASt3R-SLAM holds at most 512 keyframes and fails
+on all ROVER sessions, we report it only in the appendix. As
+a control, CROSS 2 PnP combines the original estimator of
+CROSS with our back end and differs from CROSS 2 only in
+the estimator. We also evaluate the released implementation of
+the original CROSS [66], which uses the original back end.
+The learned systems cannot store and reload a map. We
+therefore save the state that each of them reaches at the end of
+the map session and restore it at the start of every trial, which
+then runs as a new session without a pose (Sec. A). A query
+pose counts after a loop closure or relocalization has linked the
+query to the map, and for VGGT-SLAM 2.0 we read this link
+from its log. LingBot-Map has no step that links a query to the
+map, so all of its poses count. We evaluate VGGT-SLAM 2.0,
+LingBot-Map and monocular AMB3R-SLAM on every trial of
+OpenLORIS, ROVER and the real robot experiment. MASt3R-
+SLAM, the stereo and RGB-D configurations of AMB3R-
+SLAM in the appendix, and all four systems on SimChange
+run on five evenly spaced trials per query session.
+All baselines use their published default settings with the
+calibration of each dataset, with four changes. ORB-SLAM3
+extracts 2,000 features per image with lower FAST thresholds
+than its example settings, and its visual-inertial runs initialize
+the IMU quickly and allow place recognition as soon as the
+IMU is initialized, so that a 10 s trial can join a stored map.
+RTAB-Map accepts a loop closure with 15 inliers instead of
+its default of 20, and AMB3R-SLAM uses stereo depth from
+0.3 m instead of 3 m. Each number in our evaluation comes
+from a single run, and we compare systems trial by trial with
+
+
+an exact McNemar test [44]. Since consecutive trials overlap
+by half, the p-values and the Wilson intervals of our figures
+are approximate.
+B. Main results
+Table II summarizes the results. CROSS 2 relocalizes far
+more often than any other system: in 88–89% of the trials
+overall with odometry or with a stereo camera and an IMU,
+compared with 74% for CROSS 2 PnP and at most 38%
+for the baselines. With a stereo camera, it also reaches the
+highest precision (96%). In mapping, CROSS 2 recovers the
+metric scale at least as accurately as RTAB-Map and far more
+accurately than ORB-SLAM3 with an IMU and the SLAM
+systems built on learned models, and every one of its mapping
+runs ends with one map. With odometry, it builds the most
+accurate maps on ROVER. On OpenLORIS, only stereo-inertial
+ORB-SLAM3 is more accurate, but 11 of its 30 runs break.
+We observe the same ranking in the other tracks (Sec. D).
+In whole-session localization (T2), CROSS 2 with odometry
+localizes 99% of the ROVER frames and 65–72% of the Open-
+LORIS frames, compared with 98% and 45% for CROSS 2
+PnP and at most 64% and 23% for the feature-based baselines.
+Over a whole ROVER session, CROSS 2 PnP eventually joins
+the map and then tracks it, whereas a 10 s trial likely leaves it
+too few chances. On SimChange, where rendered views remain
+more matchable than real ones, every mode of CROSS 2
+relocalizes in at least 95% of the trials, compared with 94%
+for CROSS 2 PnP and at most 79% for the baselines.
+The released implementation of the original CROSS relo-
+calizes in 17% of the OpenLORIS trials and in 53% of the
+ROVER trials, whereas CROSS 2 PnP, which combines the
+same estimator with the new back end, relocalizes in 59% and
+76%. We therefore attribute the first part of the improvement
+over CROSS to the new back end and belief, and the rest,
+13–18 points on OpenLORIS and 19–20 on ROVER, to the
+learned estimator. The original back end even leaves its maps
+less accurate than the odometry they start from (2.2 times the
+ATE on OpenLORIS, median), because it accepts edges that
+tear or bend the map. In the real robot experiment, such edges
+distort the maps of both routes so severely that the original
+CROSS relocalizes in only 5% of the trials.
+C. Registration under appearance change
+The role of the estimator. To test whether VGGT-X registers
+views across appearance change better than feature matching,
+we compare CROSS 2 with CROSS 2 PnP in the RGB-D mode,
+where both systems use the same images, depth, odometry and
+back end, apart from the in-pass test. On ROVER, CROSS 2
+relocalizes in 95% of the trials and CROSS 2 PnP in 76% (211
+trials won and 12 lost, p < 10−47), and on OpenLORIS in 73%
+and 59% (38 won and 7 lost, p < 10−5). The monocular mode,
+which uses the same colour camera without depth, gives the
+same result. In contrast, a monocular variant that predicts metric
+depth with Depth Anything 3 and estimates two-view poses in
+a separate back end relocalizes no more often than CROSS 2
+PnP (69% on ROVER, 59% on OpenLORIS). Learned depth
+<10
+10–29
+30–99
+≥100
+Verified SIFT matches to the true map view
+0
+25
+50
+75
+100
+Success (%)
+(a) Same place, strong change
+Map · day
+Query · night, robot's lamp
+SIFT: 11 verified matches
+→ pose 157° off
+verified matches
+this pair
+at dusk
+rotation error
+✓ if < 10°
+ORB
+12
+299
+✗173°
+SIFT
+11
+78
+✗157°
+SuperPoint+LightGlue
+8
+231
+✗14°
+XFeat+LightGlue
+0
+802
+– no pose
+VGGT-X
+none needed
+✓3°
+This trial (T3): ✓CROSS 2 stereo / RGB-D relocalized, 0.37 / 0.40 m off
+– CROSS 2 PnP, ORB-SLAM3, RTAB-Map,
+VGGT-SLAM 2.0: no pose
+(b) Relocalization success vs. matchability
+CROSS 2 stereo + odom.
+CROSS 2 RGB-D + odom.
+CROSS 2 PnP RGB-D
+ORB-SLAM3
+stereo + IMU
+RTAB-Map
+RGB-D + IMU
+VGGT-SLAM 2.0
+trial
+in (a)
+← harder
+easier →
+Fig. 5. When strong change leaves few correct feature matches, systems
+that rely on them relocalize far less often, while CROSS 2 keeps relocalizing.
+(a) A day map image and a night query of the same place on ROVER (T265
+camera, robot lamp on, 0.18 m apart), with the 11 SIFT matches that pass
+RANSAC. The table lists the verified matches of this pair and of a dusk
+query at the same place, and whether the relative pose of this pair is within
+10◦. (b) Relocalization success at the lower threshold in the real trials of
+OpenLORIS and ROVER against the number of verified SIFT matches with
+the map at the true place; bars are 95% Wilson intervals.
+therefore does not explain the improvement, which we attribute
+to the multi-view registration of VGGT-X.
+Sensitivity to feature matches. To measure how matchable
+each trial is independently of the systems, we count the verified
+SIFT matches between its views and the map at the true place
+(Fig. 5b). More than half of the real trials have fewer than 30
+such matches. In these trials, ORB-SLAM3 and RTAB-Map
+relocalize in at most 4% of the cases, compared with 29–47% in
+the other trials. CROSS 2 PnP is more tolerant (60% and 88%),
+likely because XFeat features matched by LightGlue [35, 48]
+still find correspondences where SIFT finds few. In contrast,
+CROSS 2 with odometry is substantially less sensitive to the
+number of matches, with 90–92% success below 30 matches
+and 92–93% above.
+The SLAM systems built on learned models lose half or
+more of their success below 30 matches (VGGT-SLAM 2.0:
+17% and 34%, LingBot-Map: 19% and 47%), and AMB3R-
+SLAM, which retrieves loop candidates with a bag of binary
+words [21], loses nearly all of it (6% and 51%). Many matches,
+
+
+TABLE II
+MAPPING AND RELOCALIZATION. BROKEN RUNS END IN FRAGMENTED MAPS OR FAIL (OF THE 30 OPENLORIS AND ROVER SEQUENCES). THE SCALE
+ERROR IS max(s, 1/s) −1 FOR THE SCALE s OF A Sim(3) FIT, AVERAGED OVER THE MEDIAN OF KITTI, OPENLORIS AND ROVER (ABOVE 100% AS
+THE FACTOR max(s, 1/s)). THE ATE IS THE RMSE OF THE FINAL TRAJECTORY OVER THE RUNS THAT DO NOT FAIL (Sim(3)-ALIGNED FOR THE
+MONOCULAR BASELINES). RELOCALIZATION SUCCESS IS THE SHARE OF TRIALS THAT END WITHIN 1 M OF THE TRUE POSE INDOORS AND 3 M OUTDOORS,
+AND OVERALL IS ITS MEAN OVER THE THREE DATASETS. PRECISION IS THE SHARE OF RETURNED POSES WITHIN THESE THRESHOLDS, POOLED OVER THE
+TRIALS OF THE THREE DATASETS. ODOM.: THE ODOMETRY OF THE DATASET OR THE ROBOT.
+mapping
+relocalization
+ATE (m)
+system
+broken
+scale error
+OpenLORIS
+ROVER
+OpenLORIS
+ROVER
+real robot
+overall
+precision
+CROSS 2 (RGB-D + odom.)
+0/30
+0.8%
+0.67
+0.10
+0.73
+0.95
+0.995
+0.89
+0.94
+CROSS 2 (stereo + odom.)
+0/30
+0.9%
+0.82
+0.09
+0.76
+0.96
+0.966
+0.89
+0.96
+CROSS 2 (mono + odom.)
+0/30
+0.8%
+0.66
+0.09
+0.72
+0.96
+0.976
+0.88
+0.95
+CROSS 2 (stereo + IMU)
+0/30
+3.0%
+0.67
+2.09
+0.77
+0.95
+0.961
+0.89
+0.96
+CROSS 2 (mono + IMU)
+0/30
+8.3%
+0.64
+6.64
+0.67
+0.69
+0.957
+0.77
+0.78
+CROSS 2 PnP (RGB-D + odom.)
+0/30
+0.9%
+0.76
+0.14
+0.59
+0.76
+0.874
+0.74
+0.95
+CROSS [66] (RGB-D + odom.)
+0/30
+9.7%
+2.69
+6.55
+0.17
+0.53
+0.053
+0.25
+0.75
+ORB-SLAM3 (stereo + IMU)
+11/30
+5.4×
+0.54
+76.41
+0.23
+0.22
+0.179
+0.21
+0.87
+ORB-SLAM3 (RGB-D + IMU)
+17/30
+3.8×
+3.39
+33.48
+0.25
+0.00
+0.159
+0.14
+0.76
+RTAB-Map (stereo + IMU)
+2/30
+3.8%
+4.49
+0.82
+0.28
+0.10
+0.077
+0.15
+0.84
+RTAB-Map (RGB-D + IMU)
+2/30
+7.2%
+5.07
+3.39
+0.29
+0.13
+0.087
+0.17
+0.85
+VGGT-SLAM 2.0 (mono)
+5/30
+26×
+3.51
+3.49
+0.35
+0.23
+0.570
+0.38
+0.88
+LingBot-Map (mono)
+0/30
+11×
+3.36
+4.49
+0.29
+0.33
+0.053
+0.22
+0.28
+AMB3R-SLAM (mono)
+0/30
+36%
+1.94
+2.26
+0.23
+0.27
+0.155
+0.22
+0.94
+moreover, do not guarantee relocalization for the feature-based
+systems. Even in the trials with 100 or more verified matches,
+the two feature-based baselines of Fig. 5b relocalize in only
+54% and 44% of the cases. ORB-SLAM3 merges a new session
+into its atlas only after a place-recognition candidate has been
+confirmed in several covisible keyframes, and RTAB-Map needs
+a loop closure that passes its feature check, so a 10 s trial
+likely leaves them too few chances to join the map. CROSS,
+in contrast, accumulates the evidence of each observation in
+its belief.
+Effect of the type of change. Fig. 6 breaks relocalization
+success down by condition. On ROVER, CROSS 2 with
+odometry and CROSS 2 PnP succeed in all trials at dusk,
+recorded one day before the map. The gap between them opens
+across the seasons, where CROSS 2 relocalizes in 86–99% of
+the trials and CROSS 2 PnP in 78–96%, and it is largest at
+night with the robot’s lamp, where CROSS 2 PnP relocalizes
+in 16% of the trials and CROSS 2 in 93–96%. Surprisingly,
+switching on the lamp makes CROSS 2 PnP worse (65%
+without it), even though the images become brighter. Apart
+from RGB-D-inertial ORB-SLAM3, whose ROVER map fails,
+the feature-based baselines succeed most often at dusk, fail
+almost always at night, and lose most daylight trials recorded
+5 to 14 months before the map, where seasonal changes of
+vegetation and surfaces likely remove their matches.
+On OpenLORIS, we see the largest improvement in the
+office, a small room in which CROSS 2 PnP relocalizes in
+36% of the trials and stereo CROSS 2 in 91%. On SimChange,
+CROSS 2 PnP performs as well as CROSS 2 under changes
+of illumination and objects, and it falls behind only when the
+route is traversed in reverse (51% compared with 91–98%).
+A reversed traversal leaves few surfaces that are seen from
+TABLE III
+SAME IMAGES AND DEPTH, DIFFERENT ESTIMATOR. RELATIVE POSES ON
+A PHONE (RGB AND LIDAR DEPTH) OVER NINE DAY, DUSK AND NIGHT
+WALKS, COMPARED WITH ARKIT, FOR 3,542 PAIRS 2–30 S APART:
+FRACTION OF PAIRS WITH A POSE (RET.), MEDIAN ERRORS (90TH
+PERCENTILE IN BRACKETS), ABSOLUTE LOG RATIO OF TRANSLATION
+LENGTHS, AND SUCCESS WITHIN 0.25 M AND 2◦. BOTTOM: FOUR WALKS
+WITH ALL LIDAR POINTS.
+estimator
+ret.
+rot.
+transl. (m) length succ.
+RGB-D, VGGT-X + depth
+0.97 0.34◦0.08 (0.21) 2.4% 0.91
+stereo, VGGT-X
+0.97 0.32◦0.13 (0.34) 4.3%
+0.76
+RGB-D, PnP
+0.26 1.60◦0.49 (2.68) 7.5%
+0.07
+RGB-D, VGGT-X + depth (all depth) 0.98 0.36◦0.08 (0.23) 2.4% 0.89
+RGB-D, PnP (all depth)
+0.80 1.39◦0.53 (1.76) 11.9% 0.21
+similar directions, which local features likely require. The
+feature-based baselines lose about half of the trials at night
+and most of those on reversed routes, while object changes
+alone cost them little. Object changes combined with night
+are the hardest condition for CROSS 2 and the feature-based
+baselines, and CROSS 2 relocalizes there in 78–84% of the
+trials, compared with 20–22% for the baselines.
+Same depth, different estimator. The RGB-D mode also
+allows a controlled comparison at the level of single relative
+poses. We ran it on a phone, using its colour camera, LiDAR
+depth and ARKit odometry, over nine walks across a campus
+at midday, dusk and night [67], and compared relative poses
+between frames 2–30 s apart with ARKit (Table III). PnP returns
+a pose for only a quarter of the pairs, with a median error of
+0.49 m, whereas VGGT-X scaled by the same depth returns a
+pose for 97% of them with a median error of 8 cm. Part of
+this gap is due to coverage, because phone LiDAR is sparse
+
+
+ROVER error ≤ 3 m
+OpenLORIS error ≤ 1 m
+SimChange error ≤ 1 m
+5–14 months before
+1 day before
+scenes
+light
+objects
+route
+combined
+summer
+154
+154
+autumn
+146
+146
+winter
+148
+148
+spring
+154
+154
+dusk
+140
+140
+night
+140
+140
+night + light
+138
+138
+office
+33
+33
+corridor
+76
+76
+home
+52
+52
+cafe
+12
+12
+market
+42
+42
+daylight
+165
+45
+dusk
+55
+15
+night
+165
+45
+changed
+122
+35
+rearranged
+55
+15
+deviation
+51
+15
+reversed
+55
+15
+obj. + night
+55
+15
+obj. + route
+51
+15
+trials
+trials
+relocalization success (%)
+0
+50
+100
+CROSS 2
+(VGGT-X)
+feature-
+based
+SLAM
+learned-
+geometry
+SLAM
+stereo + odom.
+95
+99
+86
+98
+100
+99
+93
+91
+59
+100 100
+55
+100 100
+93
+99
+98
+100
+91
+82
+100
+stereo + IMU
+99
+97
+92
+97
+99
+89
+89
+88
+75
+100 100
+35
+100 100
+92
+98
+100
+100
+96
+84
+100
+mono + odom.
+95
+98
+97
+99
+100
+89
+96
+70
+64
+98
+100
+45
+100 100
+93
+98
+100
+100
+98
+78
+96
+mono + IMU
+69
+71
+66
+79
+81
+43
+71
+70
+53
+94
+100
+45
+100 100
+93
+97
+98
+100
+93
+78
+96
+RGB-D + odom.
+97
+99
+97
+98
+100
+84
+93
+70
+67
+100 100
+45
+100 100
+93
+100
+98
+100
+98
+84
+98
+CROSS 2 PnP RGB-D
+82
+96
+78
+90
+100
+65
+16
+36
+53
+87
+83
+45
+100 100
+94
+100 100
+100
+51
+82
+100
+ORB-SLAM3 stereo + IMU
+5
+37
+12
+22
+75
+0
+0
+21
+11
+25
+50
+35
+100
+60
+39
+86
+84
+100
+44
+22
+75
+ORB-SLAM3 RGB-D + IMU
+map failed: 0 of 1,020 trials
+15
+25
+4
+75
+43
+99
+71
+45
+92
+93
+100
+40
+20
+80
+RTAB-Map stereo + IMU
+3
+5
+0
+8
+55
+0
+0
+30
+13
+27
+67
+43
+95
+76
+47
+87
+87
+92
+29
+22
+80
+RTAB-Map RGB-D + IMU
+6
+10
+5
+12
+56
+2
+0
+21
+21
+21
+83
+45
+99
+82
+52
+93
+96
+100
+33
+22
+84
+VGGT-SLAM 2.0 mono
+26
+33
+33
+25
+34
+2
+6
+33
+21
+44
+67
+40
+62
+53
+53
+37
+73
+80
+20
+47
+67
+AMB3R-SLAM mono
+14
+42
+16
+32
+86
+0
+0
+3
+28
+12
+25
+45
+100
+60
+33
+69
+93
+100
+27
+20
+73
+LingBot-Map mono
+40
+47
+40
+40
+47
+6
+5
+79
+0
+44
+83
+7
+67
+40
+31
+51
+47
+60
+47
+20
+47
+Fig. 6. On ROVER across seasons and at night, and on reversed SimChange routes, feature-based SLAM loses most trials, whereas CROSS 2 with
+odometry relocalizes in at least 84% of them. Each cell gives the T3 success at the lower threshold (3 m on ROVER, 1 m on OpenLORIS and SimChange)
+over the trials counted above its column. SimChange columns pool the factors of Fig. 4 over three scenes, where the learned-geometry SLAM systems run five
+trials per query session. The ROVER map of RGB-D-inertial ORB-SLAM3 fails, so none of its ROVER trials succeeds.
+outdoors and matched keypoints rarely fall on valid depth.
+However, when we keep all LiDAR points, PnP returns a pose
+for 80% of the pairs, and its error remains six times larger.
+D. Precision through temporal verification
+With odometry or a stereo-inertial setup, 94–96% of the
+poses returned by CROSS 2 are correct (Table II). This
+precision exceeds that of ORB-SLAM3 and RTAB-Map,
+although CROSS 2 relocalizes at least twice as often on
+OpenLORIS and four times as often on ROVER. As Fig. 7a
+shows, this precision does not stem from the model alone.
+LingBot-Map, which accepts every registration of its model,
+returns a pose in every trial, but only 28% of these poses are
+correct. VGGT-SLAM 2.0 and AMB3R-SLAM verify each
+loop closure before accepting it and are more precise (88%
+and 94%), but they return a pose in only 34% and 26% of the
+trials.
+In contrast, CROSS 2 PnP matches the precision of CROSS 2
+with a different estimator (95%), which we attribute to the
+belief and the tests that both systems share. Fig. 2 shows a real
+trial in which they reject registrations to a perceptually aliased
+place. The original CROSS, which has the belief but not the
+tests, is less precise (75%). Among the modes of CROSS 2,
+only the monocular-inertial mode has a lower precision (78%):
+a quarter of its ROVER poses lie more than 3 m off, likely
+because its scale drifts outdoors (Sec. V-E).
+Acceptance thresholds. Could the baselines reach the success
+of CROSS 2 by accepting registrations more readily? To find
+out, we swept the acceptance threshold of each baseline over
+its full range on fixed OpenLORIS maps (Fig. 8): the inlier
+count of RTAB-Map, the match counts and confirmations of
+ORB-SLAM3, the retrieval threshold of VGGT-SLAM 2.0, and
+the residual and overlap gates of AMB3R-SLAM. No setting
+lifts any of them above 39% success, compared with 72–77%
+for CROSS 2, because 38–67% of the trials end without a
+pose even at the loosest setting. In 110 of its 113 such trials,
+for example, RTAB-Map retrieves loop-closure candidates, but
+every candidate fails its geometric check with no inliers, so
+its features find no consistent geometry between the changed
+view and the map.
+Tightening the thresholds, in turn, removes mostly correct
+poses. At the same time, 6–18 registrations to places more than
+10 m away survive the strictest settings of RTAB-Map, ORB-
+SLAM3 with an IMU, VGGT-SLAM 2.0 and AMB3R-SLAM,
+because they are supported by as many inliers, or by as small
+a retrieval distance or residual, as correct registrations. Only
+visual ORB-SLAM3 becomes more precise as its thresholds
+tighten, from 94% to 100% of its poses within 2 m (within 1 m,
+as in Fig. 8, it stays at 64–71%), and even its loosest setting
+relocalizes in only 22% of the trials. Temporal verification
+instead judges a registration by its consistency with the motion
+over later observations, which is how CROSS 2 attains high
+success and high precision at once.
+Map linking. The learned SLAM systems also link a query to
+the map only through their loop closure or relocalization, which
+first retrieves map keyframes by appearance, and this retrieval
+often fails after strong change. AMB3R-SLAM, for example,
+retrieves candidates with DBoW2 [21], which in five of the
+six OpenLORIS office sessions scored no map frame above
+its candidate threshold, and over all trials it returns no pose
+in 74% of the cases. VGGT-SLAM 2.0 retrieves with learned
+descriptors, but its retrieval proposes perceptually aliased places
+as close in the embedding as the right ones, which accounts for
+
+
+0
+25
+50
+75
+100%
+1×
+3×
+10×
+30×
+100×
+300×
+scale factor max(s, 1/s);  1× = metric
+no ROVER run finished
+(a) Relocalization outcome over the 1,442 trials of
+OpenLORIS, ROVER and the real robot experiment
+correct
+near miss
+wrong
+no pose
+ours
+precision
+stereo + odom.
+CROSS 2
+96%
+RGB-D + odom.
+CROSS 2
+94%
+CROSS controls
+RGB-D + odom.
+CROSS 2 PnP
+95%
+RGB-D + odom.
+CROSS
+75%
+feature-based
+stereo + IMU
+ORB-SLAM3
+87%
+RGB-D + IMU
+RTAB-Map
+85%
+learned-geometry SLAM
+mono
+VGGT-SLAM 2.0
+88%
+mono
+LingBot-Map
+28%
+mono
+AMB3R-SLAM
+94%
+(b) Monocular scale error (T1)
+metric output
+mean of medians
+mono + odom.
+CROSS 2
+1.01×
+(24 failed)
+MASt3R-SLAM
+4.04×
+AMB3R-SLAM
+1.36×
+up to scale by design
+(6 failed)
+VGGT-SLAM 2.0
+25.9×
+LingBot-Map
+11.2×
+dataset median
+sequence
+Fig. 7. SLAM systems built on learned geometry either return a pose
+in few trials or return many wrong poses, and their monocular scale
+is far from metric. (a) Outcome of the relocalization trials of OpenLORIS,
+ROVER and the real robot experiment for each system (1,431 trials for the
+stereo rows): correct (within 1 m indoors, 3 m outdoors), near miss (within
+2 m or 5 m), wrong, or no pose. Precision is the share of returned poses that
+are correct. (b) Scale factor max(s, 1/s) of a Sim(3) fit to the ground truth
+for each monocular sequence of KITTI, OpenLORIS and ROVER (T1); ticks
+mark the median per dataset, numbers their mean. + odom.: with the odometry
+of the dataset.
+the 18–20 wrong-place poses that remain at every setting of its
+threshold. CROSS 2 also retrieves by appearance, but it hands
+the retrieved keyframes to the belief as competing hypotheses
+instead of accepting the first registration that passes a check.
+E. Metric scale across sensor modes
+With dataset odometry, the trajectories of CROSS 2 deviate
+from metric scale by 0.8–0.9% on average in the RGB-D, stereo
+and monocular modes (Table II). In comparison, the monocular
+trajectories of VGGT-SLAM 2.0 and LingBot-Map deviate by
+factors of 26 and 11 (Fig. 7b), since these systems normalize
+the scale of the scene. AMB3R-SLAM predicts metric depth
+and has the most accurate monocular trajectories of the three
+after Sim(3) alignment, but this alignment hides a scale error
+of 36%. With an IMU instead of odometry, the scale error of
+the window graph is 3.0% with a stereo pair and 8.3% with a
+monocular camera, similar to the 3.8–7.2% of RTAB-Map with
+its visual-inertial odometry, whereas ORB-SLAM3 diverges
+with an IMU in seven of its 11 completed ROVER runs.
+In mapping, we find that the scale follows the odometry
+in every mode. The stereo and RGB-D modes measure the
+scale in every pass, yet with the same odometry they reach
+the same values as the monocular mode, and with Basalt
+odometry all modes are 2.1–2.2% off (Sec. D). The monocular
+0
+20
+40
+60
+80
+40
+60
+80
+LingBot-Map (no acceptance threshold)
+stereo + odom.
+stereo + IMU
+mono + odom.
+RGB-D + odom.
+CROSS 2
+(b)
+(a)
+10
+20
+30
+40
+60
+70
+80
+CROSS 2 (success 72–77 %): precision 75–84 %
+RTAB-Map RGB-D + IMU
+ORB-SLAM3 RGB-D
+ORB-SLAM3
+RGB-D + IMU
+VGGT-SLAM 2.0
+AMB3R-SLAM
+strictest
+strictest
+loosest
+default
+(b)
+Precision: poses within 1 m (%)
+Success: trials ending within 1 m (%)
+Fig. 8. Sweeping the acceptance threshold of each baseline over its full
+range moves it along a short curve, far from CROSS 2. OpenLORIS
+relocalization (215 trials) on fixed maps, where only the acceptance threshold
+changes: success (final position within 1 m) against precision (share of returned
+poses within 1 m). (a) All systems; (b) the dashed box of (a), enlarged. Each
+curve runs from the strictest setting (left) to the loosest (right). Rings mark
+the settings of our other experiments, stars the modes of CROSS 2, which
+are not swept, and the band in (b) their precision. Gray: feature-based SLAM
+(RGB-D); purple: SLAM built on learned geometry (monocular). Differences
+of a few percentage points are within the noise, since each setting returns only
+24 to 134 poses. LingBot-Map has no acceptance threshold.
+window graph is 2–3% off indoors and on KITTI but 19%
+on ROVER, and with visual odometry alone, which takes its
+scale from learned depth, the monocular error increases to
+54%. For single registrations, measured depth gives the most
+reliable scale. On the phone of Table III, for example, the
+depth-scaled translations are unbiased (median length error of
+−0.2%), whereas the scale from the stereo pair of the same
+rig is biased by −2.7%.
+F. Loop closure and map accuracy
+The same registrations that relocalize CROSS 2 also close
+loops when it maps a place, since loop closure uses the same
+retrieval, estimator, belief and tests. Until a loop is closed, the
+map follows the odometry (Sec. IV-F), so we can measure
+what loop closures contribute by comparing each map with its
+odometry. Over 104 mapping runs of the RGB-D, stereo and
+monocular modes and of CROSS 2 PnP on OpenLORIS and
+ROVER, the 67 runs without a loop edge equal their odometry
+to within 0.4 mm, and all 37 runs with loop edges are more
+accurate than their odometry.
+With the same back end and odometry, the RGB-D mode of
+CROSS 2 closes loops in six of the 22 OpenLORIS sequences
+and CROSS 2 PnP in three. Most of the additional loops are
+revisits seen from another direction, such as a corridor junction
+approached along another arm. The loop edges of CROSS 2 join
+views whose headings differ by 87◦in the median, compared
+
+
+with 3◦for CROSS 2 PnP. Retrieval offers both estimators the
+keyframes of the first visit, but at corridor revisits VGGT-X
+verifies 68% of the offered keyframes that overlap at least 30%
+of the current view, and PnP only 4%. On corridor1-2, for
+example, the loop that only CROSS 2 closes lowers the error
+of the map from 2.2 to 0.3 m, whereas the map of CROSS 2
+PnP retains the error of the odometry. All 48 loop edges that
+CROSS 2 keeps outside the market are correct. In the market,
+the ground truth is inconsistent by about 3.5 m over the loop
+of market1-3, so we cannot check the loop edges there.
+On ROVER, both systems close loops in every session, but
+the loop edges of CROSS 2 have half the error (median 0.07 m
+compared with 0.14 m), and its maps are more accurate in
+seven of the eight sessions (0.095 compared with 0.135 m;
+Wilcoxon signed-rank test [76], p = 0.016). This evidence
+concerns CROSS 2 and CROSS 2 PnP, which share their
+odometry. The gaps to the baselines in Table II, in contrast,
+mostly reflect their own odometry. On ROVER, every baseline
+also closes loops in every session, and on OpenLORIS, the
+most accurate maps come from stereo-inertial ORB-SLAM3,
+which closes loops only in the market.
+G. Mapping where feature tracking fails
+Within a session, robust registration allows a system to
+continue the same map where feature tracking fails. In our
+mapping runs, 11 to 17 of the 30 maps of ORB-SLAM3 with
+an IMU become fragmented or fail, mostly at tracking failures,
+whereas every run of CROSS 2 ends with one map (Table II).
+Each fragmented run of ORB-SLAM3 on OpenLORIS and
+ROVER contains a tracking loss of at least 1 s, and in these runs
+the largest map, the only part that a later session can relocalize
+in, holds a median of 33–73% of the frames. RTAB-Map
+maintains its last pose when its visual-inertial odometry fails,
+so its maps mostly remain connected. However, they deviate
+by 4.5–5.1 m on OpenLORIS, compared with 0.6–0.8 m for
+CROSS 2.
+To see what happens at these failures, we examine the places
+at which ORB-SLAM3 loses track on OpenLORIS (Fig. 9). By
+the tracking state that it reports per frame, stereo ORB-SLAM3
+loses track at eight places, and its stereo-inertial configuration
+at six of them. At seven of the eight places, the robot turns in
+front of a textureless wall or a door, and the eighth is an unlit
+stretch of a corridor. All 92 frames of the dataset with at most
+13 FAST corners lie at these places, whereas a typical frame
+contains about 1,200.
+The other baselines struggle at the same places. The visual-
+inertial odometry of RTAB-Map is lost at all eight, and RTAB-
+Map then holds its pose for up to 22 s while the robot turns or
+drives on. LingBot-Map and AMB3R-SLAM never fragment
+their maps, because they return a pose for every frame, but
+they also retain the erroneous poses where their model fails.
+At five of the seven turns, the pose of LingBot-Map jumps by
+more than 20◦, and AMB3R-SLAM errs by more than 10◦at
+four.
+Stereo-inertial CROSS 2 keeps tracking at all eight places
+and continues one map, for two different reasons. In the unlit
+stretch, VGGT-X still registers the views: the mode accepts all
+40 passes there, and their translations add up to 14.4 m where
+the robot drives 13.7 m. At the turns, in contrast, the model
+often fails as well. Of the 17 passes with a near-blank view,
+nine report a rotation that disagrees with the gyroscope by 2◦
+to 16◦, and the rotation gate of Sec. IV-E rejects them. The
+IMU then carries the pose alone, for at most 1.5 s, until a pass
+is accepted again, and the drift through the turn stays small.
+ORB-SLAM3 stereo-inertial also crosses these views on its
+IMU, but at each of its six losses it fails to attach to its map
+again within 5 s and starts a new one. When tracking does fail
+entirely, for example after a sensor outage, CROSS 2 recovers
+by relocalizing in the map built so far (Sec. C).
+The inertial modes also differ in the accuracy of their maps.
+On OpenLORIS, stereo CROSS 2 with an IMU maps as
+accurately as with wheel odometry (0.67 compared with 0.82 m,
+and 0.26 m for both without the market). The monocular-inertial
+mode keeps tracking at the same places, but in the unlit stretch
+its scale drifts, and it overestimates the distance by two thirds.
+Outdoors at night, the stereo-inertial mode is 5–6 m off on
+ROVER, compared with about 1 m in the other six sessions,
+which accounts for most of its ROVER error in Table II. In
+the night session with the robot’s lamp, ORB-SLAM3 with a
+stereo camera and RTAB-Map with its visual-inertial odometry
+are more accurate (1.3 and 1.1 m).
+H. The real robot experiment
+To evaluate CROSS 2 on a platform of our own, we recorded
+data with a Lite3 quadruped that carries a RealSense D455
+and a ZED 2i stereo camera. The leg odometry of the robot
+serves as the odometry, and its body IMU (196 Hz) as the
+IMU of the inertial modes. We first mapped an office floor
+along a trajectory of about 550 m and, in daylight, a campus
+route of about 990 m. We then traversed both routes again in
+five recordings. Indoors, the illumination or the furniture had
+changed since the mapping session, and outdoors we recorded
+in daylight, with different parked cars, and at night.
+From these recordings, we extracted 216 test sequences of
+10 s at places where the scene had changed (Fig. 10), and we
+use each sequence as one T3 trial. Because the test traversals
+follow the mapped routes in the same direction, the viewpoints
+remain similar to those of the map, and the experiment isolates
+changes in appearance. CROSS 2 runs in its default setting
+on both routes, without the outdoor setting of KITTI and
+ROVER. Since the robot provides no ground truth, we compute
+reference poses offline with RoMa [17], a dense matcher that
+the evaluated systems do not use, together with the measured
+depth of the D455 and pose graphs over the leg odometry
+(Sec. B). On three OpenLORIS scenes with motion capture,
+this procedure places 90% of the reference poses within about
+0.3 m of the ground truth. On the robot data, 207 of the 216
+sequences obtain a reference, and we evaluate these.
+Table IV summarizes the results. Each sensor mode of
+CROSS 2 relocalizes in 96–99.5% of the 207 trials, compared
+with 87% for CROSS 2 PnP, 57% for VGGT-SLAM 2.0 and at
+most 18% for the other baselines. As on ROVER, the difference
+
+
+stereo + IMU
+CROSS 2
+stereo
+ORB-SLAM3
+stereo-inertial
+stereo,
+own VIO
+RTAB-Map
+mono
+VGGT-
+SLAM 2.0
+mono
+LingBot-
+Map
+mono
+AMB3R-
+SLAM
+CROSS 2
+ORB-SLAM3 stereo
+stereo-inertial
+RTAB-Map
+LingBot-Map
+AMB3R-SLAM
+lost
+Blank wall after backlit windows
+−3.6 s
+−1.2 s
++0.4 s
++2.4 s
+−4
+−2
+0
+2
+4
+6 s
+0
+60
+120°
+heading drift
+8.58 m
+20 m
+Unlit corridor
+−1.8 s
+−0.2 s
++3.2 s
++7.2 s
+14.8 m
+−2
+0
+2
+4
+6
+8
+10 s
+0
+3
+6 m
+position drift
+0.88 m
+3.38 m
+2.38 m
+10 m
+Turn at a wall in a hallway
+−2.4 s
+−1.0 s
++0.2 s
++2.0 s
+−2
+0
+2 s
+0
+60
+120°
+heading drift
+0.89 m
+1.62 m
+0.57 m
+2 m
+0.76 m
+lost, 51%
+lost, 53%
+51.9 m
+23.7 m
+23.5 m
+0.68 m
+lost, 57%
+lost, 72%
+lost, 65%
+0.17 m
+lost, 66%
+lost, 64%
+2.76 m
+Fig. 9. Where the view is almost blank, feature-based odometry loses track, while stereo-inertial CROSS 2 keeps tracking. Three of the eight places
+(rings) at which ORB-SLAM3 loses track on OpenLORIS; on the unlit stretch it does so only without its IMU. Left: stereo frames with their time from the
+first lost frame, and the drift of each system with per-frame poses from the start of the segment. A cross marks a tracking loss, after which RTAB-Map holds
+its pose and continues. Right: the whole sequence over the ground truth (gray), with the ATE of the sequence or, if it failed, the share of frames covered. The
+map of CROSS 2 has a gap in the unlit corridor, where it tracks but stores no keyframe.
+is largest at night: of the 105 night trials, CROSS 2 fails in at
+most 7 and CROSS 2 PnP in 21, while ORB-SLAM3 succeeds
+in at most 4. When only objects have changed, in contrast,
+CROSS 2 PnP performs almost as well as CROSS 2. With leg
+odometry, CROSS 2 also relocalizes early, with its first correct
+pose available after a median of 0.5–0.6 s.
+The feature-based baselines fail for different reasons. RTAB-
+Map with the leg odometry retrieved candidates in nearly all
+of its failed trials and rejected them because too few features
+matched, as in Sec. V-C. When we let RTAB-Map with its
+visual-inertial odometry finish its outdoor maps beyond the
+time limit, it relocalizes in 10–11 of the 13 outdoor day trials
+but in at most 3 of the 105 night trials. Since its odometry
+never loses track there, these night failures are failed place
+recognition. ORB-SLAM3 without an IMU breaks its maps
+of the two routes into 6 to 11 parts where it loses track, so
+that about half of the test places lie outside the largest part,
+which a query has to join. With an IMU, ORB-SLAM3 keeps
+each route in one map, yet it relocalizes in only 16–18% of
+the trials and in at most 4 of the 105 night trials.
+Among the learned systems, VGGT-SLAM 2.0 returns no
+pose in 88 trials, but every final pose that it returns lies within
+the upper threshold. In most of these 88 trials, it accepts no
+loop closure between the trial and the map, and in the others,
+its last keyframe is more than 2 s old when the trial ends, too
+old to count as its final pose. LingBot-Map, in contrast, drifts
+over the long mapping sessions, so 191 of its 207 final poses
+are wrong.
+We examined the 13 failed trials of the three modes of
+CROSS 2 with leg odometry and found three causes. In eight
+trials, the system returns no pose. For example, a car park that
+is full in the map and empty at night fails in all modes and for
+all baselines. In two trials of the stereo mode, the poses are
+4.4 and 7.5 m off, in a covered walkway with repeating wall
+panels, which is a perceptually aliased place in the sense of
+Sec. V-K. In the remaining three trials, the pose agrees with
+one pass of the map to within 0.11 m, but the map contains a
+second pass of the same place that is displaced by more than
+1 m, and the benchmark compares the pose with the nearer
+keyframe.
+Places outside the map. On the test sequences, CROSS 2
+with leg odometry rarely returns a pose that is far from the true
+one: 612 of its 613 final poses lie within the upper threshold. All
+of these places are contained in the map, however. To measure
+how often the system returns a pose for a place outside the map,
+we relocalized the indoor sequences in the outdoor map and
+the outdoor sequences in the indoor map, so that any returned
+pose is false. CROSS 2 PnP, RTAB-Map, ORB-SLAM3 and
+VGGT-SLAM 2.0 return no pose in these trials, whereas the
+three modes of CROSS 2 return one in 2 or 3 of the 126 trials
+
+
+Indoors: lights off
+CROSS 2: correct pose
+RTAB-Map: no pose
+Indoors: furniture moved
+CROSS 2: correct pose
+RTAB-Map: correct pose
+Outdoors: other cars
+CROSS 2: correct pose
+RTAB-Map: correct pose
+Outdoors: at night
+CROSS 2: correct pose
+RTAB-Map: no pose
+map
+test
+map
+test
+map
+test
+map
+test
+Fig. 10. In the real robot experiment, CROSS 2 relocalizes after the lights, the furniture and the parked cars have changed, and at night. Four of the
+216 test sequences: the map frame nearest to the place (top), the last frame of the test sequence (bottom) and the outcome, which is the same in the three
+sensor modes of CROSS 2 with leg odometry and in both setups of RTAB-Map with leg odometry. In these four, RTAB-Map relocalizes where the illumination
+is unchanged.
+in the indoor map and in at most 1 of the 90 trials in the
+outdoor map.
+In each of these 8 poses, the map frame shows a different
+place from the query. In five, it resembles the query in type,
+such as the covered walkway at night registered to an office
+corridor, and the other three register a car park to an office. Most
+of these poses appear late, five of the eight after more than 4 s,
+whereas 90% of the correct poses on the test sequences arrive
+within the first second. With the outdoor setting of KITTI and
+ROVER, which accepts references at a lower covisibility and
+clusters proposals over a larger radius, CROSS 2 relocalizes in
+no more of the outdoor test trials, but it returns a pose for up
+to 26% of the indoor sequences placed in the outdoor map.
+I. Ablations
+Fine-tuning. In Table V, we isolate the effect of the fine-
+tuned backbone by running the same configuration with both
+models. Fine-tuning improves relocalization on ROVER in all
+configurations, most for stereo (80 trials won and 19 lost) and
+for monocular with odometry (65 won and 7 lost), and it is
+neutral on OpenLORIS. With an IMU, the effect on ROVER
+is within the run-to-run variation at 3 m and significant at 5 m
+(96 trials won and 57 lost). Offline, the gain appears in cross-
+session pairs, while single-session accuracy on ETH3D and
+DTU [1] is preserved or improved. In contrast, fine-tuning all
+weights without the measures of Sec. IV-D lowered single-
+session pose accuracy on ETH3D from 0.72 to 0.51 AUC@3◦.
+The only systematic loss occurs in the OpenLORIS corridor,
+where the fine-tuned model accepts more long loop edges
+between the end and the start of the corridor loop, with larger
+errors (Sec. V-K).
+Covisibility. In an offline probe with an earlier checkpoint,
+the head ranked overlapping pairs better than the geometric
+score (AUC of 0.988 compared with 0.974 on OpenLORIS
+windows). In the system, replacing the geometric score by
+the calibrated head improved stereo relocalization on ROVER,
+with 44 trials won and 19 lost, and left OpenLORIS and
+SimChange unchanged. The calibration is essential: without
+it, the head lost about one in eight ROVER trials, because its
+probabilities are compressed outdoors and fewer references
+pass the gate. Across six covisibility variants on ROVER,
+relocalization success followed the number of references that
+passed the gate in each pass, not the offline ranking quality.
+The head also removes the need for the depth head of the
+keyframes, which raised the throughput of our benchmark runs
+by 5–35%.
+Back end, scale and pass size. Table VI summarizes the other
+design choices that changed the results, each of which addresses
+a specific failure. The largest effect on mapping came from
+the mapping back end, that is, the rules for mapping sessions
+together with the other changes of Sec. IV-F. With the same
+odometry, the ROVER maps became 7 times more accurate
+with the stereo estimator and 12 times more accurate with
+PnP. The placement rule reduced the wrong relocalizations
+of stereo CROSS 2 from 22 to 12 on ROVER and from 43
+to 27 on OpenLORIS, at the cost of 4 and 5 correct trials.
+With only four keyframes per pass, recall dropped for each
+OpenLORIS corridor query, whereas adding the right images
+of two keyframes to a pass of six keyframes did not change
+relocalization. The odometry scale guard was triggered in 907
+benchmark runs only on the night sequence for which it was
+designed.
+J. Runtime
+Table VII reports the throughput on one RTX 5090. Because
+observations are gated by motion, a pass runs on about a third
+of the frames, and over a whole query session every mode
+processes frames faster than a 10 Hz camera delivers them. The
+stereo-inertial mode has the smallest margin, with 15 frames
+per second. Within the 10 s relocalization trials, the rates are
+
+
+TABLE IV
+THE REAL ROBOT EXPERIMENT (T3): SUCCESS AT THE LOWER THRESHOLD (1 M INDOORS, 3 M OUTDOORS) BY THE TYPE OF CHANGE BETWEEN MAP
+AND TEST, THAT IS, ILLUMINATION (L), OBJECTS (O) OR BOTH (LO); ALL BUT ONE OF THE OUTDOOR L AND LO TRIALS WERE RECORDED AT NIGHT.
+SECOND HEADER ROW: NUMBER OF TRIALS. ALL: SUCCESS AT THE LOWER / UPPER THRESHOLD OVER ALL TRIALS. ≤2 S: FRACTION OF TRIALS WITH A
+CORRECT POSE WITHIN 2 S; VGGT-SLAM 2.0 AND AMB3R-SLAM REPORT THEIR POSES ONLY AFTER A TRIAL. WRONG: TRIALS THAT END WITH A
+POSE BEYOND THE UPPER THRESHOLD. RTAB-MAP WITH AN IMU BUILDS ITS OUTDOOR MAPS IN MORE THAN THE 2 H ALLOWED PER SESSION, SO ITS
+OUTDOOR TRIALS COUNT AS FAILURES WITHOUT A POSE. BEST PER COLUMN IN BOLD.
+indoor trials
+outdoor trials
+system
+L
+O
+LO
+L
+O
+LO
+all
+≤2 s
+wrong
+23
+35
+31
+77
+12
+29
+207
+207
+207
+CROSS 2 stereo + leg odom.
+0.91
+1.00
+1.00
+0.96
+1.00
+0.93
+0.966 / 0.976
+0.88
+1
+CROSS 2 RGB-D + leg odom.
+1.00
+1.00
+1.00
+1.00
+1.00
+0.97
+0.995 / 0.995
+0.96
+0
+CROSS 2 mono + leg odom.
+0.87
+1.00
+1.00
+0.99
+1.00
+0.97
+0.976 / 0.986
+0.93
+0
+CROSS 2 stereo + IMU
+1.00
+1.00
+0.97
+0.94
+1.00
+0.93
+0.961 / 0.961
+0.88
+4
+CROSS 2 mono + IMU
+0.91
+1.00
+0.97
+0.95
+1.00
+0.93
+0.957 / 0.971
+0.78
+2
+CROSS 2 PnP RGB-D + leg odom.
+0.91
+0.91
+1.00
+0.84
+1.00
+0.69
+0.874 / 0.874
+0.68
+1
+CROSS [66] RGB-D + leg odom.
+0.17
+0.06
+0.03
+0.01
+0.17
+0.03
+0.053 / 0.106
+0.09
+104
+RTAB-Map RGB-D + leg odom.
+0.39
+0.34
+0.23
+0.00
+0.58
+0.03
+0.174 / 0.174
+0.09
+0
+RTAB-Map stereo + leg odom.
+0.30
+0.34
+0.23
+0.00
+0.67
+0.03
+0.169 / 0.169
+0.11
+0
+RTAB-Map stereo + IMU
+0.22
+0.17
+0.16
+0.00
+0.00
+0.00
+0.077 / 0.087
+0.06
+1
+RTAB-Map RGB-D + IMU
+0.13
+0.29
+0.16
+0.00
+0.00
+0.00
+0.087 / 0.101
+0.06
+2
+ORB-SLAM3 stereo
+0.17
+0.14
+0.00
+0.00
+0.08
+0.00
+0.048 / 0.048
+0.02
+0
+ORB-SLAM3 RGB-D
+0.13
+0.03
+0.00
+0.00
+0.17
+0.00
+0.029 / 0.029
+0.02
+0
+ORB-SLAM3 stereo + IMU
+0.13
+0.40
+0.13
+0.05
+0.92
+0.03
+0.179 / 0.184
+0.00
+2
+ORB-SLAM3 RGB-D + IMU
+0.26
+0.29
+0.10
+0.03
+0.92
+0.03
+0.159 / 0.159
+0.00
+0
+VGGT-SLAM 2.0 mono
+0.74
+0.86
+0.65
+0.51
+0.50
+0.21
+0.570 / 0.575
+–
+0
+LingBot-Map mono
+0.00
+0.14
+0.13
+0.01
+0.08
+0.00
+0.053 / 0.077
+0.09
+191
+AMB3R-SLAM mono
+0.22
+0.29
+0.16
+0.03
+0.83
+0.00
+0.155 / 0.155
+–
+0
+TABLE V
+FINE-TUNING. RELEASED VGGT-ΩAGAINST VGGT-X IN THE SAME
+SYSTEM CONFIGURATION, WITH GEOMETRIC COVISIBILITY IN BOTH ARMS:
+T3 SUCCESS AT THE LOWER THRESHOLD, WITH THE TRIALS WON / LOST BY
+THE FINE-TUNED MODEL. BOTTOM: OFFLINE POSE ACCURACY ON
+HELD-OUT PAIRS (AUC AT 3◦; ROVER CROSS-SESSION PAIRS AT 30◦).
+system
+OpenLORIS RS@1 m
+ROVER RS@3 m
+stereo
+0.81 →0.81 (+3/−3)
+0.88 →0.94 (+80/−19)
+mono + odometry
+0.73 →0.73 (+5/−5)
+0.91 →0.97 (+65/−7)
+mono + IMU
+0.65 →0.68 (+13/−6) 0.81 →0.82 (+99/−83)
+offline AUC: ETH3D 0.721 →0.724, DTU 0.885 →0.921,
+OpenLORIS cross-session 0.117 →0.173,
+ROVER cross-session 0.333 →0.439
+lower, from 9.5 frames per second in the stereo-inertial mode
+to 35.5 in the monocular mode, likely because each trial starts
+with empty caches and observes every frame at first.
+The pass dominates the processing time, with 76% in the
+stereo mode, and in the inertial modes most of the remaining
+time goes to the measurements of the window graph on the
+same frames. Retrieval takes about 2 ms and PGO a few
+milliseconds. A VGGT-X pass is five to seven times slower
+than PnP, yet with wheel odometry the monocular and RGB-D
+modes process nearly as many frames per second as CROSS 2
+PnP, which runs PnP on every frame. On this GPU, the fast
+settings raise the frame rate by only 1.1 to 1.5 times, while in
+our tests they lost 1–6% of the relocalized trials in the stereo
+and monocular modes and 21% of those on ROVER in the
+stereo-inertial mode. We therefore keep 512 px images and six
+TABLE VI
+DESIGN CHOICES. EACH ROW IS A CONTROLLED COMPARISON MADE
+WHEN THE COMPONENT WAS INTRODUCED (SAME CODE AND DATA, ONE
+CHANGE). ROWS COME FROM DIFFERENT CODE VERSIONS, SO VALUES ARE
+COMPARABLE ONLY WITHIN A ROW.
+component
+measurement
+without →with
+mapping back end
+ROVER T1, stereo / PnP
+(m)
+0.64 / 1.58 →0.09 / 0.13
+verified loop closure
+(PnP)
+RS within 1 m, 5◦; two
+rendered scenes
+0.48 / 0.33 →0.53 / 0.48
+rotation test
+aliased corridor loops kept;
+true KITTI loops kept
+52 →1; 2,199 →2,199
+placement
+rule
+(stereo)
+wrong T3 poses, ROVER /
+OpenLORIS
+22 / 43 →12 / 27
+six
+keyframes
+(vs
+four)
+OpenLORIS T2 LR@1 m
+0.54 →0.66
+map-anchor
+filter
+(mono)
+indoor
+validation
+T2
+LR@1 m
+0.85 →0.93
+learned-depth prior
+(IMU)
+front-end ATE / DPVO +
+IMU
+0.89× →0.58×
+depth-bias
+state
+(IMU)
+front-end ATE, ROVER
+segment (m)
+11.7 →1.35
+IMU translation gate KITTI 01 map ATE, mono
++ IMU (m)
+158 →38
+odometry
+scale
+guard
+ROVER night T1, stereo +
+Basalt (m)
+38.9 →1.9
+calibrated
+covis.
+head
+ROVER T3, stereo, trials
+won / lost
++44 / −19
+keyframes by default.
+
+
+TABLE VII
+ON ONE RTX 5090, CROSS 2 LOCALIZES AT 15 TO 40 FRAMES PER
+SECOND IN EVERY SENSOR MODE. FRAMES PER SECOND WHILE
+LOCALIZING A QUERY SESSION (OPENLORIS OFFICE1-2 IN THE MAP OF
+OFFICE1-1) AND WHILE MAPPING (MAP). PASS: MEAN TIME OF ONE
+VGGT-X PASS (PNP FOR CROSS 2 PNP). OBSERVATION: MEAN /
+95TH-PERCENTILE TIME OF A FRAME THAT RUNS A PASS, ABOUT A THIRD
+OF THE FRAMES (EVERY FRAME FOR CROSS 2 PNP); THE OTHER FRAMES
+TAKE 3 MS (8 MS WITH AN IMU). FAST: 416 PX IMAGES, AND FOUR
+KEYFRAMES PER PASS IN THE STEREO MODES.
+query FPS
+map
+pass
+observation
+mode
+default
+fast
+FPS
+(ms)
+(ms)
+CROSS 2 PnP RGB-D + wheel
+41.4
+–
+33.7
+11
+24 / 29
+CROSS 2 RGB-D + wheel
+38.9
+45.6
+36.6
+54
+67 / 71
+CROSS 2 mono + wheel
+39.5
+46.0
+42.6
+52
+66 / 70
+CROSS 2 stereo + wheel
+25.4
+37.7
+34.9
+75
+93 / 104
+CROSS 2 mono + IMU
+19.3
+21.4
+17.5
+65
+130 / 134
+CROSS 2 stereo + IMU
+14.9
+20.5
+17.4
+108
+163 / 168
+K. Failure modes and limitations
+Perceptually aliased places. We find that about half of
+the failures of CROSS 2 with a stereo or RGB-D camera
+occur in two OpenLORIS scenes, the corridor and the market,
+which account for a tenth of the trials. The corridor contains
+perceptually aliased segments, and a query can be registered
+to the wrong one: all but one of the OpenLORIS poses with
+errors above 10 m lie there. In the cases we inspected, the
+query joins a segment with the same appearance and viewing
+direction as the true one. The wrong segment likely remains
+consistent with the robot’s motion, and the in-pass test cannot
+detect it when all keyframes of a pass come from it. In the
+same corridor, the fine-tuned model also accepts more long
+loop edges, and their larger errors likely bend the map.
+In the market, by comparison, most failures are near misses
+with final errors of 1–2 m, and on ROVER most failures occur
+under severe appearance changes at night or across seasons,
+over a third of them without a pose. A variant of the rendered
+corridor that is nearly symmetric under a rotation of 180◦
+shows the weakness of the corridor in isolation. Once most of
+the furniture had changed, half of the map matches of VGGT-X
+pointed to wrong places, the placement rule withheld the merge,
+and stereo CROSS 2 returned no pose in 6 of 11 trials that PnP
+solved correctly. The same weakness appears when the true
+place is missing from the map, where CROSS 2 returns a pose
+in 0–2% of the robot trials with the default setting (Sec. V-H).
+Rejecting confident registrations to perceptually aliased places
+will likely require reasoning over several passes or over the
+structure of the map.
+Sensors. A monocular camera cannot detect an odometry
+fault with a wrong scale, so the scale guard does not apply to it.
+The guard reacts to a change of this scale, and a constant bias
+passes it in every mode: the leg odometry of the quadruped
+reads 9–15% short of the two depth cameras, and all maps built
+with it have the scale of the odometry. The inertial window
+graph needs motion to observe the scale and drifts more than
+Basalt outdoors. The results of monocular CROSS 2 with an
+IMU also depend on the GPU host: on ROVER, identical runs
+reach 0.79 or 0.91 relocalization success at 5 m, for a reason
+we have not found.
+Evaluation. We report all results from single runs. The stereo,
+RGB-D and odometry configurations are nearly deterministic,
+whereas the configurations with visual or inertial odometry
+vary between runs. Because the external odometry of ROVER
+and SimChange is simulated from ground truth, the ROVER
+mapping results with this odometry measure the back end, not
+a deployed odometry. Finally, a hypothesis is realized only at
+a new keyframe, so a robot that stands still can relocalize only
+after it moves.
+VI. CONCLUSION
+We presented CROSS 2, a multi-session mapping system
+with relocalization robust to environmental change. It regis-
+ters the current view to retrieved keyframes with VGGT-X,
+recovers the metric scale of each registration from onboard
+measurements, and accepts a registration only after temporal
+and statistical verification. The model registers views where
+local features stop matching, and the verification rejects most of
+its confident errors, which in our experiments no threshold on a
+single registration separated from correct ones. With odometry,
+CROSS 2 relocalizes in 95–96% of the ROVER trials across
+seasons and at night and in 96–99.5% of the trials of the real
+robot experiment, more precisely than feature-based systems.
+The same registrations close loops seen from other directions,
+and every mapping run ends with one map. Two directions
+remain open: rejecting the remaining confident registrations
+in perceptually aliased environments, in particular when the
+true place is not in the map, and reducing the computational
+requirements for onboard deployment.
+REFERENCES
+[1] Henrik Aanæs, Rasmus Ramsbøl Jensen, George Vo-
+giatzis, Engin Tola, and Anders Bjorholm Dahl. Large-
+scale data for multiple-view stereopsis.
+International
+Journal of Computer Vision, 120(2):153–168, 2016. doi:
+10.1007/s11263-016-0902-9.
+[2] Amar Ali-bey, Brahim Chaib-draa, and Philippe Giguère.
+BoQ: A place is worth a bag of learnable queries. In
+Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 17794–
+17803, 2024. doi: 10.1109/CVPR52733.2024.01685.
+[3] Relja Arandjelovi´c, Petr Gronat, Akihiko Torii, Tomas
+Pajdla, and Josef Sivic. NetVLAD: CNN architecture for
+weakly supervised place recognition. In Proceedings of
+the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 5297–5307, 2016. doi: 10.
+1109/CVPR.2016.572.
+[4] Eduardo Arnold, Jamie Wynn, Sara Vicente, Guillermo
+Garcia-Hernando, Áron Monszpart, Victor Prisacariu,
+Daniyar Turmukhambetov, and Eric Brachmann. Map-
+free visual relocalization: Metric pose relative to a single
+image.
+In Proceedings of the European Conference
+on Computer Vision (ECCV), Lecture Notes in Com-
+
+
+puter Science, pages 690–708. Springer, 2022.
+doi:
+10.1007/978-3-031-19769-7_40.
+[5] Gabriele Berton and Carlo Masone.
+MegaLoc: One
+retrieval to place them all.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition Workshops (CVPRW), pages 2852–2858,
+2025. doi: 10.1109/CVPRW67362.2025.00269.
+[6] Yohann Cabon, Naila Murray, and Martin Humenberger.
+Virtual KITTI 2, 2020. arXiv preprint arXiv:2001.10773.
+[7] Cesar Cadena, Luca Carlone, Henry Carrillo, Yasir Latif,
+Davide Scaramuzza, José Neira, Ian Reid, and John J.
+Leonard.
+Past, present, and future of simultaneous
+localization and mapping: Toward the robust-perception
+age. IEEE Transactions on Robotics, 32(6):1309–1332,
+2016. doi: 10.1109/TRO.2016.2624754.
+[8] Ruojin Cai, Joseph Tung, Qianqian Wang, Hadar
+Averbuch-Elor, Bharath Hariharan, and Noah Snavely.
+Doppelgangers: Learning to disambiguate images of
+similar structures.
+In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV),
+pages 34–44, 2023. doi: 10.1109/ICCV51070.2023.00010.
+[9] Carlos Campos, Richard Elvira, Juan J. Gómez Rodríguez,
+José M. M. Montiel, and Juan D. Tardós. ORB-SLAM3:
+An accurate open-source library for visual, visual–inertial,
+and multimap SLAM. IEEE Transactions on Robotics, 37
+(6):1874–1890, 2021. doi: 10.1109/TRO.2021.3075644.
+[10] Lin-Zhuo Chen, Jian Gao, Shangzhan Zhang, Yihang
+Chen, Nan Xue, Jianyuan Wang, Christian Rupprecht,
+Xun Cao, Xing Zhu, Yujun Shen, Yao Yao, and Yinghao
+Xu. Geometric context transformer for streaming 3D
+reconstruction.
+In Proceedings of the European Con-
+ference on Computer Vision (ECCV), Lecture Notes in
+Computer Science, pages 293–314. Springer, 2026. doi:
+10.1007/978-3-032-37467-7_17.
+[11] Winston Churchill and Paul Newman. Experience-based
+navigation for long-term localisation. The International
+Journal of Robotics Research, 32(14):1645–1661, 2013.
+doi: 10.1177/0278364913499193.
+[12] Andrei Cramariuc, Lukas Bernreiter, Florian Tschopp,
+Marius Fehr, Victor Reijgwart, Juan Nieto, Roland Sieg-
+wart, and Cesar Cadena. maplab 2.0 – a modular and
+multi-modal mapping framework. IEEE Robotics and
+Automation Letters, 8(2):520–527, 2023. doi: 10.1109/
+LRA.2022.3227865.
+[13] Mark Cummins and Paul Newman.
+Appearance-only
+SLAM at large scale with FAB-MAP 2.0. The Interna-
+tional Journal of Robotics Research, 30(9):1100–1123,
+2011. doi: 10.1177/0278364910385483.
+[14] Kai Deng, Zexin Ti, Jiawei Xu, Jian Yang, and Jin
+Xie. VGGT-Long: Chunk it, loop it, align it – pushing
+VGGT’s limits on kilometer-scale long RGB sequences.
+In Proceedings of the IEEE International Conference on
+Robotics and Automation (ICRA), pages 5446–5453, 2026.
+doi: 10.1109/ICRA57385.2026.11697137.
+[15] Daniel DeTone, Tomasz Malisiewicz, and Andrew Rabi-
+novich. SuperPoint: Self-supervised interest point detec-
+tion and description. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+Workshops (CVPRW), 2018. doi: 10.1109/CVPRW.2018.
+00060.
+[16] Siyan Dong, Shuzhe Wang, Shaohui Liu, Lulu Cai,
+Qingnan Fan, Juho Kannala, and Yanchao Yang. Reloc3r:
+Large-scale training of relative camera pose regression
+for generalizable, fast, and accurate visual localization. In
+Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 16739–
+16752, 2025. doi: 10.1109/CVPR52734.2025.01560.
+[17] Johan Edstedt, Qiyu Sun, Georg Bökman, Mårten Waden-
+bäck, and Michael Felsberg. RoMa: Robust dense feature
+matching. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR),
+pages 19790–19800, 2024. doi: 10.1109/CVPR52733.
+2024.01871.
+[18] Richard Elvira, Juan D. Tardós, and José M. M. Montiel.
+ORBSLAM-Atlas: A robust and accurate multi-map
+system. In Proceedings of the IEEE/RSJ International
+Conference on Intelligent Robots and Systems (IROS),
+pages 6253–6259, 2019. doi: 10.1109/IROS40897.2019.
+8967572.
+[19] Martin A. Fischler and Robert C. Bolles.
+Random
+sample consensus: A paradigm for model fitting with
+applications to image analysis and automated cartography.
+Communications of the ACM, 24(6):381–395, 1981. doi:
+10.1145/358669.358692.
+[20] Christian Forster, Luca Carlone, Frank Dellaert, and
+Davide Scaramuzza. On-manifold preintegration for real-
+time visual–inertial odometry.
+IEEE Transactions on
+Robotics, 33(1):1–21, 2017.
+doi: 10.1109/TRO.2016.
+2597321.
+[21] Dorian Gálvez-López and Juan D. Tardós. Bags of binary
+words for fast place recognition in image sequences. IEEE
+Transactions on Robotics, 28(5):1188–1197, 2012. doi:
+10.1109/TRO.2012.2197158.
+[22] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we
+ready for autonomous driving? The KITTI vision bench-
+mark suite. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+3354–3361, 2012. doi: 10.1109/CVPR.2012.6248074.
+[23] Heiko Hirschmüller. Stereo processing by semiglobal
+matching and mutual information. IEEE Transactions
+on Pattern Analysis and Machine Intelligence, 30(2):328–
+341, 2008. doi: 10.1109/TPAMI.2007.1166.
+[24] Peter J. Huber. Robust estimation of a location parameter.
+The Annals of Mathematical Statistics, 35(1):73–101,
+1964. doi: 10.1214/aoms/1177703732.
+[25] Nikita Karaev, Ignacio Rocco, Benjamin Graham, Natalia
+Neverova, Andrea Vedaldi, and Christian Rupprecht.
+DynamicStereo: Consistent dynamic depth from stereo
+videos.
+In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR),
+pages 13229–13239, 2023. doi: 10.1109/CVPR52729.
+2023.01271.
+
+
+[26] Nikhil Keetha, Norman Müller, Johannes Schönberger,
+Lorenzo Porzi, Yuchen Zhang, Tobias Fischer, Arno
+Knapitsch, Duncan Zauss, Ethan Weber, Nelson An-
+tunes, Jonathon Luiten, Manuel Lopez-Antequera, Samuel
+Rota Bulò, Christian Richardt, Deva Ramanan, Sebastian
+Scherer, and Peter Kontschieder. MapAnything: Universal
+feed-forward metric 3D reconstruction. In Proceedings of
+the International Conference on 3D Vision (3DV), pages
+499–509, 2026. doi: 10.1109/3DV69130.2026.00054.
+[27] Mukul Khanna, Yongsen Mao, Hanxiao Jiang, Sanjay
+Haresh, Brennan Shacklett, Dhruv Batra, Alexander Clegg,
+Eric Undersander, Angel X. Chang, and Manolis Savva.
+Habitat synthetic scenes dataset (HSSD-200): An analysis
+of 3D scene scale and realism tradeoffs for ObjectGoal
+navigation. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR),
+pages 16384–16393, 2024. doi: 10.1109/CVPR52733.
+2024.01550.
+[28] Been Kim, Michael Kaess, Luke Fletcher, John Leonard,
+Abraham Bachrach, Nicholas Roy, and Seth Teller. Mul-
+tiple relative pose graphs for robust cooperative mapping.
+In Proceedings of the IEEE International Conference on
+Robotics and Automation (ICRA), pages 3185–3192, 2010.
+doi: 10.1109/ROBOT.2010.5509154.
+[29] Mathieu Labbé and François Michaud.
+Long-term
+online multi-session graph-based SPLAM with memory
+management.
+Autonomous Robots, 42(6):1133–1150,
+2018. doi: 10.1007/s10514-017-9682-5.
+[30] Mathieu Labbé and François Michaud. RTAB-Map as
+an open-source lidar and visual simultaneous localization
+and mapping library for large-scale and long-term online
+operation. Journal of Field Robotics, 36(2):416–446, 2019.
+doi: 10.1002/rob.21831.
+[31] Yasir Latif, César Cadena, and José Neira. Robust loop
+closing over time for pose graph SLAM. The International
+Journal of Robotics Research, 32(14):1611–1626, 2013.
+doi: 10.1177/0278364913498910.
+[32] Vincent Lepetit, Francesc Moreno-Noguer, and Pascal Fua.
+EPnP: An accurate O(n) solution to the PnP problem.
+International Journal of Computer Vision, 81(2):155–166,
+2009. doi: 10.1007/s11263-008-0152-6.
+[33] Vincent Leroy, Yohann Cabon, and Jerome Revaud.
+Grounding image matching in 3D with MASt3R. In Pro-
+ceedings of the European Conference on Computer Vision
+(ECCV), Lecture Notes in Computer Science, pages 71–91.
+Springer, 2024. doi: 10.1007/978-3-031-73220-1_5.
+[34] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y.
+Chen, Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo,
+Xiaowei Zhou, Guang Shi, Jiashi Feng, and Bingyi
+Kang. Depth Anything 3: Recovering the visual space
+from any views.
+In Proceedings of the International
+Conference on Learning Representations (ICLR), 2026.
+URL https://openreview.net/forum?id=yirunib8l8.
+[35] Philipp Lindenberger, Paul-Edouard Sarlin, and Marc
+Pollefeys. LightGlue: Local feature matching at light
+speed. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 17581–
+17592, 2023. doi: 10.1109/ICCV51070.2023.01616.
+[36] Yunze Liu, Yun Liu, Che Jiang, Kangbo Lyu, Weikang
+Wan, Hao Shen, Boqiang Liang, Zhoujie Fu, He Wang,
+and Li Yi. HOI4D: A 4D egocentric dataset for category-
+level human-object interaction. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 20981–20990, 2022.
+doi:
+10.1109/CVPR52688.2022.02034.
+[37] David G. Lowe. Distinctive image features from scale-
+invariant keypoints.
+International Journal of Com-
+puter Vision, 60(2):91–110, 2004. doi: 10.1023/B:VISI.
+0000029664.99615.94.
+[38] Stephanie Lowry, Niko Sünderhauf, Paul Newman, John J.
+Leonard, David Cox, Peter Corke, and Michael J. Milford.
+Visual place recognition: A survey. IEEE Transactions
+on Robotics, 32(1):1–19, 2016. doi: 10.1109/TRO.2015.
+2496823.
+[39] Will Maddern, Michael Milford, and Gordon Wyeth. CAT-
+SLAM: Probabilistic localisation and mapping using a
+continuous appearance-based trajectory. The International
+Journal of Robotics Research, 31(4):429–451, 2012. doi:
+10.1177/0278364912438273.
+[40] Dominic Maggio and Luca Carlone. VGGT-SLAM 2.0:
+Real-time dense feed-forward scene reconstruction. In
+Proceedings of Robotics: Science and Systems (RSS),
+2026. doi: 10.15607/RSS.2026.XXII.051.
+[41] Dominic Maggio, Hyungtae Lim, and Luca Carlone.
+VGGT-SLAM: Dense RGB SLAM optimized on the SL(4)
+manifold. In Advances in Neural Information Processing
+Systems (NeurIPS), volume 38, pages 143976–144004,
+2025. doi: 10.52202/085713-4324.
+[42] Joshua G. Mangelson, Derrick Dominic, Ryan M. Eustice,
+and Ram Vasudevan. Pairwise consistent measurement
+set maximization for robust multi-robot map merging.
+In Proceedings of the IEEE International Conference on
+Robotics and Automation (ICRA), pages 2916–2923, 2018.
+doi: 10.1109/ICRA.2018.8460217.
+[43] John McDonald, Michael Kaess, Cesar Cadena, José
+Neira, and John J. Leonard.
+Real-time 6-DOF multi-
+session visual SLAM over large-scale environments.
+Robotics and Autonomous Systems, 61(10):1144–1158,
+2013. doi: 10.1016/j.robot.2012.08.008.
+[44] Quinn McNemar.
+Note on the sampling error of the
+difference between correlated proportions or percentages.
+Psychometrika, 12(2):153–157, 1947.
+doi: 10.1007/
+BF02295996.
+[45] Michael J. Milford and Gordon F. Wyeth. SeqSLAM:
+Visual route-based navigation for sunny summer days
+and stormy winter nights. In Proceedings of the IEEE
+International Conference on Robotics and Automation
+(ICRA), pages 1643–1649, 2012.
+doi: 10.1109/ICRA.
+2012.6224623.
+[46] Riku Murai, Eric Dexheimer, and Andrew J. Davison.
+MASt3R-SLAM: Real-time dense SLAM with 3D re-
+construction priors. In Proceedings of the IEEE/CVF
+
+
+Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), pages 16695–16705, 2025. doi: 10.1109/
+CVPR52734.2025.01556.
+[47] Edwin Olson and Pratik Agarwal. Inference on networks
+of mixtures for robust robot mapping. The International
+Journal of Robotics Research, 32(7):826–840, 2013. doi:
+10.1177/0278364913479413.
+[48] Guilherme Potje, Felipe Cadar, André Araujo, Renato
+Martins, and Erickson R. Nascimento. XFeat: Accelerated
+features for lightweight image matching. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 2682–2691, 2024. doi:
+10.1109/CVPR52733.2024.00259.
+[49] Ethan Rublee, Vincent Rabaud, Kurt Konolige, and Gary
+Bradski. ORB: An efficient alternative to SIFT or SURF.
+In Proceedings of the IEEE International Conference on
+Computer Vision (ICCV), pages 2564–2571, 2011. doi:
+10.1109/ICCV.2011.6126544.
+[50] Paul-Edouard Sarlin, Cesar Cadena, Roland Siegwart,
+and Marcin Dymczyk.
+From coarse to fine: Robust
+hierarchical localization at large scale. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 12708–12717, 2019.
+doi: 10.1109/CVPR.2019.01300.
+[51] Paul-Edouard Sarlin, Daniel DeTone, Tomasz Malisiewicz,
+and Andrew Rabinovich. SuperGlue: Learning feature
+matching with graph neural networks. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 4937–4946, 2020. doi:
+10.1109/CVPR42600.2020.00499.
+[52] Torsten Sattler, Will Maddern, Carl Toft, Akihiko
+Torii, Lars Hammarstrand, Erik Stenborg, Daniel Safari,
+Masatoshi Okutomi, Marc Pollefeys, Josef Sivic, Fredrik
+Kahl, and Tomas Pajdla. Benchmarking 6DOF outdoor
+visual localization in changing conditions. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 8601–8610, 2018. doi:
+10.1109/CVPR.2018.00897.
+[53] Fabian Schmidt, Julian Daubermann, Marcel Mitschke,
+Constantin Blessing, Stephan Meyer, Markus Enzweiler,
+and Abhinav Valada. ROVER: A multiseason dataset
+for visual SLAM. IEEE Transactions on Robotics, 41:
+4005–4022, 2025. doi: 10.1109/TRO.2025.3577026.
+[54] Thomas Schöps, Johannes L. Schönberger, Silvano Gal-
+liani, Torsten Sattler, Konrad Schindler, Marc Pollefeys,
+and Andreas Geiger. A multi-view stereo benchmark
+with high-resolution images and multi-camera videos. In
+Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 2538–2547, 2017.
+doi: 10.1109/CVPR.2017.272.
+[55] Xuesong Shi, Dongjiang Li, Pengpeng Zhao, Qinbin Tian,
+Yuxin Tian, Qiwei Long, Chunhao Zhu, Jingwei Song, Fei
+Qiao, Le Song, Yangquan Guo, Zhigang Wang, Yimin
+Zhang, Baoxing Qin, Wei Yang, Fangshi Wang, Rosa
+H. M. Chan, and Qi She. Are we ready for service robots?
+The OpenLORIS-Scene datasets for lifelong SLAM. In
+Proceedings of the IEEE International Conference on
+Robotics and Automation (ICRA), pages 3139–3145, 2020.
+doi: 10.1109/ICRA40945.2020.9196638.
+[56] Jürgen Sturm, Nikolas Engelhard, Felix Endres, Wolfram
+Burgard, and Daniel Cremers.
+A benchmark for the
+evaluation of RGB-D SLAM systems. In Proceedings
+of the IEEE/RSJ International Conference on Intelligent
+Robots and Systems (IROS), pages 573–580, 2012. doi:
+10.1109/IROS.2012.6385773.
+[57] Niko Sünderhauf and Peter Protzel. Switchable constraints
+for robust pose graph SLAM.
+In Proceedings of the
+IEEE/RSJ International Conference on Intelligent Robots
+and Systems (IROS), pages 1879–1884, 2012. doi: 10.
+1109/IROS.2012.6385590.
+[58] Lauri Suomela, Jussi Kalliola, Harry Edelman, and Joni-
+Kristian Kämäräinen. PlaceNav: Topological navigation
+through place recognition. In Proceedings of the IEEE
+International Conference on Robotics and Automation
+(ICRA), pages 5205–5213, 2024.
+[59] Zachary Teed, Lahav Lipson, and Jia Deng. Deep patch
+visual odometry.
+In Advances in Neural Information
+Processing Systems (NeurIPS), volume 36, pages 39033–
+39051, 2023. doi: 10.52202/075280-1696.
+[60] Yulun Tian, Yun Chang, Fernando Herrera Arias, Car-
+los Nieto-Granda, Jonathan P. How, and Luca Carlone.
+Kimera-Multi: Robust, distributed, dense metric-semantic
+SLAM for multi-robot systems. IEEE Transactions on
+Robotics, 38(4):2022–2038, 2022.
+doi: 10.1109/TRO.
+2021.3137751.
+[61] Carl Toft, Will Maddern, Akihiko Torii, Lars Ham-
+marstrand, Erik Stenborg, Daniel Safari, Masatoshi Oku-
+tomi, Marc Pollefeys, Josef Sivic, Tomas Pajdla, Fredrik
+Kahl, and Torsten Sattler.
+Long-term visual localiza-
+tion revisited. IEEE Transactions on Pattern Analysis
+and Machine Intelligence, 44(4):2074–2088, 2022. doi:
+10.1109/TPAMI.2020.3032010.
+[62] Vladyslav Usenko, Nikolaus Demmel, David Schubert,
+Jörg Stückler, and Daniel Cremers. Visual-inertial map-
+ping with non-linear factor recovery.
+IEEE Robotics
+and Automation Letters, 5(2):422–429, 2020.
+doi:
+10.1109/LRA.2019.2961227.
+[63] Hengyi Wang and Lourdes Agapito. 3D reconstruction
+with spatial memory. In Proceedings of the International
+Conference on 3D Vision (3DV), pages 78–89, 2025. doi:
+10.1109/3DV66043.2025.00013.
+[64] Hengyi Wang and Lourdes Agapito. AMB3R: Accurate
+feed-forward metric-scale 3D reconstruction with backend.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), pages 14612–
+14625, 2026.
+[65] Hengyi Wang and Lourdes Agapito. AMB3R-SLAM:
+Kilometer-scale SLAM with hierarchical backend, 2026.
+arXiv preprint arXiv:2609.19518.
+[66] Jiaming Wang, Jizhuo Chen, Diwen Liu, Atharva Gho-
+tavadekar, Jiaxuan Da, Linh Kästner, and Harold Soh.
+Change-robust online topological memory for long-term
+
+
+relocalization and semantic navigation. In Advances in
+Neural Information Processing Systems (NeurIPS), 2026.
+arXiv:2605.02227.
+[67] Jiaming Wang, Jizhuo Chen, Diwen Liu, Atharva Gho-
+tavadekar, Jiaxuan Da, Linh Kästner, and Harold Soh.
+CROSS 3: Large-scale and long-term mapping with
+change-robust topological memory.
+Technical report,
+National University of Singapore, 2026. arXiv preprint,
+to appear.
+[68] Jiaming Wang, Jizhuo Chen, Diwen Liu, Atharva Gho-
+tavadekar, Jiaxuan Da, Linh Kästner, and Harold Soh.
+CROSS cloud: Running change-robust relocalization with
+a remote GPU. Technical report, National University of
+Singapore, 2026. arXiv preprint, to appear.
+[69] Jiaming Wang, Diwen Liu, Jizhuo Chen, Jiaxuan Da,
+Jiamo Hu, Zhiwei Xue, Linh Kästner, and Harold Soh.
+TOPO-Bench: An open-source topological mapping eval-
+uation framework with quantifiable perceptual aliasing.
+In Proceedings of the IEEE International Conference on
+Robotics and Automation (ICRA), pages 2172–2179, 2026.
+doi: 10.1109/ICRA57385.2026.11696152.
+[70] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. VGGT:
+Visual geometry grounded transformer. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 5294–5306, 2025. doi:
+10.1109/CVPR52734.2025.00499.
+[71] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Schönberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht. VGGT-Ω. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 21486–21499, 2026.
+[72] Qianqian Wang, Yifei Zhang, Aleksander Holynski,
+Alexei A. Efros, and Angjoo Kanazawa. Continuous 3D
+perception model with persistent state. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 10510–10522, 2025.
+doi: 10.1109/CVPR52734.2025.00983.
+[73] Shuzhe Wang, Vincent Leroy, Yohann Cabon, Boris
+Chidlovskii, and Jerome Revaud.
+DUSt3R: Geomet-
+ric 3D vision made easy.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 20697–20709, 2024.
+doi:
+10.1109/CVPR52733.2024.01956.
+[74] Wenshan Wang, Delong Zhu, Xiangwei Wang, Yaoyu
+Hu, Yuheng Qiu, Chen Wang, Yafei Hu, Ashish Kapoor,
+and Sebastian Scherer.
+TartanAir: A dataset to push
+the limits of visual SLAM.
+In Proceedings of the
+IEEE/RSJ International Conference on Intelligent Robots
+and Systems (IROS), pages 4909–4916, 2020.
+doi:
+10.1109/IROS45743.2020.9341801.
+[75] Yifan Wang, Jianjun Zhou, Haoyi Zhu, Wenzheng Chang,
+Yang Zhou, Zizun Li, Junyi Chen, Jiangmiao Pang,
+Chunhua Shen, and Tong He. π3: Permutation-equivariant
+visual geometry learning. In Proceedings of the Interna-
+tional Conference on Learning Representations (ICLR),
+2026. URL https://openreview.net/forum?id=DTQIjngDta.
+[76] Frank Wilcoxon.
+Individual comparisons by ranking
+methods. Biometrics Bulletin, 1(6):80–83, 1945. doi:
+10.2307/3001968.
+[77] Mitchell Wortsman, Gabriel Ilharco, Jong Wook Kim,
+Mike Li, Simon Kornblith, Rebecca Roelofs, Raphael
+Gontijo
+Lopes,
+Hannaneh
+Hajishirzi,
+Ali
+Farhadi,
+Hongseok Namkoong, and Ludwig Schmidt.
+Robust
+fine-tuning of zero-shot models.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 7949–7961, 2022.
+doi: 10.1109/CVPR52688.2022.00780.
+[78] Ming Xu, Tobias Fischer, Niko Sünderhauf, and Michael
+Milford. Probabilistic appearance-invariant topometric
+localization with new place awareness. IEEE Robotics
+and Automation Letters, 6(4):6985–6992, 2021. doi: 10.
+1109/LRA.2021.3096745.
+[79] Heng Yang, Pasquale Antonante, Vasileios Tzoumas, and
+Luca Carlone. Graduated non-convexity for robust spatial
+perception: From non-minimal solvers to global outlier
+rejection. IEEE Robotics and Automation Letters, 5(2):
+1127–1134, 2020. doi: 10.1109/LRA.2020.2965893.
+[80] Bianca Zadrozny and Charles Elkan. Transforming classi-
+fier scores into accurate multiclass probability estimates.
+In Proceedings of the ACM SIGKDD International Con-
+ference on Knowledge Discovery and Data Mining (KDD),
+pages 694–699, 2002. doi: 10.1145/775047.775151.
+[81] Yang Zheng, Adam W. Harley, Bokui Shen, Gordon
+Wetzstein, and Leonidas J. Guibas.
+PointOdyssey: A
+large-scale synthetic dataset for long-term point tracking.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision (ICCV), pages 19798–19808, 2023.
+doi: 10.1109/ICCV51070.2023.01818.
+
+
+APPENDIX A
+IMPLEMENTATION DETAILS
+Pass and covisibility. Images are centre-cropped to an aspect
+ratio between 0.5 and 2 and resized to 512 px on the longer
+side. Since the model assumes that the principal point lies
+at the image centre, we rotate the predicted cameras into the
+calibrated camera frame, which removes a yaw bias of about
+1◦on KITTI. We also tested reduced precision (FP8) for the
+pass, but rejected it because it shifted poses by up to 44 cm.
+A reference is valid when its covisibility reaches 0.15 (0.10
+on KITTI and ROVER) and its distance is at most 40 m. The
+geometric score uses a 48 × 48 grid of pixels whose depth
+confidence lies above the 30% quantile and a depth tolerance
+ϵ = 0.15. The covisibility head maps the final camera token
+and the mean register token of a view (2×2048 values) to a
+256-dimensional embedding and the pair feature [a⊙b, |a−b|]
+to one logit (2.4 M parameters). Its isotonic map has 138 knots
+and was fitted on 600 held-out training windows. The current
+view becomes a permanent keyframe when the best retrieval
+score is below 0.75 or the best covisibility is below 0.35, and a
+proposal cluster with at least two references at a covisibility of
+0.3 or more counts as three frames of evidence. In the VGGT-X
+modes, observations run after 0.3 m or 0.15 rad of motion or
+at every third frame, and at every frame during the first ten
+frames of a session, while CROSS 2 PnP observes every frame.
+Retrieval (BoQ, top 10) is reused while the robot moves less
+than 0.2 m and 0.15 rad.
+Anchor fusion (monocular). Each scale sample sj receives
+the weight wj = ωj (ˆbj/ maxk ˆbk) exp(−θ2
+j/2σ2
+θ) exp(−(ℓj −
+˜ℓ)2/2ˆσ2
+ℓ), with ℓj = log sj, ˜ℓthe median of the ℓj, ˆσℓ=
+max(1.4826 MAD, 0.15), ˆbj the predicted baseline, θj the
+rotation disagreement (σθ = 10◦), and ωj = 1 for map anchors
+and 0.5 for odometry anchors. Anchors with a rotation error
+above 20◦or, for stereo and map anchors, a direction cosine
+below 0.5 are rejected. When the coefficient of variation of
+the samples is below 0.2, we take their weighted mean, and
+otherwise the weighted Huber location of Equation (7). The
+weighted log-spread ˆσs inflates the translation noise of each
+measurement by ˆσs∥ti∥. The odometry anchor requires at least
+0.15 m of motion, map pairs are 0.5 to 60 m apart (at most
+eight), and the two keyframes of a pair must reach a covisibility
+of 0.15 with each other.
+Depth scale (RGB-D). Trusted pixels have a measured depth
+of 0.2 to 10 m and a model confidence of at least the median,
+and a view needs 200 of them.
+Window graph. We solve the graph with Gauss–Newton
+iterations and Huber kernels and marginalize the oldest node
+into a prior. The window holds the last 20 visual measurements,
+and the keyframe of a measurement pass is replaced once it
+is 2 s old. Relative-pose factors use a rotation noise of 0.5◦
+combined in quadrature with 5% of the angle and a translation
+noise of 3% of the predicted length. Gauge links are used when
+the spread of the log-ratio is below 0.25. The learned depth
+factor has a noise floor of 0.15 in log scale, and the stereo
+depth factor a floor of 0.02. The window also estimates a small
+correction of the rotation magnitudes predicted by the model.
+The rotation gate accepts deviations up to max(2◦, 3σgyro).
+The monocular translation gate rejects a pass whose length
+differs from the IMU prediction by more than a factor of 1.5
+and whose velocity lies more than 4σ away, while the last
+five rotation tests passed. In the stereo mode, the IMU instead
+arbitrates between the pass and the motion of corners tracked
+in the stereo images. The graph reports motion after four nodes,
+once the standard deviation of the current log-scale is below
+0.35.
+Back end. The visual noise is 0.03 + 0.02d m and 0.003 +
+0.001d rad at a distance d, and the odometry noise is k L/√n
+plus a floor for a motion L integrated from n readings; the
+modes with Basalt odometry use a lower odometry noise. All
+tests use a χ2 threshold at a confidence of 0.999, and the modes
+with the vertical gate (below) also test proposals for the tracked
+hypothesis with a 6-DoF innovation gate at a confidence of
+0.99. The online noise scales are bounded to [1, 5], and the
+prior test inflates the standard deviation of the chain by a
+factor of 2. A measurement of a keyframe from the same
+session enters the graph only if the odometry chain between
+its endpoints is at least twice as uncertain as the measurement
+itself, because measurements of the keyframes just behind the
+robot repeat the correlated error of the estimator. For the same
+reason, only the nearest verified loop edge of each pass enters
+the graph, since all references of a pass share its error. The
+noise of edges to a stored map is refitted from the residuals of
+that map when it is saved. A hypothesis merge is rejected when
+more than half of its edges remain outliers in the posterior test.
+Mapping sessions do not adopt or merge hypotheses, except in
+the monocular mode with DPVO and an IMU. The scale guard
+uses windows of 30 observations and a band of [ 1
+2, 2] times
+the long-term ratio. The stereo modes with wheel or Basalt
+odometry and the monocular modes with wheel odometry, an
+IMU, or DPVO with an IMU add two rules for joining a
+stored map: the placement rule, which requires a placement
+to be supported at six or more steps and at twice the steps of
+any competing placement, and a vertical gate that withdraws
+a session anchor whose edge fails the posterior test, which
+prevents merges onto the wrong floor of a building.
+Fine-tuning. Stage 1 trains aggregator blocks 9–24, the
+camera and register tokens and the heads for 10k steps
+on 19 datasets (TartanAir, Map-free, Hypersim, Virtual
+KITTI 2, MegaDepth, uCO3D, CO3D, BlendedMVS, MVS-
+Synth, WildRGB-D, PandaSet, Spring, Unreal4K, ScanNet++,
+ScanNet, ARKitScenes, Waymo, DL3DV and BEDLAM) with
+a learning rate of 10−5 and an exponential moving average.
+Stage 2 adds close-range and people data [25, 36, 81] for
+3k steps. The weights are then blended (0.7 fine-tuned, 0.3
+released). Because the blend changes the features of the
+backbone, the covisibility head is trained last, for 3k steps
+on the frozen blend, and its isotonic calibration (Sec. IV-C)
+is fitted afterwards. The same stage trains a metric-scale
+head, which the released modes do not use. Cross-session
+windows are sampled with a probability of 0.3 to 0.6 where
+multi-session data exist, wrong-place windows with a prob-
+
+
+ability of 0.2, and groups of two or three negatives with
+a probability of 0.1 to 0.3, half of them from the five
+places whose descriptor is closest to the query. The loss is
+5Lcam +Ldepth +Lpoint +Lscale +Lcovis +Lpose
+dist +0.5 Ldepth
+dist .
+The pose and depth losses apply only to frames that are linked
+to the query through overlapping views or belong to the session
+of the query. On sequential windows of datasets whose poses
+come from structure-from-motion, the ground-truth camera loss
+is down-weighted (0.2) and the pose distillation up-weighted
+(5), since we expect these poses to be no more accurate than
+the predictions of the model.
+Tracking analysis (Sec. V-G). A tracking loss of ORB-
+SLAM3 starts when its tracking state leaves “OK” after initial-
+ization and ends when the state is “OK” in two consecutive
+frames. We count losses of at least one second, and losses
+of its two configurations that overlap form one place, which
+extends from 1.5 s before its first lost frame to its last one.
+FAST corners are counted in the left stereo image at the first
+detection threshold of our ORB-SLAM3 settings, and a pass
+has a near-blank view when its previous or its current frame
+contains at most 13 of them. When the odometry of RTAB-
+Map is lost, it restarts from its last pose, so we count it as
+lost where its position stands still for at least 0.5 s while the
+ground truth moves, which is consistent with the losses that its
+log reports. At a turn, we consider the passes and the frame-
+to-frame rotations of the baselines from 1 s before to 3 s after
+the first lost frame, and the rotation error of a baseline is that
+of its relative pose over the two seconds centred on this frame.
+The distance that passes measure is the sum of the lengths of
+their translations, each scaled by the scale that the window
+graph estimates for its pass, and the distances of the monocular
+baselines are scaled by their Sim(3) scale. These quantities
+and the drift curves of Fig. 9, which align each system with
+the ground truth at the first frame of the segment, use the poses
+that a system reports online. AMB3R-SLAM reports only final
+poses, and VGGT-SLAM 2.0 only those of its keyframes, so it
+has no curve. The record of the passes and the drift curve of
+CROSS 2, which is the odometry of its window graph, come
+from a separate run of the released code on another GPU type,
+whose errors differ from those of the benchmark run by at
+most 0.05 m on 20 of the 22 sequences and by at most 0.16 m
+on the other two.
+Loop-closure analysis (Sec. V-F). A loop edge is an infor-
+mative visual edge of the final pose graph between keyframes
+of the same session, and it is correct when its translation error
+is at most 0.3 m plus 10% of its length and its rotation error at
+most 10◦. The overlap of an offered keyframe with the current
+view is the share of its depth points that the ground-truth poses
+move into the current camera with a consistent depth.
+Threshold sweeps (Sec. V-D). Each baseline builds its maps
+once with the settings of our other experiments, and every
+setting relocalizes the same 215 OpenLORIS trials in these
+maps. RTAB-Map with its visual-inertial odometry (RGB-D)
+varies its inlier threshold from 6 to 50. ORB-SLAM3 (RGB-D,
+with and without an IMU) scales every match and inlier count
+of its place-recognition check by 0.25 to 2 and requires one
+to three confirming keyframes. VGGT-SLAM 2.0 varies its
+retrieval threshold from 0.80 to 1.25, and AMB3R-SLAM its
+residual gate from 0.04 to 0.32 and its overlap gate from 0.06
+to 0.40. At these settings, the sweep reproduces the success
+of the other experiments to within two trials, except for ORB-
+SLAM3, which relocalizes five to six fewer trials because its
+24 parallel real-time instances shared one fully loaded machine;
+all of its settings ran under the same load.
+SLAM baselines built on learned geometry. None of these
+systems can store and reload a map, so we run the map session
+once and keep the state that it ends with. Every T3 trial and
+T2 query session then starts from this state as a new session
+without a pose. For MASt3R-SLAM, this state is the map
+in memory (keyframes, factor graph and retrieval database),
+and a trial starts in its relocalization mode. VGGT-SLAM 2.0
+and AMB3R-SLAM restore their submaps, submap poses and
+retrieval index from files, and a trial starts a new chain of
+submaps whose first submap is fixed at the origin. The trial
+joins the map through the loop closure of the system and has
+no pose in the map before that. When the first loop closure
+to the map is accepted, we move the submaps of the trial
+to the pose that this loop implies before the pose graph is
+optimized. If they stay at the origin, VGGT-SLAM 2.0 leaves
+this loop unsatisfied in 30 of the 207 trials of the real robot
+experiment, which then end beyond the upper threshold, and
+no other outcome changes. AMB3R-SLAM keeps the stored
+map fixed and verifies a loop between query and map with
+its geometric test, but not with its drift and adjacency gates,
+which assume a path through the chain of submaps between
+the two ends. LingBot-Map restores the streaming state that
+it reaches at the end of the map session. VGGT-SLAM 2.0
+runs with its default of 16 new keyframes per submap, and
+MASt3R-SLAM with its evaluation configuration, which takes
+every second frame and lets the back end finish each keyframe
+before the next frame.
+APPENDIX B
+REFERENCE POSES FOR THE REAL ROBOT EXPERIMENT
+The quadruped of Sec. V-H has no ground truth. We compute
+its reference poses offline from the depth of the D455, the leg
+odometry and a dense matcher.
+Registration. For a pair of frames, RoMa [17] proposes
+correspondences, and we estimate the relative pose with PnP
+from the measured depth, in both directions and on points above
+the ground, since the repeating texture of a floor supports wrong
+poses. We accept a registration when the two directions agree,
+the inliers cover both images, the two depth maps agree under
+the pose, and, for at least 40% of the depth pixels of each
+frame, the dense match lies where the pose predicts it. This
+last test rejects perceptually aliased objects and corridors that
+pass the other tests, and we set its threshold on OpenLORIS
+pairs with ground truth.
+Pose graphs. The leg odometry reads short, by 12–15%
+compared to the D455 and by 9–10% compared to the stereo
+depth of the ZED 2i, so we first rescale it in each recording.
+The mapping session then forms a planar pose graph with
+
+
+loop closures between its passes, and each test recording
+forms a graph whose frames are anchored to map frames
+by registrations. A loop or an anchor enters a graph only if
+its neighbours confirm it through the odometry, and a group
+of loops only if the correction it asks for is plausible for the
+distance walked. A test sequence without an anchor of its own
+takes its pose from the neighbouring sequences through the
+odometry. We measure the error of this transport by leaving
+anchors out, and a sequence stays without a reference when
+this error can exceed 0.3 times the lower threshold.
+Accuracy. A reference pose is valid relative to the passes of
+the mapping session to which its anchors tie it, so the scorer
+chooses the map keyframe among those. For the OpenLORIS
+office, the references built in this way deviate from the motion-
+capture poses by 0.02 m in the median, and for a home and
+a long corridor by 0.12–0.14 m in the median, about 0.3 m
+at the 90th percentile and at most 0.7 m. Of the 216 test
+sequences, 188 are anchored, 19 take their pose by transport
+and 9 remain without a reference, of which 8 are daytime
+sequences outdoors. If the reference of a sequence were wrong
+by 0.3 m, the outcome would change in at most 4 of the 207
+trials of a system at the lower threshold and in none at the
+upper threshold.
+Inertial data. The released recordings contain no camera
+IMU, so the inertial configurations use the body IMU of the
+robot (196 Hz), which we extracted from the raw recordings
+on the clock of the camera frames. Since the robot turns
+mostly about the vertical axis, frame-to-frame camera rotations
+constrain the tilt of each camera relative to the IMU well
+and its heading poorly. We therefore estimate the tilt and the
+time offset of each camera from these rotations and take the
+heading from the mount, after which the calibrations of the
+two mapping sessions agree to 1.0◦(D455) and 0.4◦(ZED 2i).
+The noise densities are measured while the robot walks, so
+they include its vibration.
+Controls. As a check of the calibration and the odometry
+convention, each system also relocalizes 20 windows of each
+mapping session in its own map. CROSS 2, CROSS 2 PnP and
+RTAB-Map succeed in all windows except one of RTAB-Map
+stereo outdoors, whereas VGGT-SLAM 2.0 succeeds in 26 of
+the 40 windows. For ORB-SLAM3, as on the other datasets, a
+query pose counts once the query has been merged into the
+largest part of its atlas. Without an IMU, it succeeds in 22 of
+the 40 windows with stereo and in 15 with RGB-D, and in 21
+of 22 and 15 of 18 of the windows that lie mostly in this part.
+Its monocular configuration relocalizes in 1 of the 207 trials.
+We crop the rectified ZED pair to the rectangle that is valid in
+both images. With the black borders left in, stereo CROSS 2
+relocalizes in 84 of the 89 indoor trials, compared to 87 with
+the cropped pair.
+APPENDIX C
+RECOVERY FROM LOST TRACKS
+Tracking can fail entirely, for instance when a camera is
+covered or a sensor drops out, and the belief can then no longer
+be propagated. CROSS 2 handles such a lost track by starting
+TABLE VIII
+RECOVERY AFTER 10 S BLACKOUTS IN A STORED MAP: SHARE OF
+BLACKOUTS AFTER WHICH THE SYSTEM HAS A CORRECT POSE AGAIN, THE
+SHARE WITHIN 5 S, THE MEDIAN TIME TO RECOVER, AND THE SHARE
+AFTER WHICH IT REPORTS A WRONG POSE FOR AT LEAST 1 S. RTAB-MAP
+(OWN) USES ITS VISUAL ODOMETRY, AND RTAB-MAP (EXT.) THE
+EXTERNAL ODOMETRY WITHOUT BEING TOLD OF THE RESTART.
+system
+recovered within 5 s median wrong
+ROVER, 86 blackouts
+CROSS 2 stereo
+0.92
+0.80
+0.7 s
+0.14
+CROSS 2 RGB-D
+0.91
+0.76
+0.7 s
+0.19
+CROSS 2 PnP RGB-D
+0.92
+0.77
+0.7 s
+0.16
+ORB-SLAM3 stereo
+0.29
+0.17
+0.7 s
+0.16
+ORB-SLAM3 RGB-D
+0.36
+0.22
+1.2 s
+0.00
+RTAB-Map stereo (own)
+0.20
+0.12
+3.7 s
+0.29
+RTAB-Map RGB-D (own)
+0.36
+0.17
+5.9 s
+0.44
+RTAB-Map stereo (ext.)
+0.26
+0.15
+2.9 s
+0.42
+RTAB-Map RGB-D (ext.)
+0.27
+0.19
+2.0 s
+0.56
+OpenLORIS, 24–25 blackouts
+CROSS 2 stereo
+0.83
+0.58
+0.95 s
+0.21
+CROSS 2 RGB-D
+0.72
+0.68
+0.45 s
+0.24
+CROSS 2 mono
+0.76
+0.64
+0.6 s
+0.20
+CROSS 2 PnP RGB-D
+0.80
+0.60
+1.55 s
+0.24
+ORB-SLAM3 stereo
+0.38
+0.12
+8.8 s
+0.12
+ORB-SLAM3 RGB-D
+0.28
+0.12
+5.3 s
+0.12
+RTAB-Map stereo (own)
+0.58
+0.21
+7.2 s
+0.62
+RTAB-Map RGB-D (own)
+0.44
+0.24
+1.5 s
+0.64
+RTAB-Map stereo (ext.)
+0.25
+0.08
+6.6 s
+0.50
+RTAB-Map RGB-D (ext.)
+0.20
+0.08
+15.4 s
+0.52
+a new session in the map built so far, as if the map had been
+saved and loaded again. The track restarts without a pose in the
+map and joins it through the same relocalization, placement rule
+and tests as a session that loads a stored map, and until it joins,
+the system reports no pose. A track that is lost again before
+its session joins stays in that session, and in a run that builds
+its own map, such a session joins only through the verified
+merge. Only a stream in which the odometry reports a restart
+can trigger this path, and no stream of the other experiments
+contains one.
+Protocol. We cut every input for 10 s at random times while
+the robot moves on, in the query sessions of OpenLORIS
+(about one blackout every 30 s, 24–25 that the map covers)
+and ROVER (one every 60 s, 86 blackouts). The frames of the
+blackout are removed, and the odometry misses the motion
+over it, so that when the inputs return, the robot is 1–14 m
+from where it was (median 6.6 m on OpenLORIS and 4.0 m on
+ROVER) and has turned by up to 173◦. No tracker can bridge
+such a gap, so the system must relocalize. The first frame after
+a blackout is marked as an odometry restart, as a driver reports
+an odometry source that failed and came back. ORB-SLAM3
+and RTAB-Map with its own odometry notice the gap in the
+images, whereas RTAB-Map with external odometry cannot
+be told in its wrapper. A system has recovered when its error,
+measured against the pose implied by the map, falls below
+the lower threshold and stays there for 0.5 s before the next
+blackout, and it reports a wrong pose when its pose lies beyond
+the upper threshold for at least 1 s after the blackout.
+Results. Table VIII shows that CROSS 2 has a correct pose
+again after 83% of the indoor and 92% of the outdoor blackouts,
+
+
+typically within a second, whereas ORB-SLAM3 and RTAB-
+Map recover after at most 58% of the indoor and 36% of the
+outdoor blackouts, mostly after many seconds or after reporting
+a wrong pose. In the five ROVER sessions recorded in daylight
+or at dusk, stereo CROSS 2 recovers after every blackout and
+never reports a wrong pose. Much of the gap to the baselines
+is relocalization across sessions, since the baselines often had
+no pose in the stored map before the blackout. Given a correct
+pose before a ROVER blackout, they recover after 61–80% of
+the blackouts, compared with 95% for CROSS 2. The recovery
+is only as good as the relocalization at that place: in the
+perceptually aliased OpenLORIS corridor (4 of 8 blackouts)
+and at night on ROVER (12 of 21), CROSS 2 rejoins the map
+at a wrong place. CROSS 2 PnP recovers about as well as
+CROSS 2 on both datasets, likely because after a blackout the
+robot relocalizes against keyframes that it took minutes earlier,
+under the same conditions, where feature matching works. The
+recovery therefore comes from the belief, the back end and
+the handling of a lost track rather than from the foundation
+model, whose advantage shows across sessions.
+Handling of lost tracks. The handling of a lost track decides
+whether the robot obtains the pose that its belief finds. If a
+lost track only restarts the tracked hypothesis in a new frame,
+as in the original CROSS, stereo CROSS 2 still recovers after
+79% of the same OpenLORIS blackouts, but after a median
+of 7.0 s, and it reports a wrong pose after 92% of them. If the
+system is not told about the restart and the odometry silently
+misses the motion, its most likely hypothesis is correct again
+after a median of 1.1 s, but the published pose follows only
+after 6.9 s.
+Mapping with blackouts. With the same blackouts during
+mapping, no system keeps a correct map. ORB-SLAM3 leaves
+most stretches after a blackout as separate maps, RTAB-Map
+keeps one graph but continues from the frozen pose and rarely
+corrects it, and CROSS 2 rejoins most stretches, a third of them
+at a wrong place. When a blackout ends, the partial map often
+contains no view similar to the robot’s, for example because
+the robot stands where it has been but faces the other way, and
+VGGT-X can then register the view to a perceptually aliased
+place, the weakness that Sec. V-K describes for places outside
+the map.
+APPENDIX D
+FULL RESULT TABLES
+Table IX lists every configuration of CROSS 2, CROSS 2
+PnP and the original CROSS, including those with visual
+odometry (DPVO [59]) and a monocular variant that uses
+Depth Anything 3 depth with two-view matching in a separate
+monocular back end, and Table X lists every baseline configu-
+ration. All cells follow the protocol of Sec. V-A, and T2 and
+T3 give the lower / upper threshold.
+
+
+TABLE IX
+ALL CONFIGURATIONS OF CROSS 2, CROSS 2 PNP AND CROSS. T1: ATE OF THE FINAL TRAJECTORY, MEAN OVER THE FINISHED SEQUENCES OF
+KITTI (RGB-D WITH STEREO DEPTH), OPENLORIS AND ROVER; SCALE ERROR (SEC. V-A); BROKEN RUNS OF THE 30 OPENLORIS AND ROVER
+SEQUENCES (CRASHED, UNDER 80% OF THE FRAMES, OR A FRAGMENTED MAP). T2: LOCALIZATION RECALL (LR); T3: RELOCALIZATION SUCCESS (RS);
+BOTH AT THE LOWER / UPPER THRESHOLD, AND ROBOT: THE REAL ROBOT EXPERIMENT, WHERE EXT. IS THE LEG ODOMETRY AND IMU THE BODY IMU.
+ODOMETRY: EXT. = THE ODOMETRY OF THE DATASET, BASALT = STEREO-INERTIAL ODOMETRY (OPENLORIS CELLS REPEAT THE EXT. ROW), DPVO =
+VISUAL ODOMETRY, DPVO + IMU = DPVO WITH AN INERTIAL SCALE FILTER, IMU = THE WINDOW GRAPH. DA3 MONO: THE MONOCULAR VARIANT OF
+SEC. V-C. (k/N ✗): k OF N SEQUENCES FAILED AND ARE LEFT OUT OF THE MEAN. –: NOT RUN.
+T1
+T2 LR
+T3 RS
+ATE (m)
+estimator
+odometry
+KITTI OpenLORIS
+ROVER
+scale err. broken OpenLORIS
+ROVER
+SimChange OpenLORIS
+ROVER
+SimChange
+robot
+PnP RGB-D
+ext.
+1.85
+0.76
+0.14
+0.9%
+0/30
+0.45/0.69
+0.98/0.98
+0.89/0.97
+0.59/0.67
+0.76/0.76
+0.94/0.95
+0.874/0.874
+PnP RGB-D
+Basalt
+2.78
+0.76
+0.64
+2.2%
+0/30
+0.45/0.69
+0.98/0.99
+0.95/0.97
+0.59/0.67
+0.76/0.77
+0.94/0.95
+–
+PnP RGB-D
+DPVO
+5.33
+5.27
+1.27
+2.9%
+0/30
+0.31/0.43
+0.95/0.96
+0.75/0.94
+0.58/0.67
+0.71/0.71
+0.91/0.93
+–
+VGGT-X RGB-D
+ext.
+1.98
+0.67
+0.10
+0.8%
+0/30
+0.72/0.82
+0.99/0.99
+0.98/0.98
+0.73/0.81
+0.95/0.96
+0.97/0.97
+0.995/0.995
+VGGT-X RGB-D
+Basalt
+2.95
+0.67
+0.64
+2.1%
+0/30
+0.72/0.82
+0.99/0.99
+0.95/0.98
+0.73/0.81
+0.96/0.96
+0.95/0.97
+–
+VGGT-X stereo
+ext.
+1.88
+0.82
+0.09
+0.9%
+0/30
+0.65/0.82
+0.99/1.00
+0.97/0.98
+0.76/0.84
+0.96/0.97
+0.96/0.97
+0.966/0.976
+VGGT-X stereo
+Basalt
+2.99
+0.82
+0.56
+2.2%
+0/30
+0.65/0.82
+0.99/1.00
+0.94/0.96
+0.76/0.84
+0.96/0.97
+0.95/0.96
+–
+VGGT-X stereo
+DPVO
+5.46
+1.11
+0.65
+2.9%
+0/30
+0.45/0.61
+0.99/1.00
+0.89/0.96
+0.68/0.79
+0.87/0.88
+0.93/0.94
+–
+VGGT-X stereo
+IMU
+13.10
+0.67
+2.09
+3.0%
+0/30
+0.81/0.90
+0.95/0.97
+0.98/0.98
+0.77/0.87
+0.95/0.95
+0.97/0.97
+0.961/0.961
+VGGT-X mono
+ext.
+1.95
+0.66
+0.09
+0.8%
+0/30
+0.72/0.82
+0.99/1.00
+0.99/0.99
+0.72/0.80
+0.96/0.97
+0.96/0.97
+0.976/0.986
+VGGT-X mono
+Basalt
+2.95
+0.66
+0.63
+2.1%
+0/30
+0.72/0.82
+0.98/0.98
+0.96/0.98
+0.72/0.80
+0.96/0.97
+0.95/0.96
+–
+VGGT-X mono
+DPVO
+14.98
+3.05
+38.78
+54%
+0/30
+0.40/0.48
+0.03/0.09
+0.69/0.96
+0.63/0.75
+0.33/0.38
+0.93/0.96
+–
+VGGT-X mono
+DPVO + IMU 18.76
+3.25
+18.52
+18%
+0/30
+0.37/0.55
+0.40/0.64
+0.96/0.97
+0.60/0.70
+0.86/0.91
+0.96/0.97
+–
+VGGT-X mono
+IMU
+30.65
+0.64
+6.64
+8.3%
+0/30
+0.58/0.78
+0.56/0.89
+0.97/0.98
+0.67/0.77
+0.69/0.79
+0.95/0.96
+0.957/0.971
+DA3 mono
+ext.
+1.45
+0.78
+0.16
+0.8%
+0/30
+0.45/0.72
+0.97/0.99
+0.92/0.97
+0.59/0.68
+0.69/0.70
+0.94/0.94
+–
+DA3 mono
+Basalt
+2.78
+0.78
+0.62
+2.2%
+0/30
+0.45/0.72
+0.96/0.99
+0.89/0.96
+0.59/0.68
+0.69/0.70
+0.93/0.94
+–
+DA3 mono
+DPVO
+17.70
+4.39
+17.29 (1/8 ✗)
+42%
+1/30
+0.38/0.47
+0.02/0.15
+0.39/0.74
+0.51/0.60
+0.42/0.46
+0.84/0.86
+–
+CROSS [66] RGB-D ext.
+91.16
+2.69
+6.55
+9.7%
+0/30
+0.26/0.27
+0.09/0.27
+–
+0.17/0.17
+0.53/0.53
+–
+0.053/0.106
+TABLE X
+ALL BASELINE CONFIGURATIONS. COLUMNS AS IN TABLE IX; ON THE ROBOT, + EXT. IS THE LEG ODOMETRY. (k/N ✗): k OF N SEQUENCES OR QUERY
+SESSIONS FAILED; a 1 OF 17 AND b 14 OF 43 QUERY SESSIONS FAILED. SCALE ERROR: ∗MEAN OVER THE DATASETS WITH A FINISHED RUN. RTAB-MAP
+WITH ITS OWN VIO BUILDS ITS OUTDOOR ROBOT MAPS IN MORE THAN THE 2 H ALLOWED PER SESSION, SO ITS OUTDOOR ROBOT TRIALS COUNT AS
+FAILURES. † LINGBOT-MAP HAS NO STEP THAT LINKS A QUERY TO THE MAP, SO ALL OF ITS POSES COUNT. ‡ FIVE EVENLY SPACED TRIALS PER QUERY
+SESSION. –: NOT RUN.
+T1
+T2 LR
+T3 RS
+ATE (m)
+configuration
+KITTI
+OpenLORIS ROVER scale err. broken OpenLORIS
+ROVER
+SimChange OpenLORIS
+ROVER
+SimChange
+robot
+ORB-SLAM3 RGB-D
+14.42
+0.72
+0.95
+3.0%
+12/30
+0.12/0.17
+0.37/0.38
+0.69/0.73
+0.18/0.25
+0.05/0.05
+0.61/0.62
+0.029/0.029
+ORB-SLAM3 stereo
+2.93
+0.61
+0.88
+3.0%
+10/30
+0.21/0.32
+0.38/0.38
+0.43/0.48
+0.20/0.27
+0.10/0.10
+0.37/0.37
+0.048/0.048
+ORB-SLAM3 mono
+16.03 (1/10 ✗)
+3.19
+(8/8 ✗)
+12×∗
+23/30
+0.07/0.13
+0.16/0.16
+0.04/0.20
+0.08/0.12
+0.06/0.06
+0.49/0.51
+0.005/0.005
+ORB-SLAM3 RGB-D-inertial
+6.99 (3/10 ✗)
+3.39
+33.48
+3.8×
+17/30
+0.11/0.15
+(7/7 ✗)
+0.85/0.85
+0.25/0.32
+(7/7 ✗)
+0.73/0.73
+0.159/0.159
+ORB-SLAM3 stereo-inertial
+3.92 (3/10 ✗)
+0.54
+76.41
+5.4×
+11/30
+0.23/0.26
+0.33/0.52
+0.82/0.82
+0.23/0.31
+0.22/0.23
+0.70/0.70
+0.179/0.184
+ORB-SLAM3 mono-inertial
+(10/10 ✗)
+1.94
+11.34
+7.3×∗
+22/30
+0.02/0.03
+0.00/0.00
+0.08/0.16
+0.00/0.00
+0.00/0.00
+0.18/0.19
+–
+RTAB-Map RGB-D + ext.
+–
+1.41
+1.95
+4.9%∗
+0/30
+0.21/0.26
+0.21/0.47
+0.68/0.71
+0.29/0.36
+0.14/0.14
+0.79/0.79
+0.174/0.174
+RTAB-Map stereo + ext.
+2.99
+1.61
+2.11
+2.6%
+0/30
+0.22/0.24
+0.26/0.40
+0.66/0.67
+0.30/0.35
+0.10/0.10
+0.76/0.77
+0.169/0.169
+RTAB-Map RGB-D + Basalt
+–
+1.41
+2.34
+9.4%∗
+0/30
+0.21/0.26
+0.24/0.46
+0.56/0.65
+0.29/0.36
+0.13/0.13
+0.77/0.78
+–
+RTAB-Map stereo + Basalt
+3.57
+1.61
+2.19
+3.6%
+0/30
+0.22/0.24
+0.21/0.36
+0.66/0.69
+0.30/0.35
+0.10/0.10
+0.76/0.76
+–
+RTAB-Map RGB-D, own VO
+–
+5.16
+4.09
+8.8%∗
+2/30
+0.09/0.16
+0.63/0.70
+0.21/0.31
+0.28/0.37
+0.13/0.13
+0.55/0.59
+–
+RTAB-Map stereo, own VO
+6.29
+4.51
+1.23
+3.4%
+2/30
+0.23/0.29
+0.58/0.60
+0.17/0.45
+0.28/0.38
+0.10/0.10
+0.71/0.74
+–
+RTAB-Map RGB-D, own VIO
+37.52
+5.07
+3.39
+7.2%
+2/30
+0.09/0.16
+0.56/0.64
+0.54/0.72
+0.29/0.38
+0.13/0.13
+0.75/0.78
+0.087/0.101
+RTAB-Map stereo, own VIO
+6.64
+4.49
+0.82
+3.8%
+2/30
+0.23/0.29
+0.64/0.64
+0.18/0.54
+0.28/0.36
+0.10/0.10
+0.71/0.75
+0.077/0.087
+MASt3R-SLAM mono
+66.08 (9/10 ✗)
+0.85
+(8/8 ✗)
+4.0×∗
+15/30
+0.13/0.13
+(7/7 ✗)
+0.29/0.34b
+0.25/0.25‡
+(7/7 ✗)
+0.60/0.65
+–
+VGGT-SLAM 2.0 mono
+48.35 (1/10 ✗)
+3.51
+3.49
+26×
+5/30
+0.13/0.21a
+0.15/0.21
+0.36/0.54
+0.35/0.43
+0.23/0.24
+0.54/0.70
+0.570/0.575
+LingBot-Map mono†
+28.54
+3.36
+4.49
+11×
+0/30
+0.22/0.35
+0.21/0.49
+0.40/0.60
+0.29/0.36
+0.33/0.43
+0.47/0.51
+0.053/0.077
+AMB3R-SLAM mono
+24.31
+1.94
+2.26
+36%
+0/30
+0.13/0.21
+0.42/0.47
+0.76/0.83
+0.23/0.28
+0.27/0.27
+0.65/0.65
+0.155/0.155
+AMB3R-SLAM stereo
+59.46
+2.68
+12.23
+29%
+0/30
+0.16/0.23
+0.02/0.09
+0.76/0.82
+0.17/0.19‡
+0.21/0.21‡
+0.65/0.65
+–
+AMB3R-SLAM RGB-D
+–
+2.61
+4.33
+24%∗
+0/30
+0.07/0.18
+0.07/0.29
+0.74/0.82
+0.12/0.17‡
+0.32/0.32‡
+0.65/0.65
+–

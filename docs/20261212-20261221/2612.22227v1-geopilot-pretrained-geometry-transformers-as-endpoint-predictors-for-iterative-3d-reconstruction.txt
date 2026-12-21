@@ -1,0 +1,4347 @@
+GeoPilot: Pretrained Geometry Transformers as Endpoint Predictors
+for Iterative 3D Reconstruction
+Qianliang Wu1
+Yaqing Ding2
+Guangwei Gao3
+Weiping Ding1
+Jianjun Qian3
+1Nantong University
+2Southeast University
+3Nanjing University of Science and Technology
+Input view
+Pi3
+GeoPilot (Pi3)
+VGGT
+GeoPilot (VGGT)
+(a)  Camera pose on ETH3D
+AUC@30 (%)    /    F1 (%)    /    Distance (m)
+Terrains
+72.47
+59.06
+0.334
+/
+/
+75.39
+62.93
+0.301
+/
+/
+64.26
+66.80
+0.308
+/
+/
+71.59
+70.67
+0.204
+/
+/
+Office
+65.32
+93.70
+0.083
+/
+/
+66.18
+93.98
+0.077
+/
+/
+79.74
+99.07
+0.082
+/
+/
+80.14
+99.26
+0.080
+/
+/
+(b)  Reconstruction on HiRoom
+AUC@30 (%)    /    F1 (%)    /    Distance (cm)
+828786
+97.78
+75.16
+3.55
+/
+/
+97.93
+94.76
+1.86
+/
+/
+98.30
+93.32
+2.30
+/
+/
+98.37
+97.15
+1.71
+/
+/
+828790
+94.52
+40.41
+10.72
+/
+/
+94.15
+48.66
+9.81
+/
+/
+91.04
+24.34
+14.98
+/
+/
+91.33
+26.75
+12.84
+/
+/
+Figure 1. Camera pose and reconstruction with GeoPilot. Each row shows the same view across methods. Bold scores highlight
+scene-level AUC@30 in (a) and F1 and distance in (b). GeoPilot uses uniform Euler (NFE=3).
+Abstract
+Pretrained geometry transformers learn strong geometric
+priors for estimating camera poses and scene geometry from
+multiple images in a single forward pass. Can these same pri-
+ors guide iterative refinement of the reconstruction? We in-
+troduce GeoPilot, which turns a frozen geometry transformer
+into a camera pose endpoint predictor. At each iteration, we
+use the current poses to transform local point maps into a
+common coordinate frame. We encode the resulting 3D co-
+ordinates as additional rotations in the positional encoding
+of cross-view attention. Given the images and this geometric
+feedback, the transformer predicts target poses. A separate
+sampler updates the current poses using these predictions.
+We analyze how geometric feedback and successive endpoint
+predictions affect pose refinement. We evaluate camera pose
+and reconstruction with Pi3 and VGGT and study where to
+apply feedback. With Pi3, we compare seven deterministic
+and stochastic samplers on uniform and nonuniform time
+grids and vary the number of predictor calls. Different tra-
+jectories can change later predictions for the same images
+and weights. With Pi3 and Euler, geometric feedback raises
+mean reconstruction F1 on HiRoom and ETH3D, while cam-
+era AUC@3 decreases on ETH3D. These findings suggest
+that pretrained geometry transformers can serve as endpoint
+predictors for iterative reconstruction without additional
+training.
+1
+arXiv:2612.22227v1  [cs.CV]  14 Dec 2026
+
+
+1. Introduction
+Pretrained geometry transformers have learned rich 3D ge-
+ometric priors from large-scale training. Models such as
+Pi3 [18], VGGT [15], DA3 [10], and VGGT-Ω[16] can esti-
+mate camera poses and scene geometry from multiple images
+in a single forward pass. The resulting camera poses provide
+a natural starting point for further refinement. We can search
+for camera poses that better align the reconstructed surfaces
+across views. This search takes place on a product of SE(3)
+manifolds. A key question is how to use the geometric priors
+already learned by these models to guide this search.
+One way to guide this search is to predict a target at each
+iteration and use it to determine the update direction. This
+idea has been explored in point cloud registration. Diff-
+Reg [20] and BridgeMatch [21] use geometry derived from
+the current correspondence estimates to guide refinement.
+In particular, BridgeMatch predicts the target matching ma-
+trix and derives iterative updates from this prediction. For
+multi-view reconstruction, we seek an endpoint predictor
+that estimates target camera poses from the images and the
+current reconstruction. PoseDiffusion [32], for example,
+trains a network to recover camera parameters from noisy
+estimates and images. Can we turn a pretrained geometry
+transformer into such an endpoint predictor without addi-
+tional training?
+We introduce GeoPilot, a training-free approach that turns
+pretrained geometry transformers into endpoint predictors
+for iterative reconstruction. Our key observation is that the
+geometric priors learned for single-pass reconstruction
+can also guide iterative pose refinement when the model
+is given its current geometric estimate. We encode the
+geometry of the current reconstruction into the positional
+embeddings of the transformer. This allows the original
+prediction heads to estimate target camera poses conditioned
+on both the images and the current geometry. The resulting
+endpoint predictor can be used with different deterministic
+and stochastic samplers without modifying the pretrained
+weights.
+Consider two patches in different views of the same sur-
+face. Updating the camera poses can move their recon-
+structed points closer together or farther apart, yet their
+2D image coordinates stay fixed. WorldRoPE [7] builds
+positional embeddings from predicted geometry, and Ray-
+Tun3R [14] adapts positional encodings in pretrained trans-
+formers. Inspired by these methods, we use the current
+poses to transform local point maps into a common frame.
+We encode the resulting 3D patch coordinates as additional
+rotations in cross-view attention. This lets the transformer
+use the relative positions of the patches in 3D while retaining
+its original 2D encoding.
+Given the predicted targets, a sampler updates the camera
+poses. We then recompute the 3D patch coordinates for the
+next prediction. Separating these two operations lets us use
+the same frozen predictor with different deterministic and
+stochastic samplers and choose the time grid independently
+of the network.
+How can the choice of sampler affect reconstruction if the
+predictor stays fixed? Two samplers can make different first
+updates from the same prediction. The next call then sees
+different geometry and may predict different targets. For
+Euler updates, we separate the motion toward the current
+target from the change in the target predicted at the next
+call. For a Brownian bridge, we also derive the variance
+introduced by a single step with the target held fixed.
+We evaluate camera poses in static and dynamic scenes
+and reconstruction in static scenes. We test how Pi3 responds
+to pose perturbations and to geometry assigned to the wrong
+views. We study where to introduce feedback in Pi3 and
+VGGT and whether it complements the internal feature up-
+dates of LoopVGGT. With Pi3, we compare seven samplers
+on uniform and nonuniform grids and vary the number of
+predictor calls. The preferred sampler and grid depend on
+the dataset and metric.
+Our contributions are as follows.
+• We turn a pretrained geometry transformer into a pose
+endpoint predictor without additional training. We encode
+the current reconstruction in cross-view attention through
+3D rotary increments, keeping the original weights and
+prediction heads.
+• We separate endpoint prediction from pose updates. This
+allows deterministic and stochastic samplers to use the
+same frozen predictor and lets us vary the time grid inde-
+pendently of the network.
+• We analyze how a changing target affects Euler refinement
+and derive the variance of a Brownian bridge step with a
+fixed target. We trace successive predictions in Pi3 and
+test how the choice of feedback layers affects pose and
+reconstruction accuracy in Pi3 and VGGT.
+2. Related Work
+Feed-forward visual geometry.
+DUSt3R [17] predicts
+point maps for image pairs and aligns them in a common
+frame. MASt3R [9] adds dense descriptors and a matching
+objective. VGGT [15], Pi3 [18], DA3 [10], and VGGT-
+Ω[16] estimate camera poses and scene geometry from
+multiple views. MapAnything [6] and Pi3X [19] can also
+take geometric inputs such as poses or depth. In GeoPilot,
+the model itself supplies the geometry for the next pass. We
+use the original Pi3 and VGGT checkpoints and retain their
+prediction heads.
+Geometry-conditioned positional encoding.
+Rotary po-
+sition embeddings [30] encode relative positions through
+rotations of queries and keys. For multi-view attention,
+PRoPE [28] encodes the relative geometry of camera frus-
+tums using both intrinsics and extrinsics. WorldRoPE [7]
+2
+
+
+models several possible 3D locations for each patch and
+projects them into the query view at each layer.
+Ray-
+Tun3R [14] learns corrections to positional encodings to
+adapt pretrained models to new camera geometries. GeoPi-
+lot recomputes one 3D position per valid patch between
+forward passes. These positions depend on the current pose
+estimates and modify cross-view attention without learning
+an adapter.
+Learned iterative reconstruction.
+D´ej`a View [2] trains
+a shared transformer block to refine features recurrently.
+Solv3R [8] learns to update a reconstruction as new views ar-
+rive. LoopMap [13] reintroduces the image features at each
+iteration and trains at varying loop depths. LoopViM [3] ex-
+changes information between a compact memory and dense
+features. In GeoPilot, the state passed between calls con-
+sists of camera poses and local point maps. We keep the
+transformer weights fixed throughout refinement.
+Training-free transformer iteration.
+LoopVGGT [11]
+repeats a window of transformer layers and updates the fea-
+tures within a forward pass. GeoPilot updates camera poses
+between passes. The poses determine where the local points
+lie in a common frame and thus change the positional encod-
+ing at the next pass. The two operations can be combined by
+repeating the same layer window during initialization and
+each endpoint prediction.
+Geometric refinement.
+Keystone [1] refines an initial re-
+construction through triangulation, track refinement, and
+bundle adjustment. PointVGGT [5] uses depth measure-
+ments to establish metric scale and refines camera poses
+by motion-only bundle adjustment on cross-view correspon-
+dences. GeoPilot uses the current poses to place predicted
+points in a common frame. The resulting coordinates condi-
+tion the transformer, whose pose head supplies the target for
+each update.
+Generative camera pose estimation.
+PoseDiffusion [32]
+models camera parameters conditioned on images and can
+use epipolar constraints during denoising.
+Ray Diffu-
+sion [33] represents each camera as a bundle of rays and de-
+noises the rays jointly. PoseFM [27] learns a flow for relative
+poses between consecutive frames, while QuacamFM [31]
+keeps rotations on the unit quaternion sphere during multi-
+view pose estimation. GenSfM [26] jointly denoises an ob-
+ject shape representation and per-view pose latents. GeoPilot
+starts from a feed-forward reconstruction and uses the origi-
+nal pose head to predict successive targets without training a
+camera denoiser.
+Endpoint-guided updates.
+Diff-Reg [20] and Bridge-
+Match [21] use the current correspondence geometry to re-
+fine a matching matrix. FUSER-DF [4] builds a denoiser
+from a multi-view point cloud registration model to refine a
+set of rigid poses. We study whether a frozen image-based
+reconstruction model can supply the pose predictions needed
+by different samplers. Flow matching [29] learns a veloc-
+ity field along prescribed paths. For our Euler update, we
+compute the direction from the current pose to the predicted
+endpoint. We also adapt DDIM [25], RES2 [23], UniPC [24],
+DPM-Solver++ [12], and SA-Solver [22] to use pose end-
+points in coordinates relative to the initial cameras.
+3. Method
+GeoPilot alternates between predicting target poses and up-
+dating the current poses (Fig. 2). We describe the method
+for Pi3. The image features stay fixed throughout refine-
+ment. The 3D coordinates supplied to attention change as
+we update the camera poses and local point maps.
+3.1. Overview and State Representation
+Given images I = {Ii}V
+i=1, we reconstruct camera-to-world
+poses Ti and camera-local point maps Li. Their common-
+frame points are Xi = TiLi, with homogeneous coordinates
+understood.
+A native pass produces camera-to-world poses ˜︁T 0
+i ,
+camera-local point maps L0
+i , and confidence maps. For
+Pi3, we cache the encoder output F(I). We express poses
+relative to the first camera:
+T 0
+i = ( ˜︁T 0
+1 )−1 ˜︁T 0
+i .
+(1)
+The iterative state is Sk = {T k
+i , Lk
+i }i, where T k
+i = (Rk
+i , ak
+i ).
+Canonicalization gives all poses the same first-camera refer-
+ence frame; the point maps remain in their individual camera
+frames.
+Each iteration consists of endpoint prediction and state
+update (Fig. 2):
+(E
+k
+, L
+k
+) = Dθ(F(I), Sk),
+(2)
+Sk+1 = U(Sk, E
+k
+, L
+k
+, Hk, hk, εk).
+(3)
+The predictor Dθ encodes the current geometry, runs the
+pretrained transformer and its heads, and expresses the pre-
+dicted poses in the first camera’s frame. Time enters through
+the sampler. The update U uses the step size hk, the predic-
+tion history Hk when needed, and a random increment εk
+for stochastic methods.
+We keep two sets of maps. The initial maps L0 set the
+normalization and supply the points for final reconstruction.
+The current maps Lk supply the 3D encoding. After each ac-
+cepted Pi3 update, the predicted maps L
+k
+replace the current
+maps. The image features and model weights stay fixed.
+3
+
+
+Multi-view input
+Image encoder
+Cached features
+Frozen Geometry Transformer
+Frame
+Global
+Global
+⋯
+Original heads
+Pose + geometry
+Endpoint-guided
+sampler
+3D Reconstruction
+Initialize
+Current State
+3D Geometry Encoding
+Next iteration: 
+(b) 3D Encoding in Cross-view Attention
+(c) Sampler Choices
+(d) Time-Step Choices
+Uniform
+0
+1
+Nonuniform
+0
+1
+Final assembly
+Retained initialization map
+Frame
+Native 
+Unchanged
+Global
+Native 
+3D increment 
+Endpoint
+(a) Endpoint-guided Multi-view Reconstruction
+State and step size
+Deterministic
+Euler
+RES2
+UniPC2
+DPM-Solver++ 2M
+DDIM
+Stochastic
+SA-Solver
+Brownian bridge
+Pose
+canonicalization
+Figure 2. GeoPilot with Pi3. Each update changes the poses and local maps used for feedback. The final poses place the initial maps in a
+common frame.
+We count each full pass through the geometry transformer
+as one endpoint evaluation (NFE), including intermediate
+stages and the final readout. We count initialization sepa-
+rately.
+3.2. Geometry-Conditioned Endpoint Prediction
+The same image patch has a fixed 2D location across calls.
+Its 3D position in the common frame depends on the current
+camera pose and local point map. We use this distinction
+to update cross-view attention while preserving the original
+within-frame encoding.
+Patch coordinates in a common frame.
+We assign each
+image token a 3D point in the shared frame. Let Pp denote
+the pixels of patch p on the preprocessed image grid, and
+let vk
+iu indicate a finite local coordinate. We pool valid
+coordinates within each patch and transform them with the
+current pose:
+ℓk
+ip =
+∑︁
+u∈Pp vk
+iuLk
+iu
+∑︁
+u∈Pp vk
+iu
+,
+(4)
+xk
+ip = Rk
+i ℓk
+ip + ak
+i .
+(5)
+Patches with no valid pixels keep their native positional
+operation. Pooling uses the native patch size and token order,
+so each geometric coordinate corresponds to the correct
+image token.
+We use a fixed normalization so that coordinate changes
+across calls reflect the geometric state. A coordinate-wise
+median c0 and median radius s0 are computed from the valid
+initial common-frame patch points. Attention receives
+zk
+ip = (xk
+ip −c0)/s0.
+(6)
+The center and radius are shared by all views and retained
+across calls.
+3D rotary encoding in cross-view attention.
+We add ge-
+ometric phases while retaining the native positional opera-
+tion. Each backbone’s rotation planes and frequencies ωj
+are reused. Planes are sorted by decreasing frequency, with
+stable ties, and assigned cyclically to axes aj ∈{x, y, z}.
+The added phase on plane j is
+ϕk
+ip,j = λm0ωjzk
+ip,aj.
+(7)
+We calibrate m0 once, using neighboring patches in the ini-
+tial reconstruction. It matches a typical 3D phase difference
+to the native phase difference for a 2D patch step. We then
+apply the strength λ = 0.05. With calibration disabled,
+m0 = 1 and we normalize coordinates using Eq. (6).
+4
+
+
+Let Np denote the native positional operator at an adapted
+attention site. For each query and key, we apply
+q′
+ip = R3(ϕk
+ip)Npqip,
+κ′
+ip = R3(ϕk
+ip)Npκip.
+(8)
+Here κ denotes a key vector. In Pi3, Np is its original
+2D RoPE, and the increment is applied only to global de-
+coder blocks. Within-frame attention, special tokens, and
+prediction-head positional operations retain their native be-
+havior. This composition keeps the native rotation at full
+strength and adds a geometry-dependent phase. The compo-
+sition changes relative attention phases and preserves query
+and key norms in exact arithmetic.
+Endpoint prediction.
+For Pi3, each call runs the complete
+decoder and original heads from cached image features:
+( ˜︁Ek, ˆ︁Lk) = Dθ(F(I); {zk
+ip}).
+(9)
+We first canonicalize the raw pose endpoint, Ek,raw
+i
+=
+( ˜︁Ek
+1 )−1 ˜︁Ek
+i . This fixes the rigid reference frame. The predic-
+tor returns
+E
+k
+i = Ek,raw
+i
+,
+L
+k
+i = ˆ︁Lk
+i .
+(10)
+Here ˆ︁Lk is the raw local-map prediction and L
+k
+is the map
+returned by the endpoint interface; they are identical in the
+main configuration. The sampler receives E
+k
+in the first-
+camera reference frame and L
+k
+in camera-local coordinates.
+Pose updating and local-map feedback are specified next.
+Geometry outputs across backbones.
+Pi3 predicts
+camera-local point maps directly. For VGGT, we back-
+project the initial depth using the predicted intrinsics and
+retain these local maps throughout refinement. Both models
+recompute the common-frame patch coordinates with the
+current poses. Only Pi3 refreshes the local maps after each
+accepted update in our main experiments.
+3.3. Endpoint-Guided Pose Updates
+The pose head supplies a target for each camera. Direct re-
+placement sets the current pose to that target. A sampler can
+instead use several predictions or add a random increment
+before the next call. We first specify the pose coordinates
+used by each rule.
+Pose coordinates.
+Body Euler updates each pose directly
+on SE(3). The other six samplers express poses relative
+to their initial estimates in a fixed tangent space. We map
+each updated pose back to SE(3) before computing the next
+geometric input.
+Body-frame Euler computes the displacement from the
+current pose to its predicted endpoint:
+ξk
+i = Log((T k
+i )−1E
+k
+i )
+1 −tk
+,
+(11)
+T k+1
+i
+= T k
+i Exp
+(︂
+αk Log((T k
+i )−1E
+k
+i )
+)︂
+,
+αk =
+hk
+1 −tk
+.
+(12)
+The coupled SE(3) exponential includes the translation Ja-
+cobian.
+In the fixed initial chart, write
+Ti = T 0
+i Exp(s0ui,tr, ui,rot).
+(13)
+The chart coordinate is ui ∈R6; s0 fixes translation units.
+The predicted endpoint in this chart is Di. Camera 1 has zero
+coordinates throughout. The chart uses a consistent rotation-
+logarithm branch, with an explicit check at its boundary.
+Chart Euler uses these same coordinates; body Euler applies
+the group update in Eq. (12).
+Deterministic endpoint updates.
+The endpoint field in
+bridge time is du/dt = (D−u)/(1−t). With τ = −log(1−
+t), it becomes
+du
+dτ = D −u,
+u+ = e−qu +
+∫︂q
+0
+e−(q−s)D(τ + s) ds,
+(14)
+where q = τ+ −τ. RES2, DPM-Solver++ 2M, and UniPC2
+differ in how they approximate the integral from the available
+endpoint predictions.
+Euler holds the endpoint fixed, giving u+ = e−qu+(1−
+e−q)D. This equals endpoint Euler in t. RES2 evaluates an
+intermediate endpoint within the interval. DPM-Solver++
+2M extrapolates from two endpoint predictions. UniPC2
+uses previous endpoints for prediction and the next available
+endpoint for correction. Their coefficients use the actual
+log-time nodes, including on nonuniform grids. Warm-up
+and fallback updates are included in the measured NFE.
+Deterministic DDIM [25] uses the same pose endpoint
+with a different update. It decomposes the current pose
+coordinates into a scaled endpoint and a residual, then re-
+combines them with the coefficients at the next time (Ap-
+pendix B).
+Stochastic endpoint updates.
+The stochastic variants use
+the same endpoint interface. Let S be diagonal, with separate
+translation and rotation noise units. The endpoint-guided
+Brownian bridge uses
+du = D −u
+1 −t dt + S dWt.
+(15)
+5
+
+
+Holding D fixed over an interval with 0 < h < 1 −t gives
+u+ = (1 −α)u + αD + ϵ,
+(16)
+ϵ ∼N
+(︃
+0, h(1 −t −h)
+1 −t
+SS⊤
+)︃
+.
+(17)
+The endpoint is refreshed at the next call. The drift uses
+the pose endpoint, and the stochastic increment is sampled
+analytically.
+The SA-Solver adaptation uses σ(τ) = e−τ and a
+variance-control parameter η:
+du = (1 + η2)(D −u) dτ +
+√
+2ησ(τ)S dWτ.
+(18)
+We use its exponential predictor–corrector with the same
+random increment in the two updates. Both stochastic rules
+operate in the fixed pose chart.
+Local-map feedback.
+In the main Pi3 configuration, an
+accepted pose update is followed by replacement of the
+feedback map:
+Lk+1
+i
+= L
+k
+i .
+(19)
+Optional interpolation instead uses
+Lk+1
+i
+= (1 −αk)Lk
+i + αkL
+k
+i
+(20)
+on jointly finite pixels. Within a two-stage RES update, both
+calls use the incoming local map; the accepted stage endpoint
+supplies the next map. Fixed-map configurations retain L0
+for conditioning. In either case, the current sampler pose
+transforms the feedback map when constructing the next
+3D encoding. We select the map for final reconstruction
+independently of the feedback map.
+3.4. Time Allocation and Reconstruction
+With the predictor and update rule fixed, the time grid deter-
+mines the update intervals. After the terminal endpoint call,
+the final poses place the selected local maps in a common
+frame.
+Uniform and nonuniform time grids.
+For M macro in-
+tervals including the terminal readout interval, uniform sam-
+pling uses tj = j/M. Our backloaded grid uses
+hj =
+{︄
+(1 −tj)/(2(M −j)),
+j < M −1,
+1 −tj,
+j = M −1.
+(21)
+The backloaded grid takes smaller steps early and reserves
+a larger interval for the final readout. Each sampler makes
+its last prediction at tk < 1 and returns the canonicalized
+endpoint T final
+i
+= E
+k
+i . For body Euler, we evaluate Eq. (12)
+with hk = 1 −tk. This gives αk = 1, so the update equals
+the predicted endpoint in exact arithmetic. We count calls
+and updates separately because a second-order RES2 update
+uses two calls.
+Final reconstruction.
+The configuration in Fig. 2 com-
+bines the final poses with the retained initialization map,
+Xi = T final
+i
+L0
+i . Other readouts can use the final endpoint
+map.
+4. Analysis of Endpoint Updates
+Two Euler trajectories can start from the same poses and
+receive the same first prediction. When can their final poses
+differ? We first consider a fixed target, then allow the target
+to change as the transformer receives new geometry. For a
+Brownian bridge, we also quantify the variance introduced
+by a single random increment with the target held fixed.
+4.1. Fixed and Changing Pose Endpoints
+Proposition 1 (Contraction toward a fixed endpoint). Let
+E
+∈SE(3) be fixed, ζ
+= Log(T −1E), and T + =
+T Exp(αζ), with 0 ≤α ≤1. On a consistent logarithm
+branch,
+Log((T +)−1E) = (1 −α)ζ.
+(22)
+For repeated updates toward this same endpoint, the
+endpoint-relative twist is multiplied by ∏︁
+k(1 −αk).
+The identity holds in twist coordinates and hence under
+any fixed norm on those coordinates. Rotation and transla-
+tion units must remain fixed when interpreting such a norm.
+In Eq. (12), E is the canonicalized prediction E
+k
+i . Contrac-
+tion measures progress toward this prediction. Whether the
+camera moves closer to its true pose also depends on the pre-
+diction error. If every call returned the same canonicalized
+endpoint, both time grids would finish there because their
+final fraction equals one.
+Changing pose endpoints.
+For one camera, write ζk =
+Log((T k)−1E
+k
+) and ηk = Log((E
+k
+)−1E
+k+1
+). The next
+endpoint-relative error satisfies the exact identity
+Log((T k+1)−1E
+k+1
+) = Log
+(︁
+Exp((1 −αk)ζk)
+Exp(ηk)
+)︁
+.
+(23)
+Equation (23) applies to body Euler. The first factor is the
+remaining displacement to the current endpoint. The sec-
+ond is the change in the predicted endpoint in the same
+first-camera reference frame. These factors generally do not
+commute. For uniform steps, αk = 1/(M −k). Before
+the final readout, the backloaded grid halves this fraction to
+1/[2(M −k)]. At the same incoming state, body Euler there-
+fore travels half as far in twist coordinates. With a constant
+endpoint the terminal readout cancels this difference. With
+feedback, the two paths supply different geometry to later
+calls. This can change the second factor in Eq. (23). The
+controls in Table 6 test this dependence: on HiRoom, the
+no-geometry sampler controls match direct replacement at
+6
+
+
+the reported precision, while current-state geometry changes
+the outcome. The fixed-initial-encoding control further sepa-
+rates geometric input from feedback that changes between
+calls.
+4.2. Stochastic Updates and Time Allocation
+The endpoint-only Brownian transition.
+The frozen-
+endpoint transition in Eq. (17) gives both the mean update
+and its noise covariance. This is an exact finite-interval iden-
+tity for the frozen endpoint when 0 < h < 1 −t. As h
+approaches 1 −t, the transition converges to the endpoint
+with zero variance. Repeated calls change that endpoint
+through the current poses and local maps.
+Effect of the time grid.
+For the Brownian bridge, halving
+the step at the same incoming state halves the mean displace-
+ment toward the endpoint. The variance in Eq. (17) depends
+on both the step length and the time left after the step. It
+reaches its maximum at h = (1 −t)/2 for fixed t and S.
+We therefore compare each grid with and without random
+increments at the same drift settings (Table 9).
+4.3. Dependence on the Current Geometry
+For fixed images I and local maps L, write the predicted
+poses as E = FI(T, L). Consider a small change T ′ =
+T Exp(δ) in the non-anchor poses. Wherever the predictor
+is differentiable, its first-order response in local coordinates
+is
+Log
+(︁
+E−1FI(T ′, L)
+)︁
+= JT δ + o(∥δ∥),
+(24)
+where the group operations act per camera and JT includes
+cross-view interactions. A small response along δ means
+that the two inputs yield similar endpoints. An image-only
+predictor has JT = 0 and returns the same cameras for both
+inputs. Its prediction can reduce the perturbation error by
+recovering the original poses. We measure the change in
+predicted poses alongside reconstruction accuracy.
+5. Experiments
+We evaluate pose and reconstruction accuracy, then ask two
+questions. Does the predicted target change when we vary
+the geometry but keep the images fixed? Do these changes
+improve the final reconstruction? We isolate the two effects
+with single-call tests and matched multi-step runs on Pi3. We
+then study where to apply feedback in Pi3 and VGGT, com-
+pare sampling rules at equal call budgets, measure runtime,
+and test whether feedback complements internal transformer
+loops.
+5.1. Evaluation Protocol
+Datasets and view selection.
+For each benchmark, we fol-
+low the scene splits and view selection of the corresponding
+Pi3 evaluation in LoopVGGT [11] (Tables 2–4). For both
+camera pose and unposed reconstruction, we use all 400 im-
+ages from 30 HiRoom scenes, all 377 views from 11 ETH3D
+scenes, and 100 fixed frames from each of 20 ScanNet++
+scenes (2,000 images).
+DTU uses different splits for the two tasks. We evaluate
+camera pose on the mixed-view DTU∗subset (13 scenes,
+727 images) and reconstruction on 22 scans with 49 views
+each (1,078 images). For the ten-frame pose evaluation, we
+use 10 fixed frames per sequence from NRGBD (9 static
+sequences), Sintel (14), and TUM-Dynamic (8).
+Metrics.
+We report camera AUC at 3◦and 30◦and recon-
+struction F1 as percentages. The F1 threshold is 5 cm on
+HiRoom and ScanNet++ and 25 cm on ETH3D. We report
+reconstruction distance in centimeters on HiRoom and me-
+ters on ETH3D and ScanNet++, and Chamfer distance in
+millimeters on DTU.
+Pi3 configuration.
+The default Pi3 configuration uses
+NFE=3, rotary strength λ = 0.05, and angular calibra-
+tion. Native Pi3 initializes poses and local maps without
+random perturbation. Accepted endpoint maps provide the
+next geometric input, and final poses place the initial local
+maps for reconstruction. The main comparison evaluates
+seven samplers on uniform and backloaded grids. Euler uses
+body coordinates; the other six samplers use the fixed initial
+chart. Within each sampler, changing the grid leaves all
+other settings fixed. The geometry controls and comparisons
+of feedback layers use uniform grids; the feedback-map and
+attention-type controls use body Euler.
+Comparisons and accounting.
+Native and LoopVGGT
+rows in the main tables are published Pi3 references. Paren-
+theses give signed differences in the original units from
+Native and LoopVGGT, respectively. In Tables 1–3, green
+indicates improvement and red indicates degradation. The
+feedback controls (A–E) share the same checkpoint, images,
+preprocessing, precision, validity masks, and output assem-
+bly. Native uses the original Pi3 forward pass. Table 3
+reports HiRoom uniform Euler from control D. We use the
+original paired runs to compare time grids, call budgets, and
+backbones. NFE counts full-transformer endpoint calls, in-
+cluding internal stages and terminal readout. Initialization
+is counted separately, including any extra pass used to ob-
+tain local maps. We measure latency separately because
+LoopVGGT repeats a subset of layers per loop.
+5.2. Camera Pose and Reconstruction
+Tables 1–3 compare seven deterministic and stochastic sam-
+plers on two time grids. All use the same frozen Pi3 endpoint
+predictor and three calls after initialization.
+7
+
+
+Table 1. Static camera pose. AUC in %. U = uniform, N = backloaded. Changes are relative to Native and LoopVGGT [11], respectively.
+Pi3 method
+Grid
+HiRoom
+ETH3D
+DTU
+ScanNet++
+AUC@3 ↑
+AUC@30 ↑
+AUC@3 ↑
+AUC@30 ↑
+AUC@3 ↑
+AUC@30 ↑
+AUC@3 ↑
+AUC@30 ↑
+Native
+—
+66.80
+94.78
+31.95
+85.11
+62.36
+94.79
+54.11
+93.49
+LoopVGGT
+—
+66.94
+94.79
+32.22
+85.80
+62.42
+94.90
+54.15
+93.80
+Euler
+U
+67.45 (+0.65/+0.51) 94.88 (+0.10/+0.09) 29.77 (-2.18/-2.45) 85.21 (+0.10/-0.59) 62.45 (+0.09/+0.03) 94.84 (+0.05/-0.06) 54.62 (+0.51/+0.47) 93.55 (+0.06/-0.25)
+Euler
+N
+67.46 (+0.66/+0.52) 94.89 (+0.11/+0.10) 29.93 (-2.02/-2.29) 85.25 (+0.14/-0.55)
+62.40 (+0.04/-0.02) 94.82 (+0.03/-0.08) 54.51 (+0.40/+0.36) 93.54 (+0.05/-0.26)
+RES2
+U
+67.43 (+0.63/+0.49) 94.87 (+0.09/+0.08) 29.74 (-2.21/-2.48) 85.19 (+0.08/-0.61) 62.47 (+0.11/+0.05) 94.83 (+0.04/-0.07) 54.57 (+0.46/+0.42) 93.55 (+0.06/-0.25)
+RES2
+N
+67.36 (+0.56/+0.42) 94.87 (+0.09/+0.08) 29.90 (-2.05/-2.32) 85.23 (+0.12/-0.57) 62.46 (+0.10/+0.04) 94.83 (+0.04/-0.07) 54.62 (+0.51/+0.47) 93.54 (+0.05/-0.26)
+UniPC2
+U
+67.42 (+0.62/+0.48) 94.85 (+0.07/+0.06) 29.80 (-2.15/-2.42) 85.21 (+0.10/-0.59) 62.51 (+0.15/+0.09) 94.83 (+0.04/-0.07) 54.60 (+0.49/+0.45) 93.54 (+0.05/-0.26)
+UniPC2
+N
+67.46 (+0.66/+0.52) 94.90 (+0.12/+0.11) 29.95 (-2.00/-2.27) 85.25 (+0.14/-0.55) 62.44 (+0.08/+0.02) 94.82 (+0.03/-0.08) 54.62 (+0.51/+0.47) 93.54 (+0.05/-0.26)
+DPM-Solver++ 2M U
+67.67 (+0.87/+0.73) 94.91 (+0.13/+0.12) 29.74 (-2.21/-2.48) 85.19 (+0.08/-0.61) 62.50 (+0.14/+0.08) 94.84 (+0.05/-0.06) 54.48 (+0.37/+0.33) 93.53 (+0.04/-0.27)
+DPM-Solver++ 2M N
+67.57 (+0.77/+0.63) 94.89 (+0.11/+0.10) 29.82 (-2.13/-2.40) 85.23 (+0.12/-0.57)
+62.31 (-0.05/-0.11) 94.81 (+0.02/-0.09) 54.52 (+0.41/+0.37) 93.54 (+0.05/-0.26)
+SA-Solver
+U
+67.34 (+0.54/+0.40) 94.86 (+0.08/+0.07) 29.83 (-2.12/-2.39) 85.17 (+0.06/-0.63)
+62.38 (+0.02/-0.04) 94.82 (+0.03/-0.08) 54.53 (+0.42/+0.38) 93.54 (+0.05/-0.26)
+SA-Solver
+N
+67.48 (+0.68/+0.54) 94.87 (+0.09/+0.08) 29.71 (-2.24/-2.51) 85.20 (+0.09/-0.60)
+62.24 (-0.12/-0.18) 94.80 (+0.01/-0.10) 54.42 (+0.31/+0.27) 93.52 (+0.03/-0.28)
+Brownian bridge
+U
+67.34 (+0.54/+0.40) 94.86 (+0.08/+0.07) 29.97 (-1.98/-2.25) 85.24 (+0.13/-0.56) 62.47 (+0.11/+0.05) 94.83 (+0.04/-0.07) 54.58 (+0.47/+0.43) 93.54 (+0.05/-0.26)
+Brownian bridge
+N
+67.58 (+0.78/+0.64) 94.91 (+0.13/+0.12) 29.96 (-1.99/-2.26) 85.26 (+0.15/-0.54) 62.44 (+0.08/+0.02) 94.83 (+0.04/-0.07) 54.66 (+0.55/+0.51) 93.55 (+0.06/-0.25)
+DDIM
+U
+67.56 (+0.76/+0.62) 94.88 (+0.10/+0.09) 29.82 (-2.13/-2.40) 85.20 (+0.09/-0.60) 62.48 (+0.12/+0.06) 94.83 (+0.04/-0.07) 54.49 (+0.38/+0.34) 93.53 (+0.04/-0.27)
+DDIM
+N
+67.38 (+0.58/+0.44) 94.89 (+0.11/+0.10) 29.85 (-2.10/-2.37) 85.24 (+0.13/-0.56)
+62.41 (+0.05/-0.01) 94.82 (+0.03/-0.08) 54.68 (+0.57/+0.53) 93.56 (+0.07/-0.24)
+Table 2. Ten-frame camera pose. AUC in %. U = uniform, N = backloaded. Changes are relative to Native and LoopVGGT [11],
+respectively.
+Pi3 method
+Grid
+NRGBD
+Sintel
+TUM-Dynamic
+AUC@3 ↑
+AUC@30 ↑
+AUC@3 ↑
+AUC@30 ↑
+AUC@3 ↑
+AUC@30 ↑
+Native
+—
+76.38
+96.96
+16.93
+59.34
+20.65
+67.43
+LoopVGGT
+—
+75.88
+97.05
+16.40
+59.20
+21.11
+67.29
+Euler
+U
+76.95 (+0.57/+1.07) 97.09 (+0.13/+0.04) 16.93 (+0.00/+0.53) 60.24 (+0.90/+1.04)
+20.09 (-0.56/-1.02)
+66.96 (-0.47/-0.33)
+Euler
+N
+77.12 (+0.74/+1.24) 97.12 (+0.16/+0.07)
+16.61 (-0.32/+0.21) 60.21 (+0.87/+1.01)
+20.46 (-0.19/-0.65)
+66.71 (-0.72/-0.58)
+RES2
+U
+77.28 (+0.90/+1.40) 97.09 (+0.13/+0.04)
+16.88 (-0.05/+0.48) 59.86 (+0.52/+0.66)
+20.09 (-0.56/-1.02)
+66.92 (-0.51/-0.37)
+RES2
+N
+77.53 (+1.15/+1.65) 97.12 (+0.16/+0.07) 17.14 (+0.21/+0.74) 59.78 (+0.44/+0.58)
+20.09 (-0.56/-1.02)
+67.08 (-0.35/-0.21)
+UniPC2
+U
+77.20 (+0.82/+1.32) 97.12 (+0.16/+0.07)
+16.46 (-0.47/+0.06) 60.21 (+0.87/+1.01)
+20.37 (-0.28/-0.74)
+66.92 (-0.51/-0.37)
+UniPC2
+N
+77.04 (+0.66/+1.16) 97.10 (+0.14/+0.05) 17.20 (+0.27/+0.80) 60.42 (+1.08/+1.22)
+20.37 (-0.28/-0.74)
+67.11 (-0.32/-0.18)
+DPM-Solver++ 2M U
+77.53 (+1.15/+1.65) 97.09 (+0.13/+0.04)
+16.77 (-0.16/+0.37) 59.95 (+0.61/+0.75) 20.74 (+0.09/-0.37)
+67.01 (-0.42/-0.28)
+DPM-Solver++ 2M N
+77.04 (+0.66/+1.16) 97.09 (+0.13/+0.04)
+16.77 (-0.16/+0.37) 60.28 (+0.94/+1.08) 20.74 (+0.09/-0.37)
+67.06 (-0.37/-0.23)
+SA-Solver
+U
+77.37 (+0.99/+1.49) 97.15 (+0.19/+0.10)
+16.56 (-0.37/+0.16) 60.21 (+0.87/+1.01) 21.02 (+0.37/-0.09)
+66.84 (-0.59/-0.45)
+SA-Solver
+N
+77.37 (+0.99/+1.49) 97.15 (+0.19/+0.10)
+16.77 (-0.16/+0.37) 60.05 (+0.71/+0.85)
+20.37 (-0.28/-0.74)
+67.09 (-0.34/-0.20)
+Brownian bridge
+U
+76.63 (+0.25/+0.75)
+97.04 (+0.08/-0.01) 16.98 (+0.05/+0.58) 60.53 (+1.19/+1.33)
+20.56 (-0.09/-0.55)
+67.24 (-0.19/-0.05)
+Brownian bridge
+N
+77.28 (+0.90/+1.40) 97.14 (+0.18/+0.09)
+16.46 (-0.47/+0.06) 60.17 (+0.83/+0.97)
+20.46 (-0.19/-0.65) 67.30 (-0.13/+0.01)
+DDIM
+U
+77.28 (+0.90/+1.40) 97.13 (+0.17/+0.08)
+16.72 (-0.21/+0.32) 60.37 (+1.03/+1.17)
+20.37 (-0.28/-0.74)
+67.22 (-0.21/-0.07)
+DDIM
+N
+76.95 (+0.57/+1.07) 97.05 (+0.09/+0.00)
+16.51 (-0.42/+0.11) 60.28 (+0.94/+1.08) 20.74 (+0.09/-0.37)
+67.12 (-0.31/-0.17)
+Static-scene camera pose.
+All fourteen configurations
+improve AUC@3 over both published references on Hi-
+Room and ScanNet++. Uniform DPM-Solver++ 2M reaches
+67.67% on HiRoom, and backloaded DDIM reaches 54.68%
+on ScanNet++. On ETH3D every configuration improves
+AUC@30 over Native Pi3 but trails both references at
+AUC@3. On DTU, AUC@3 varies by 0.27 points across
+configurations.
+Ten-frame camera pose.
+All configurations improve
+NRGBD AUC@3 over both references, reaching 76.63–
+77.53%. On Sintel, every configuration improves AUC@30
+over both references; uniform Brownian gives the highest
+value, 60.53%, compared with 59.34% and 59.20%. Strict-
+threshold improvements are smaller: backloaded UniPC2
+reaches 17.20% AUC@3 versus 16.93% for Native Pi3.
+On TUM-Dynamic, some configurations exceed Native
+Pi3 at AUC@3, and LoopVGGT retains the highest score.
+8
+
+
+Table 3. Unposed reconstruction. HiRoom uniform Euler uses row D of Table 6. U = uniform, N = backloaded. Changes are relative to
+Native and LoopVGGT [11], respectively.
+Pi3 method
+Grid
+HiRoom
+ETH3D
+DTU
+ScanNet++
+F1 ↑
+Dist. (cm) ↓
+F1 ↑
+Dist. (m) ↓
+CD (mm) ↓
+F1 ↑
+Dist. (m) ↓
+Native
+—
+80.41
+3.69
+73.41
+0.4483
+2.9933
+65.75
+0.0701
+LoopVGGT
+—
+81.70
+3.68
+71.36
+0.4538
+2.7703
+66.46
+0.0698
+Loop (rerun)
+—
+81.88
+3.6552
+70.68
+0.4696
+2.7539
+66.07
+0.0704
+Euler
+U
+82.74 (+2.33/+1.04) 3.4595 (-0.2305/-0.2205) 74.29 (+0.88/+2.93)
+0.4480 (-0.0003/-0.0058) 2.8031 (-0.1902/+0.0328)
+66.43 (+0.68/-0.03) 0.0685 (-0.0016/-0.0013)
+Euler
+N
+81.32 (+0.91/-0.38) 3.5885 (-0.1015/-0.0915) 74.35 (+0.94/+2.99)
+0.4434 (-0.0049/-0.0104)
+2.7230 (-0.2703/-0.0473)
+65.65 (-0.10/-0.81) 0.0693 (-0.0008/-0.0005)
+RES2
+U
+80.38 (-0.03/-1.32) 3.6583 (-0.0317/-0.0217) 74.54 (+1.13/+3.18) 0.4559 (+0.0076/+0.0021) 2.8629 (-0.1304/+0.0926)
+66.41 (+0.66/-0.05) 0.0687 (-0.0014/-0.0011)
+RES2
+N
+80.82 (+0.41/-0.88) 3.6308 (-0.0592/-0.0492) 73.97 (+0.56/+2.61) 0.4548 (+0.0065/+0.0010) 2.8518 (-0.1415/+0.0815)
+65.71 (-0.04/-0.75) 0.0690 (-0.0011/-0.0008)
+UniPC2
+U
+81.48 (+1.07/-0.22) 3.5601 (-0.1299/-0.1199) 74.19 (+0.78/+2.83) 0.4553 (+0.0070/+0.0015) 2.7973 (-0.1960/+0.0270)
+65.88 (+0.13/-0.58) 0.0690 (-0.0011/-0.0008)
+UniPC2
+N
+81.58 (+1.17/-0.12) 3.5363 (-0.1537/-0.1437) 74.15 (+0.74/+2.79) 0.4562 (+0.0079/+0.0024)
+2.7084 (-0.2849/-0.0619) 66.55 (+0.80/+0.09) 0.0685 (-0.0016/-0.0013)
+DPM-Solver++ 2M U
+81.42 (+1.01/-0.28) 3.5808 (-0.1092/-0.0992) 74.25 (+0.84/+2.89)
+0.4528 (+0.0045/-0.0010) 2.7872 (-0.2061/+0.0169) 66.51 (+0.76/+0.05) 0.0686 (-0.0015/-0.0012)
+DPM-Solver++ 2M N
+80.46 (+0.05/-1.24) 3.6350 (-0.0550/-0.0450) 74.11 (+0.70/+2.75)
+0.4531 (+0.0048/-0.0007)
+2.7580 (-0.2353/-0.0123)
+65.83 (+0.08/-0.63) 0.0691 (-0.0010/-0.0007)
+SA-Solver
+U
+82.40 (+1.99/+0.70) 3.5066 (-0.1834/-0.1734) 74.15 (+0.74/+2.79) 0.4557 (+0.0074/+0.0019) 2.8018 (-0.1915/+0.0315)
+65.73 (-0.02/-0.73) 0.0693 (-0.0008/-0.0005)
+SA-Solver
+N
+80.48 (+0.07/-1.22) 3.6508 (-0.0392/-0.0292) 74.23 (+0.82/+2.87) 0.4564 (+0.0081/+0.0026)
+2.7625 (-0.2308/-0.0078)
+66.09 (+0.34/-0.37) 0.0689 (-0.0012/-0.0009)
+Brownian bridge
+U
+80.18 (-0.23/-1.52) 3.6616 (-0.0284/-0.0184) 74.16 (+0.75/+2.80) 0.4547 (+0.0064/+0.0009) 2.7883 (-0.2050/+0.0180)
+66.05 (+0.30/-0.41) 0.0687 (-0.0014/-0.0011)
+Brownian bridge
+N
+81.64 (+1.23/-0.06) 3.5567 (-0.1333/-0.1233) 73.85 (+0.44/+2.49) 0.4592 (+0.0109/+0.0054) 2.8046 (-0.1887/+0.0343)
+65.86 (+0.11/-0.60) 0.0690 (-0.0011/-0.0008)
+DDIM
+U
+80.73 (+0.32/-0.97) 3.6161 (-0.0739/-0.0639) 74.02 (+0.61/+2.66) 0.4584 (+0.0101/+0.0046) 2.8039 (-0.1894/+0.0336)
+65.89 (+0.14/-0.57) 0.0691 (-0.0010/-0.0007)
+DDIM
+N
+82.15 (+1.74/+0.45) 3.4972 (-0.1928/-0.1828) 73.94 (+0.53/+2.58) 0.4565 (+0.0082/+0.0027)
+2.7545 (-0.2388/-0.0158)
+65.88 (+0.13/-0.58) 0.0689 (-0.0012/-0.0009)
+Table 4. Pi3 after one call. Rotation rows report angular error in degrees and translation rows report normalized center error. Counts give
+scenes where Current has lower error than the indicated reference.
+Dataset
+Noise
+Input
+Native
+No 3D
+Fixed
+Current
+vs. input
+vs. fixed
+HiRoom
+σR = 2◦
+3.091
+0.580
+0.580
+0.565
+0.568
+30/30
+11/30
+HiRoom
+σR = 5◦
+7.571
+0.580
+0.580
+0.565
+0.570
+30/30
+10/30
+HiRoom
+σR = 10◦
+15.088
+0.580
+0.580
+0.565
+0.574
+30/30
+12/30
+HiRoom
+σt = 0.01s
+0.0327
+0.0272
+0.0272
+0.0276
+0.0277
+28/30
+15/30
+HiRoom
+σt = 0.03s
+0.0586
+0.0272
+0.0272
+0.0276
+0.0276
+29/30
+15/30
+HiRoom
+σt = 0.05s
+0.0891
+0.0272
+0.0272
+0.0276
+0.0277
+29/30
+14/30
+ETH3D
+σR = 2◦
+3.447
+1.243
+1.243
+1.389
+1.390
+11/11
+7/11
+ETH3D
+σR = 5◦
+7.975
+1.243
+1.243
+1.389
+1.384
+11/11
+6/11
+ETH3D
+σR = 10◦
+15.726
+1.243
+1.243
+1.389
+1.390
+11/11
+5/11
+ETH3D
+σt = 0.01s
+0.0941
+0.0867
+0.0867
+0.0850
+0.0849
+8/11
+7/11
+ETH3D
+σt = 0.03s
+0.1315
+0.0867
+0.0867
+0.0850
+0.0849
+11/11
+6/11
+ETH3D
+σt = 0.05s
+0.1797
+0.0867
+0.0867
+0.0850
+0.0849
+11/11
+9/11
+All TUM-Dynamic configurations remain below Native at
+AUC@30.
+Reconstruction.
+All fourteen configurations reduce Hi-
+Room reconstruction distance relative to both references.
+Uniform Euler gives 82.74% F1 and 3.4595 cm in control D,
+used in Table 3, and 80.58% and 3.6235 cm in the original
+sweep. Three scenes account for nearly the entire F1 gap
+through differences in camera alignment (Appendix D). Uni-
+form SA-Solver reaches 82.40% F1 at 3.5066 cm, while
+backloaded DDIM reaches 82.15% at 3.4972 cm.
+On
+ETH3D, all configurations improve F1 over both references.
+Uniform RES2 attains the highest F1, 74.54%, whereas back-
+loaded Euler gives the lowest distance, 0.4434 m. F1 mea-
+sures agreement at a fixed threshold. Distance measures the
+magnitude of the geometric error.
+Every configuration improves DTU Chamfer distance
+over Native Pi3. Backloaded UniPC2 reaches 2.7084 mm,
+reducing distance by 0.2849 mm relative to Native Pi3 and
+0.0619 mm relative to LoopVGGT. On ScanNet++, all con-
+figurations reduce distance relative to both references. Two
+also exceed LoopVGGT in F1: uniform DPM-Solver++ 2M
+and backloaded UniPC2. The latter reaches 66.55% F1 and
+0.0685 m. Across these comparisons, the final poses align
+the same initial local maps. Updated maps guide the inter-
+mediate predictions.
+Reconstruction examples.
+Figure 1 compares each native
+model with GeoPilot using feedback in all global layers. On
+terrains, AUC@30 rises by 2.92 points for Pi3 and 7.33 for
+9
+
+
+VGGT. Both models also improve on office. On HiRoom
+828786 and 828790, AUC@30 changes by less than 0.4
+points, yet F1 rises by 2.41 to 19.60 points and reconstruction
+distance falls by 0.59 to 2.14 cm.
+5.3. Endpoint Prediction and Geometric Sensitivity
+Recovery from pose perturbations.
+We perturb the native
+Pi3 poses while keeping images, initial local maps, and the
+first camera fixed. Table 4 compares one prediction using
+the disturbed poses (Current) with the same call using the
+original poses (Fixed). No 3D disables the rotary increment.
+We vary either the rotation or translation noise per axis.
+Center errors use the root-mean-square reference baseline as
+the unit of length.
+At a rotation standard deviation of 10◦per axis, Current
+reduces mean error from 15.088◦to 0.574◦on HiRoom and
+from 15.726◦to 1.390◦on ETH3D. Fixed reaches 0.565◦
+and 1.389◦, respectively. The image-only prediction matches
+the native scores and accounts for most of the error reduction.
+Sensitivity to geometric input.
+We run two uniform body-
+Euler updates, then change only the geometry seen by the
+third call. We compare the current state with the initial state,
+no 3D increment, a 5◦per-axis rotation perturbation, and a
+cyclic shift of the geometry by one view. The shift moves
+each pose and its local map together while preserving image
+order. All outputs use the same initial maps for reconstruc-
+tion. We compare the direct outputs of the pose head for all
+five inputs. Table 5 reports the angular difference and the
+camera-center displacement relative to Current. We use the
+first camera as reference and divide displacements by the
+initial median scene radius s. We average over non-anchor
+views and then over scenes.
+Table 5. Changing only the final Pi3 input. Rotation and center
+shifts are relative to Current. Distance is in cm on HiRoom and m
+on ETH3D.
+Dataset
+Geometry
+Rot. (◦)
+Center (10−3s0)
+F1 (%)
+Dist.
+HiRoom
+No 3D
+0.1660
+5.5169
+81.21
+3.5516
+HiRoom
+Initial
+0.0212
+1.1499
+81.75
+3.5472
+HiRoom
+Current
+0.0000
+0.0000
+81.70
+3.5505
+HiRoom
+Rotated
+0.0446
+1.6486
+80.11
+3.6698
+HiRoom
+Shifted
+0.3079
+7.7829
+80.33
+3.6618
+ETH3D
+No 3D
+0.3888
+11.6220
+73.37
+0.4452
+ETH3D
+Initial
+0.0184
+0.6966
+73.58
+0.4616
+ETH3D
+Current
+0.0000
+0.0000
+74.45
+0.4554
+ETH3D
+Rotated
+0.0570
+1.6145
+73.92
+0.4522
+ETH3D
+Shifted
+0.6308
+12.7053
+73.22
+0.4571
+Shifting the geometry changes the predicted rotations
+by 0.308◦on HiRoom and 0.631◦on ETH3D. Current ex-
+ceeds Shifted by 1.37 and 1.23 F1 points, respectively. The
+paired 95% scene bootstrap intervals are [−1.12, 3.85] and
+[0.24, 2.33] (50,000 resamples, seed 1212). Switching from
+initial to current geometry changes the rotations by only
+0.021◦and 0.018◦. The corresponding F1 differences are
+−0.05 and +0.87 points, with both intervals including zero.
+The predicted rotations change more when we assign geome-
+try to the wrong views than when we switch from the initial
+to the current geometry.
+We evaluate all five predictions directly from the pose
+head, before the terminal Euler update.
+5.4. Geometric Feedback and Pose Updates
+Geometric input and update rule.
+Table 6 compares up-
+date rules at three calls. On all 30 HiRoom scenes, we also
+assembled the cloud from Pi3’s initial poses and local maps
+using GeoPilot’s assembly code, without refinement. Both
+AUC scores matched row B exactly in every scene. F1 and
+distance differed by less than 0.001 points and 0.0001 cm,
+respectively. We therefore compare B with D to isolate geo-
+metric feedback under Euler. A versus C tests feedback un-
+der direct replacement, and C versus D tests the update rule.
+B2/D2 and B3/D3 test feedback under RES2 and UniPC2.
+Row E computes the rotary increment once from the
+initial poses and maps. Comparing D with E isolates the
+effect of refreshing this encoding. Table 6 covers ten controls
+on seven datasets, with separate DTU protocols for pose and
+reconstruction.
+Geometric feedback.
+In the HiRoom control series,
+adding current-state geometry to direct replacement raises
+AUC@3 from 66.57% to 67.68% and F1 from 81.21% to
+81.91% (A versus C). With Euler, current-state geometry
+raises F1 from 81.21% to 82.74% and lowers distance from
+3.5544 to 3.4595 cm (B versus D). Compared with fixed
+initial encoding, D improves F1 by 1.06 points and lowers
+distance by 0.0992 cm relative to E.
+On ETH3D, adding feedback to Euler raises F1 from
+72.71% to 74.28% and reduces distance from 0.4615 to
+0.4482 m. AUC@3 falls from 31.75% to 29.87%. Refresh-
+ing the encoding also improves reconstruction over keeping
+it fixed (E, 74.07% and 0.4581 m).
+Sampling versus direct replacement.
+On HiRoom, with
+geometric feedback enabled, Euler improves reconstruction
+over direct replacement: F1 rises from 81.91% to 82.74%
+and distance falls from 3.5451 to 3.4595 cm (C versus D), al-
+though AUC@3 decreases from 67.68% to 67.42%. Adding
+geometry to RES2 raises camera AUC and lowers F1. With
+UniPC2, AUC and F1 rise along with a small increase in dis-
+tance. On ETH3D, replacing C with D lowers distance from
+0.4565 to 0.4482 m but slightly lowers F1 from 74.36% to
+74.28%. On DTU, the same replacement improves AUC@3
+and Chamfer distance, whereas ScanNet++ favors direct re-
+placement in both F1 and distance. For Euler versus direct
+10
+
+
+Table 6. Pi3 geometry and update controls across all evaluation datasets. AUC and F1 are percentages; distance units are in the headers.
+Direct denotes endpoint replacement. Parentheses show absolute changes from the local Native (Ref.) row in each panel; green indicates
+improvement, red degradation, and gray a tie.
+(a) HiRoom and ETH3D
+ID
+3D encoding
+Update
+NFE
+HiRoom
+ETH3D
+AUC@3↑
+AUC@30↑
+F1↑
+Dist.(cm)↓
+AUC@3↑
+AUC@30↑
+F1↑
+Dist.(m)↓
+Ref.
+Native
+Native
+0
+66.59
+94.76
+80.00
+3.6879
+31.75
+85.07
+72.42
+0.4558
+A
+None
+Direct
+3
+66.57 (-0.02)
+94.76 (+0.00)
+81.21 (+1.21)
+3.5544 (-0.1335)
+31.75 (+0.00)
+85.07 (+0.00)
+72.72 (+0.30)
+0.4570 (+0.0012)
+B
+None
+Euler
+3
+66.57 (-0.02)
+94.76 (+0.00)
+81.21 (+1.21)
+3.5544 (-0.1335)
+31.75 (+0.00)
+85.07 (+0.00)
+72.71 (+0.29)
+0.4615 (+0.0057)
+C
+Current
+Direct
+3
+67.68 (+1.09)
+94.91 (+0.15)
+81.91 (+1.91)
+3.5451 (-0.1428)
+29.81 (-1.94)
+85.20 (+0.13)
+74.36 (+1.94)
+0.4565 (+0.0007)
+D
+Current
+Euler
+3
+67.42 (+0.83)
+94.87 (+0.11)
+82.74 (+2.74)
+3.4595 (-0.2284)
+29.87 (-1.88)
+85.24 (+0.17)
+74.28 (+1.86)
+0.4482 (-0.0076)
+E
+Fixed initial
+Euler
+3
+67.54 (+0.95)
+94.89 (+0.13)
+81.68 (+1.68)
+3.5587 (-0.1292)
+29.86 (-1.89)
+85.21 (+0.14)
+74.07 (+1.65)
+0.4581 (+0.0023)
+B2
+None
+RES2
+3
+66.57 (-0.02)
+94.76 (+0.00)
+81.21 (+1.21)
+3.5544 (-0.1335)
+31.75 (+0.00)
+85.07 (+0.00)
+72.70 (+0.28)
+0.4567 (+0.0009)
+D2
+Current
+RES2
+3
+67.43 (+0.84)
+94.87 (+0.11)
+80.38 (+0.38)
+3.6583 (-0.0296)
+29.74 (-2.01)
+85.19 (+0.12)
+74.54 (+2.12)
+0.4531 (-0.0027)
+B3
+None
+UniPC2
+3
+66.57 (-0.02)
+94.76 (+0.00)
+81.21 (+1.21)
+3.5544 (-0.1335)
+31.75 (+0.00)
+85.07 (+0.00)
+72.74 (+0.32)
+0.4604 (+0.0046)
+D3
+Current
+UniPC2
+3
+67.42 (+0.83)
+94.85 (+0.09)
+81.48 (+1.48)
+3.5601 (-0.1278)
+29.80 (-1.95)
+85.21 (+0.14)
+74.22 (+1.80)
+0.4485 (-0.0073)
+(b) DTU and ScanNet++
+ID
+3D encoding
+Update
+NFE
+DTU pose
+DTU reconstruction
+ScanNet++
+AUC@3↑
+AUC@30↑
+CD(mm)↓
+AUC@3↑
+AUC@30↑
+F1↑
+Dist.(m)↓
+Ref.
+Native
+Native
+0
+62.31
+94.79
+3.0272
+54.16
+93.50
+66.06
+0.0700
+A
+None
+Direct
+3
+62.30 (-0.01)
+94.79 (+0.00)
+2.7957 (-0.2315)
+54.13 (-0.03)
+93.50 (+0.00)
+66.65 (+0.59)
+0.0688 (-0.0012)
+B
+None
+Euler
+3
+62.30 (-0.01)
+94.79 (+0.00)
+2.7957 (-0.2315)
+54.13 (-0.03)
+93.50 (+0.00)
+66.69 (+0.63)
+0.0687 (-0.0013)
+C
+Current
+Direct
+3
+62.26 (-0.05)
+94.81 (+0.02)
+2.8240 (-0.2032)
+54.53 (+0.37)
+93.55 (+0.05)
+66.25 (+0.19)
+0.0691 (-0.0009)
+D
+Current
+Euler
+3
+62.45 (+0.14)
+94.84 (+0.05)
+2.8031 (-0.2241)
+54.47 (+0.31)
+93.53 (+0.03)
+65.75 (-0.31)
+0.0692 (-0.0008)
+E
+Fixed initial
+Euler
+3
+62.48 (+0.17)
+94.83 (+0.04)
+2.8214 (-0.2058)
+54.57 (+0.41)
+93.55 (+0.05)
+65.71 (-0.35)
+0.0691 (-0.0009)
+B2
+None
+RES2
+3
+62.30 (-0.01)
+94.79 (+0.00)
+2.7957 (-0.2315)
+54.13 (-0.03)
+93.50 (+0.00)
+66.69 (+0.63)
+0.0687 (-0.0013)
+D2
+Current
+RES2
+3
+62.47 (+0.16)
+94.83 (+0.04)
+2.8629 (-0.1643)
+54.54 (+0.38)
+93.54 (+0.04)
+65.97 (-0.09)
+0.0692 (-0.0008)
+B3
+None
+UniPC2
+3
+62.30 (-0.01)
+94.79 (+0.00)
+2.7957 (-0.2315)
+54.13 (-0.03)
+93.50 (+0.00)
+66.71 (+0.65)
+0.0686 (-0.0014)
+D3
+Current
+UniPC2
+3
+62.51 (+0.20)
+94.83 (+0.04)
+2.7973 (-0.2299)
+54.56 (+0.40)
+93.54 (+0.04)
+65.65 (-0.41)
+0.0695 (-0.0005)
+(c) Ten-frame camera pose
+ID
+3D encoding
+Update
+NFE
+NRGBD
+Sintel
+TUM-Dynamic
+AUC@3↑
+AUC@30↑
+AUC@3↑
+AUC@30↑
+AUC@3↑
+AUC@30↑
+Ref.
+Native
+Native
+0
+76.54
+97.02
+16.98
+59.44
+21.02
+67.88
+A
+None
+Direct
+3
+76.54 (+0.00)
+97.02 (+0.00)
+16.98 (+0.00)
+59.44 (+0.00)
+21.02 (+0.00)
+67.89 (+0.01)
+B
+None
+Euler
+3
+76.54 (+0.00)
+97.02 (+0.00)
+16.98 (+0.00)
+59.44 (+0.00)
+21.02 (+0.00)
+67.89 (+0.01)
+C
+Current
+Direct
+3
+77.45 (+0.91)
+97.14 (+0.12)
+16.77 (-0.21)
+60.11 (+0.67)
+21.20 (+0.18)
+67.24 (-0.64)
+D
+Current
+Euler
+3
+76.95 (+0.41)
+97.09 (+0.07)
+16.46 (-0.52)
+60.26 (+0.82)
+20.83 (-0.19)
+67.13 (-0.75)
+E
+Fixed initial
+Euler
+3
+77.20 (+0.66)
+97.12 (+0.10)
+16.56 (-0.42)
+59.97 (+0.53)
+20.83 (-0.19)
+66.88 (-1.00)
+B2
+None
+RES2
+3
+76.54 (+0.00)
+97.02 (+0.00)
+16.98 (+0.00)
+59.44 (+0.00)
+21.02 (+0.00)
+67.89 (+0.01)
+D2
+Current
+RES2
+3
+77.28 (+0.74)
+97.09 (+0.07)
+16.83 (-0.15)
+59.95 (+0.51)
+20.37 (-0.65)
+67.19 (-0.69)
+B3
+None
+UniPC2
+3
+76.54 (+0.00)
+97.02 (+0.00)
+16.98 (+0.00)
+59.44 (+0.00)
+21.02 (+0.00)
+67.89 (+0.01)
+D3
+Current
+UniPC2
+3
+77.20 (+0.66)
+97.12 (+0.10)
+16.93 (-0.05)
+60.28 (+0.84)
+20.46 (-0.56)
+67.05 (-0.83)
+replacement (D versus C), the paired 95% bootstrap interval
+for the HiRoom F1 difference spans −0.75 to +2.65 points.
+Results across datasets.
+On DTU, current-state Euler
+improves AUC@3 over no-feedback Euler (62.30% to
+62.45%), but slightly increases Chamfer distance (2.7957
+to 2.8031 mm). On ScanNet++, it improves AUC@3 from
+54.13% to 54.47% while reducing reconstruction F1 from
+66.69% to 65.75%. On NRGBD, both camera AUC thresh-
+olds improve; on Sintel, AUC@30 improves while AUC@3
+declines. TUM-Dynamic shows declines at both thresholds.
+Uncertainty across scenes.
+Figure 4 compares Euler with
+and without feedback on HiRoom and ETH3D. On ETH3D,
+the 95% bootstrap intervals for the F1 gain and the AUC@3
+loss lie on opposite sides of zero. On HiRoom, mean F1
+rises by 1.53 points, but the interval spans −0.52 to +3.74
+points. The distance intervals include zero on both datasets.
+11
+
+
+Camera AUC@3 (%) ↑
+67.27
+2
+67.34
+3
+67.45
+4
+67.59
+5
+NFE
+Camera AUC@30 (%) ↑
+94.86
+2
+94.86
+3
+94.87
+4
+94.91
+5
+NFE
+F1 (%) ↑
+81.18
+2
+80.18
+3
+80.56
+4
+81.16
+5
+NFE
+Distance (cm) ↓
+3.6008
+2
+3.6616
+3
+3.6348
+4
+3.5962
+5
+NFE
+Figure 3. Pi3 on HiRoom with a uniform Brownian bridge. Each point averages a separate run over 30 scenes with seed 0. Shading marks
+NFE=5, with four pose updates and a final endpoint prediction after initialization.
+F1 (points)
+Higher is better
+HiRoom
++1.53
+ETH3D
++1.57
+AUC@3 (points)
+Higher is better
+HiRoom
++0.85
+ETH3D
+-1.88
+Distance (cm)
+Lower is better
+-4
+-2
+0
+2
+4
+HiRoom
+-0.0948
+ETH3D
+-1.33
+Figure 4. Adding geometric feedback to Pi3. Mean changes with
+uniform Euler at NFE=3 (D minus B in Table 6). Bars show paired
+95% bootstrap intervals.
+Pose and reconstruction accuracy.
+Pose and reconstruc-
+tion accuracy can favor different budgets. In Fig. 3, the
+uniform Brownian bridge gives its highest AUC@3 and
+AUC@30 at five calls. Its F1 is nearly the same at two and
+five calls (81.18% and 81.16%).
+Attention placement and feedback maps.
+Table 7 com-
+pares feedback in Pi3. Global attention uses the current
+poses to place points in a shared frame. Frame attention
+uses camera-local points without applying the poses. Each
+uses its own angular calibration. With updated maps, global
+feedback alone scores 7.16 F1 points above frame-only feed-
+back and 6.59 above the combination. With global feedback,
+updating the maps raises F1 by 1.98 points and reduces dis-
+tance by 0.1862 cm. All four runs assemble the final cloud
+from the initial maps.
+Table 7. Pi3 feedback on HiRoom with uniform Euler (NFE=3). F1
+is in percent and distance in cm.
+Attention Coordinates
+Maps
+F1↑
+Dist.↓
+Global
+Shared
+Updated 82.74 3.4595
+Global
+Shared
+Fixed
+80.76 3.6457
+Frame
+Local
+Updated 75.58 3.9747
+Both
+Local + shared Updated 76.15 3.9641
+Poses and local maps at readout.
+In a separate run we
+reconstruct each scene four ways from the same trajectory
+(Table 16). Holding initial maps fixed, the final poses raise
+F1 from 81.21 to 81.70 on HiRoom and from 73.33 to 74.52
+on ETH3D. With final poses, switching to final maps lowers
+HiRoom F1 to 81.19 but raises ETH3D F1 to 75.29.
+5.5. Backbones and Feedback Placement
+Table 8 compares feedback in all global layers and the last
+two with Euler, UniPC2, and SA-Solver. Pi3 updates its
+local maps. VGGT back-projects the initial depth using the
+initial intrinsics and keeps these maps fixed. It transforms
+them with the current poses for feedback and the final poses
+for reconstruction.
+Feedback depth in Pi3.
+Restricting feedback to the last
+two global layers improves both camera AUC thresholds and
+reconstruction on ScanNet++ for all three samplers. Euler
+raises F1 from 66.43% to 67.05%, while UniPC2 and SA-
+Solver reach 67.10% and 67.06%. All three give 0.0683 m
+distance. The corresponding F1 gains over all-layer feedback
+are 0.62, 1.22, and 1.29 points.
+The same restriction reduces reconstruction accuracy on
+HiRoom and ETH3D. On HiRoom, the F1 loss is 0.19
+points for Euler, 1.09 for UniPC2, and 2.03 for SA-Solver.
+On ETH3D, AUC@3 increases by 0.71–0.83 points, but
+AUC@30 and both reconstruction metrics worsen. All-layer
+feedback also gives lower DTU Chamfer distance for ev-
+12
+
+
+Table 8. Feedback placement in Pi3 and VGGT. We apply feedback to all global layers or the last two. Parentheses show changes from
+each model’s published native scores [11]. AUC and F1 are percentages. Dataset headers give distance units.
+HiRoom (cm)
+ETH3D (m)
+DTU (mm)
+ScanNet++ (m)
+Sampler / layers
+AUC3 AUC30
+F1
+Dist.
+AUC3 AUC30
+F1
+Dist.
+AUC3 AUC30
+CD
+AUC3 AUC30
+F1
+Dist.
+Pi3 native
+66.80
+94.78
+80.41
+3.69
+31.95
+85.11
+73.41 0.4483 62.36
+94.79
+2.9933 54.11
+93.49
+65.75 0.0701
+Euler / all
+67.45
+(+0.65)
+94.88
+(+0.10)
+80.58
+(+0.17)
+3.6235
+(-0.0665)
+29.77
+(-2.18)
+85.21
+(+0.10)
+74.29
+(+0.88)
+0.4480
+(-0.0003)
+62.45
+(+0.09)
+94.84
+(+0.05)
+2.8031
+(-0.1902)
+54.62
+(+0.51)
+93.55
+(+0.06)
+66.43
+(+0.68)
+0.0685
+(-0.0016)
+Euler / last 2
+67.42
+(+0.62)
+94.89
+(+0.11)
+80.39
+(-0.02)
+3.6572
+(-0.0328)
+30.60
+(-1.35)
+84.95
+(-0.16)
+72.79
+(-0.62)
+0.4601
+(+0.0118)
+62.48
+(+0.12)
+94.81
+(+0.02)
+2.8170
+(-0.1763)
+54.98
+(+0.87)
+93.59
+(+0.10)
+67.05
+(+1.30)
+0.0683
+(-0.0018)
+UniPC2 / all
+67.42
+(+0.62)
+94.85
+(+0.07)
+81.48
+(+1.07)
+3.5601
+(-0.1299)
+29.80
+(-2.15)
+85.21
+(+0.10)
+74.19
+(+0.78)
+0.4553
+(+0.0070)
+62.51
+(+0.15)
+94.83
+(+0.04)
+2.7973
+(-0.1960)
+54.60
+(+0.49)
+93.54
+(+0.05)
+65.88
+(+0.13)
+0.0690
+(-0.0011)
+UniPC2 / last 2
+67.39
+(+0.59)
+94.88
+(+0.10)
+80.39
+(-0.02)
+3.6565
+(-0.0335)
+30.51
+(-1.44)
+84.94
+(-0.17)
+72.69
+(-0.72)
+0.4608
+(+0.0125)
+62.49
+(+0.13)
+94.81
+(+0.02)
+2.8166
+(-0.1767)
+54.99
+(+0.88)
+93.59
+(+0.10)
+67.10
+(+1.35)
+0.0683
+(-0.0018)
+SA-Solver / all
+67.34
+(+0.54)
+94.86
+(+0.08)
+82.40
+(+1.99)
+3.5066
+(-0.1834)
+29.83
+(-2.12)
+85.17
+(+0.06)
+74.17
+(+0.76)
+0.4508
+(+0.0025)
+62.38
+(+0.02)
+94.82
+(+0.03)
+2.8018
+(-0.1915)
+54.53
+(+0.42)
+93.54
+(+0.05)
+65.77
+(+0.02)
+0.0692
+(-0.0009)
+SA-Solver / last 2 67.41
+(+0.61)
+94.89
+(+0.11)
+80.37
+(-0.04)
+3.6585
+(-0.0315)
+30.54
+(-1.41)
+84.94
+(-0.17)
+72.66
+(-0.75)
+0.4604
+(+0.0121)
+62.46
+(+0.10)
+94.81
+(+0.02)
+2.8089
+(-0.1844)
+54.99
+(+0.88)
+93.59
+(+0.10)
+67.06
+(+1.31)
+0.0683
+(-0.0018)
+VGGT native
+48.19
+88.02
+53.79
+10.33
+29.42
+81.68
+62.86 0.5748 79.66
+85.26
+1.9405 59.55
+94.37
+67.40 0.0791
+Euler / all
+48.18
+(-0.01)
+88.02
+(+0.00)
+56.11
+(+2.32)
+9.9662
+(-0.3638)
+27.85
+(-1.57)
+82.16
+(+0.48)
+62.44
+(-0.42)
+0.5793
+(+0.0045)
+79.54
+(-0.12)
+85.26
+(+0.00)
+1.8871
+(-0.0534)
+58.37
+(-1.18)
+94.17
+(-0.20)
+66.79
+(-0.61)
+0.0802
+(+0.0011)
+Euler / last 2
+48.20
+(+0.01)
+88.04
+(+0.02)
+56.45
+(+2.66)
+9.9907
+(-0.3393)
+29.25
+(-0.17)
+81.75
+(+0.07)
+62.95
+(+0.09)
+0.5563
+(-0.0185)
+79.65
+(-0.01)
+85.26
+(+0.00)
+1.9322
+(-0.0083)
+59.61
+(+0.06)
+94.39
+(+0.02)
+67.75
+(+0.35)
+0.0790
+(-0.0001)
+UniPC2 / all
+48.20
+(+0.01)
+88.04
+(+0.02)
+55.60
+(+1.81)
+9.8568
+(-0.4732)
+27.94
+(-1.48)
+82.06
+(+0.38)
+62.92
+(+0.06)
+0.5682
+(-0.0066)
+79.59
+(-0.07)
+85.27
+(+0.01)
+1.8776
+(-0.0629)
+58.43
+(-1.12)
+94.18
+(-0.19)
+66.59
+(-0.81)
+0.0804
+(+0.0013)
+UniPC2 / last 2
+48.09
+(-0.10)
+88.08
+(+0.06)
+55.41
+(+1.62)
+9.9690
+(-0.3610)
+29.18
+(-0.24)
+81.81
+(+0.13)
+63.02
+(+0.16)
+0.5637
+(-0.0111)
+79.61
+(-0.05)
+85.26
+(+0.00)
+1.9057
+(-0.0348)
+59.61
+(+0.06)
+94.38
+(+0.01)
+67.74
+(+0.34)
+0.0789
+(-0.0002)
+SA-Solver / all
+48.17
+(-0.02)
+88.03
+(+0.01)
+56.19
+(+2.40)
+9.8636
+(-0.4664)
+27.98
+(-1.44)
+81.97
+(+0.29)
+62.52
+(-0.34)
+0.5593
+(-0.0155)
+79.56
+(-0.10)
+85.27
+(+0.01)
+1.9030
+(-0.0375)
+58.47
+(-1.08)
+94.19
+(-0.18)
+66.63
+(-0.77)
+0.0803
+(+0.0012)
+SA-Solver / last 2 48.07
+(-0.12)
+88.08
+(+0.06)
+55.39
+(+1.60)
+9.9350
+(-0.3950)
+29.21
+(-0.21)
+81.82
+(+0.14)
+63.14
+(+0.28)
+0.5635
+(-0.0113)
+79.61
+(-0.05)
+85.26
+(+0.00)
+1.9392
+(-0.0013)
+59.60
+(+0.05)
+94.38
+(+0.01)
+67.52
+(+0.12)
+0.0791
+(+0.0000)
+Change in AUC@30 (points)
+Pi3  +0.07   (4/11)
+VGGT  +0.34   (2/11)
+Change in F1 (points)
+Pi3  +1.19   (9/11)
+VGGT  -0.09   (6/11)
+Mean (wins)
+delivery area
+terrains
+relief
+electro
+pipes
+office
+playground
+courtyard
+kicker
+facade
+relief 2
+-2
+0
+2
+4
+6
+8
+-4
+-2
+0
+2
+4
+6
+Figure 5. Uniform Euler on ETH3D (NFE=3). Changes are relative to local native runs without looping. Headers report the mean change
+and the number of scenes that improve. Both models use feedback in all global layers.
+ery sampler, although the AUC@3 changes differ across
+samplers.
+Feedback depth in VGGT.
+With fixed initialization depth,
+all six VGGT configurations improve HiRoom F1 and dis-
+tance over the published Native reference. Restricting feed-
+back to the last two global layers raises F1 only for Euler
+(56.11% to 56.45%); it lowers F1 for UniPC2 and SA-Solver
+and increases distance for all three. The matched local base-
+line gives 55.87% F1 without fusion. Both Euler configura-
+tions exceed this local baseline.
+On ScanNet++, using the last two layers improves both
+AUC scores and both reconstruction metrics for all three
+samplers. Only this placement beats Native in F1 for all
+three. On ETH3D, it raises AUC@3 and F1 but lowers
+AUC@30. Distance improves for Euler and UniPC2. On
+13
+
+
+F1 (%)
+Uniform
+Backloaded
+Uniform control D
+Change = backloaded minus uniform
+Euler
+RES2
+UniPC2
+DPM++ 2M
+SA-Solver
+Brownian bridge
+DDIM
+HiRoom
+Change
+80
+81
+82
+83
++0.74
++0.44
++0.10
+-0.96
+-1.92
++1.46
++1.42
+ETH3D
+Change
+73.8
+74
+74.2
+74.4
+74.6
++0.06
+-0.57
+-0.04
+-0.14
++0.08
+-0.31
+-0.08
+ScanNet++
+Change
+65.5
+66
+66.5
+-0.78
+-0.70
++0.67
+-0.68
++0.36
+-0.19
+-0.01
+Figure 6. Time allocation at NFE=3. Lines connect uniform and backloaded runs from the original paired sweep. Changes are in F1 points.
+The diamond marks the separate HiRoom Euler control used in Table 3. Stochastic samplers use one seed.
+Euler
+80
+81
+82
+83
+F1 (%)
+81.97
+3.45
+3.55
+3.65
+Dist. (cm)
+2
+3
+4
+3.5191
+5
+RES2
+81.47
+2
+3
+4
+3.5712
+5
+UniPC2
+82.33
+2
+3
+4
+5
+3.4873
+DPM-Solver++ 2M
+82.04
+2
+3
+4
+3.5142
+5
+SA-Solver
+82.40
+2
+3
+3.5066
+4
+5
+Brownian bridge
+81.18
+2
+3
+4
+5
+3.5962
+Endpoint calls (NFE)
+Separate Euler control D
+Figure 7. Uniform sampling on 30 HiRoom scenes. Filled circles mark the best result for each sampler in the original sweep. The diamond
+shows the separate Euler control (Table 6, D). Stochastic samplers use one seed.
+Table 9. Random-increment controls on HiRoom at NFE=3. U/N: uniform/backloaded. Drift settings are fixed within each off/on pair. On
+reports mean ± sample standard deviation over five sampling seeds; off is one deterministic run. F1 is in percent and distance in cm.
+Sampler
+Grid
+F1 off
+F1 on
+Dist. off
+Dist. on
+Brownian
+U
+82.25
+81.32 ± 0.89
+3.5127
+3.5750 ± 0.0675
+Brownian
+N
+80.60
+81.49 ± 0.42
+3.6338
+3.5712 ± 0.0327
+SA-Solver
+U
+80.61
+81.78 ± 0.29
+3.6548
+3.5345 ± 0.0240
+SA-Solver
+N
+81.26
+80.86 ± 0.60
+3.5739
+3.6154 ± 0.0464
+DTU, all-layer feedback gives lower Chamfer distance, while
+the last two layers give slightly higher AUC@3.
+Which scenes improve?
+Figure 5 shows the changes on
+all 11 ETH3D scenes. Pi3 gains 1.19 F1 points on average
+and improves on nine scenes. VGGT improves on six, yet
+its mean F1 falls by 0.09 points. Its mean AUC@30 rises by
+0.34 points, largely because it gains 7.33 points on terrains.
+Across the other ten scenes, VGGT loses 0.36 AUC@30
+points on average.
+One prediction or three?
+We run uniform Euler sepa-
+rately at NFE=1 and NFE=3 with feedback in all global
+layers. The three-call Pi3 results are from control D (Ta-
+ble 6). On HiRoom, F1 rises from 81.68% to 82.74% for Pi3
+and from 55.83% to 56.11% for VGGT. On ETH3D, F1 rises
+from 74.10% to 74.28% for Pi3 and falls from 62.62% to
+62.44% for VGGT. All four paired 95% bootstrap intervals
+14
+
+
+for F1 changes include zero. AUC@3 changes by less than
+0.13 points.
+5.6. Sampling Rules and Time Allocation
+We compare seven samplers with the same Pi3 predictor.
+Euler updates poses in the current body frame. The other
+six use the initial pose chart. For each sampler, we compare
+time grids at equal NFE.
+Time grids.
+In the original paired sweep, backloading im-
+proves F1 for five of seven samplers on HiRoom and two
+each on ETH3D and ScanNet++ (Fig. 6). No sampler im-
+proves on all three. For the paired HiRoom Euler runs, back-
+loading increases F1 from 80.58% to 81.32% and reduces
+distance from 3.6235 to 3.5885 cm. Brownian bridge gains
+1.46 F1 points and SA-Solver loses 1.92 in the single-seed
+comparison. Across five seeds, the mean changes are +0.17
+and −0.92 points, respectively (Table 9).
+The preferred grid also depends on the metric. With
+DDIM on HiRoom, backloading raises F1 from 80.73% to
+82.15% and reduces distance from 3.6161 to 3.4972 cm,
+while AUC@3 falls from 67.56% to 67.38%. On DTU, back-
+loading reduces Chamfer distance for all samplers except
+Brownian bridge. Table 21 compares five DDIM budgets.
+Number of endpoint calls.
+HiRoom F1 peaks at three
+calls for SA-Solver, four for Euler and DPM-Solver++ 2M,
+and five for UniPC2 (Fig. 7). With the Brownian bridge,
+increasing NFE from three to five improves both AUC scores,
+raises F1 from 80.18% to 81.16%, and lowers distance from
+3.6616 to 3.5962 cm (Fig. 3). Euler reaches 81.97% F1 at
+four calls in the sweep and 82.74% at three calls in control
+D.
+On ETH3D, all six samplers in the budget sweep reach
+their highest F1 at NFE=3. RES2 gives the highest F1,
+74.54%, while Euler at NFE=3 gives the lowest distance,
+0.4480 m. RES2 and DPM-Solver++ 2M attain their lowest
+distances at NFE=5, and Brownian at NFE=4.
+Effect of random increments.
+Table 9 compares each
+drift with and without noise on 30 HiRoom scenes. We
+average noisy runs over five seeds. Noise improves F1 for
+backloaded Brownian bridge (80.60% to 81.49%) and uni-
+form SA-Solver (80.61% to 81.78%). It lowers F1 for uni-
+form Brownian bridge (82.25% to 81.32%) and backloaded
+SA-Solver (81.26% to 80.86%). Distance follows the same
+pattern. The variance in Section 4 measures the perturbation
+size. Its effect on accuracy depends on the grid.
+Inference cost.
+We timed the first three ten-view HiRoom
+scenes in lexicographic order on an RTX 6000 Ada (BF16,
+PyTorch RoPE). With preprocessed images on the GPU, we
+timed initialization through point assembly. Two warm-ups
+and five synchronized runs per scene and method gave 15
+timings per method. We report median latency and peak
+allocated memory.
+Native Pi3 and three-stage LoopVGGT ([4, 8]) took 485
+and 655 ms, both at 5.90 GiB. At NFE=3, direct replacement
+and uniform body Euler took 2,221 and 2,229 ms, both at
+6.30 GiB. Euler used 4.6× the native time and 0.40 GiB
+more memory.
+5.7. Internal Looping and Endpoint Updates
+We repeat layers [4, 8] three times during initialization and
+at every endpoint call with Euler and Brownian sampling
+(Tables 10 and 11). Looping changes both the initial maps
+and subsequent predictions. We compare against the original
+paired RAW runs, including the independent HiRoom Euler
+sweep. We evaluate pose and reconstruction on the same
+predictions for HiRoom, ETH3D, and ScanNet++. DTU
+uses a separate 13-scene pose protocol.
+On HiRoom, looping improves F1 and distance in all
+four pairs. Backloaded Brownian raises F1 from 81.64%
+to 82.81% and reduces distance from 3.5567 to 3.5279 cm.
+AUC@3 falls in three pairs and ties at the reported precision
+for uniform Brownian.
+On DTU, all four configurations reduce Chamfer distance.
+Uniform Brownian lowers it from 2.7883 to 2.4922 mm. All
+four exceed the published LoopVGGT scores by 0.06–0.16
+points in AUC@3 and 0.03–0.04 in AUC@30.
+On ETH3D, looping raises AUC@30 but lowers F1 in all
+four pairs. Only uniform Brownian reduces distance (0.4547
+to 0.4516 m). On ScanNet++, all four pairs gain in F1 and
+both AUC scores. Distance decreases with backloaded up-
+dates and increases slightly with uniform updates.
+6. Discussion
+Reusing pretrained geometric priors.
+In Pi3, we assem-
+ble the final cloud from the initial local maps. For two runs
+with the same initialization, the final poses therefore deter-
+mine how the assembled clouds differ before evaluation. The
+later map predictions still matter. They change the 3D posi-
+tions of the image patches and can influence the next pose
+prediction.
+Image cues and geometric feedback.
+Even without geo-
+metric feedback, Pi3 recovers most of the accuracy lost to
+the injected pose perturbations (Table 4). To test whether Pi3
+also uses the geometry, we shift each pose and its local map
+together by one view while keeping the image order fixed.
+The predicted rotations change, and mean F1 falls on both
+datasets. With three Euler calls, the uniform and backloaded
+grids yield identical first predictions but different second
+predictions after the first pose update (Table 14).
+15
+
+
+Table 10. Reconstruction with and without internal looping. RAW and LoopVGGT changes use their respective published baselines [11].
+Green denotes improvement and red degradation. RAW uses the original paired sweep.
+Base execution
+Sampler
+Grid
+HiRoom
+ETH3D
+DTU
+ScanNet++
+F1 (%)↑
+Dist.(cm)↓
+F1 (%)↑
+Dist.(m)↓
+CD(mm)↓
+F1 (%)↑
+Dist.(m)↓
+RAW
+Euler
+U
+80.58 (+0.17)
+3.6235 (-0.0665)
+74.29 (+0.88)
+0.4480 (-0.0003)
+2.8031 (-0.1902)
+66.43 (+0.68)
+0.0685 (-0.0016)
+LoopVGGT
+Euler
+U
+82.12 (+0.42)
+3.5677 (-0.1123)
+73.35 (+1.99)
+0.4498 (-0.0040)
+2.5426 (-0.2277)
+66.79 (+0.33)
+0.0687 (-0.0011)
+RAW
+Euler
+N
+81.32 (+0.91)
+3.5885 (-0.1015)
+74.35 (+0.94)
+0.4434 (-0.0049)
+2.7230 (-0.2703)
+65.63 (-0.12)
+0.0694 (-0.0007)
+LoopVGGT
+Euler
+N
+82.27 (+0.57)
+3.5711 (-0.1089)
+73.87 (+2.51)
+0.4542 (+0.0004)
+2.5633 (-0.2070)
+66.99 (+0.53)
+0.0685 (-0.0013)
+RAW
+Brownian bridge
+U
+80.18 (-0.23)
+3.6616 (-0.0284)
+74.16 (+0.75)
+0.4547 (+0.0064)
+2.7883 (-0.2050)
+66.05 (+0.30)
+0.0687 (-0.0014)
+LoopVGGT
+Brownian bridge
+U
+81.40 (-0.30)
+3.6472 (-0.0328)
+73.23 (+1.87)
+0.4516 (-0.0022)
+2.4922 (-0.2781)
+66.44 (-0.02)
+0.0688 (-0.0010)
+RAW
+Brownian bridge
+N
+81.64 (+1.23)
+3.5567 (-0.1333)
+73.85 (+0.44)
+0.4488 (+0.0005)
+2.8046 (-0.1887)
+65.86 (+0.11)
+0.0690 (-0.0011)
+LoopVGGT
+Brownian bridge
+N
+82.81 (+1.11)
+3.5279 (-0.1521)
+73.25 (+1.89)
+0.4547 (+0.0009)
+2.5588 (-0.2115)
+66.87 (+0.41)
+0.0687 (-0.0011)
+Native (paper)
+—
+—
+80.41
+3.69
+73.41
+0.4483
+2.9933
+65.75
+0.0701
+LoopVGGT (paper)
+—
+—
+81.70
+3.68
+71.36
+0.4538
+2.7703
+66.46
+0.0698
+Table 11. Camera pose with and without internal looping. RAW and LoopVGGT changes use their respective published baselines [11].
+Green denotes improvement and red degradation. U and N denote uniform and backloaded grids.
+Base execution
+Sampler
+Grid
+HiRoom
+ETH3D
+DTU
+ScanNet++
+AUC@3↑
+AUC@30↑
+AUC@3↑
+AUC@30↑
+AUC@3↑
+AUC@30↑
+AUC@3↑
+AUC@30↑
+RAW
+Euler
+U
+67.45 (+0.65)
+94.88 (+0.10)
+29.77 (-2.18)
+85.21 (+0.10)
+62.45 (+0.09)
+94.84 (+0.05)
+54.62 (+0.51)
+93.55 (+0.06)
+LoopVGGT
+Euler
+U
+67.33 (+0.39)
+94.85 (+0.06)
+29.87 (-2.35)
+85.92 (+0.12)
+62.58 (+0.16)
+94.94 (+0.04)
+54.71 (+0.56)
+93.83 (+0.03)
+RAW
+Euler
+N
+67.46 (+0.66)
+94.89 (+0.11)
+29.93 (-2.02)
+85.25 (+0.14)
+62.40 (+0.04)
+94.82 (+0.03)
+54.51 (+0.40)
+93.54 (+0.05)
+LoopVGGT
+Euler
+N
+67.28 (+0.34)
+94.83 (+0.04)
+29.85 (-2.37)
+85.92 (+0.12)
+62.48 (+0.06)
+94.93 (+0.03)
+54.67 (+0.52)
+93.82 (+0.02)
+RAW
+Brownian bridge
+U
+67.34 (+0.54)
+94.86 (+0.08)
+29.97 (-1.98)
+85.24 (+0.13)
+62.47 (+0.11)
+94.83 (+0.04)
+54.58 (+0.47)
+93.54 (+0.05)
+LoopVGGT
+Brownian bridge
+U
+67.34 (+0.40)
+94.85 (+0.06)
+30.03 (-2.19)
+85.94 (+0.14)
+62.53 (+0.11)
+94.94 (+0.04)
+54.68 (+0.53)
+93.82 (+0.02)
+RAW
+Brownian bridge
+N
+67.58 (+0.78)
+94.91 (+0.13)
+29.96 (-1.99)
+85.26 (+0.15)
+62.44 (+0.08)
+94.83 (+0.04)
+54.66 (+0.55)
+93.55 (+0.06)
+LoopVGGT
+Brownian bridge
+N
+67.50 (+0.56)
+94.88 (+0.09)
+29.86 (-2.36)
+85.91 (+0.11)
+62.57 (+0.15)
+94.94 (+0.04)
+54.69 (+0.54)
+93.82 (+0.02)
+Native (paper)
+—
+—
+66.80
+94.78
+31.95
+85.11
+62.36
+94.79
+54.11
+93.49
+LoopVGGT (paper)
+—
+—
+66.94
+94.79
+32.22
+85.80
+62.42
+94.90
+54.15
+93.80
+When feedback helps.
+On ETH3D, adding feedback to
+Euler raises reconstruction F1 and lowers camera AUC@3.
+F1 measures surface agreement after alignment at a distance
+threshold of 25 cm. AUC@3 measures relative rotation and
+translation-direction errors up to 3◦. The two metrics can
+thus favor different pose estimates. On HiRoom, the F1 gain
+is sensitive to camera alignment, and its paired confidence
+interval includes zero.
+With Euler, three calls improve mean F1 over one call on
+HiRoom, but slightly lower AUC@3. With the Brownian
+bridge, AUC@3 rises with the call budget (Fig. 3). Pi3 has no
+explicit training objective for correcting its own intermediate
+predictions. Fine-tuning on these states may help reduce
+residual pose errors.
+Cost of repeated prediction.
+For ten views, native Pi3
+takes 0.49 s. Three Euler calls after initialization bring the
+total to 2.23 s. Direct replacement takes about as long, since
+both methods repeat the predictor.
+7. Conclusion
+We show that pretrained geometry transformers can serve as
+endpoint predictors for iterative reconstruction by incorpo-
+rating the current 3D geometry into their positional encod-
+ings. This simple modification allows different deterministic
+and stochastic samplers to reuse the same pretrained model
+without additional training. In Pi3, changing the first pose
+update can change the next prediction even when the images
+stay fixed. In the paired Euler experiments, geometric feed-
+back raises mean reconstruction F1 on HiRoom and ETH3D,
+while camera AUC@3 falls on ETH3D. These results sug-
+gest that the same pretrained predictor can guide different
+refinement trajectories, with the preferred update rule and
+budget depending on the task.
+References
+[1] Sithu Aung, Viktor Kocur, Yaqing Ding, Torsten Sattler,
+and Zuzana Kukelova. Keystone: Proper refinement mat-
+ters more than accurate SfM initialization. arXiv preprint
+arXiv:2611.39121, 2026.
+[2] Alessandro Burzio, Tobias Fischer, Sven Elflein, Qunjie Zhou,
+Riccardo de Lutio, Jiawei Ren, Jiahui Huang, Shengyu Huang,
+Marc Pollefeys, Laura Leal-Taix´e, Zan Gojcic, and Haithem
+Turki. D´ej`a view: Looping transformers for multi-view 3D
+16
+
+
+reconstruction. arXiv preprint arXiv:2605.30215, 2026.
+[3] Xingyu Chen, Yue Chen, Huachen Gao, Baorui Ma, Andreas
+Geiger, and Anpei Chen. LoopViM: Looped visual memory
+transformer. arXiv preprint arXiv:2612.11715, 2026.
+[4] Haobo Jiang, Jin Xie, Jian Yang, Liang Yu, and Jianmin
+Zheng. FUSER: Feed-forward multiview 3D registration
+transformer and SE(3)n diffusion refinement. In CVPR, 2026.
+[5] Haobo Jiang, Liang Yu, and Jianmin Zheng. PointVGGT:
+Zero-shot multiview RGB-D point cloud registration
+with visual geometry foundation priors.
+arXiv preprint
+arXiv:2610.11612, 2026.
+[6] Nikhil Keetha, Norman M¨uller, Johannes Sch¨onberger,
+Lorenzo Porzi, Yuchen Zhang, Tobias Fischer, Arno
+Knapitsch, Duncan Zauss, Ethan Weber, Nelson An-
+tunes, Jonathon Luiten, Manuel Lopez-Antequera, Samuel
+Rota Bul`o, Christian Richardt, Deva Ramanan, Sebastian
+Scherer, and Peter Kontschieder. MapAnything: Universal
+feed-forward metric 3D reconstruction. In International Con-
+ference on 3D Vision, 2026.
+[7] Mijeong Kim, Kyujin Lim, and Bohyung Han. WorldRoPE:
+Probabilistic world-centric rotary embedding for multi-view
+attention. arXiv preprint arXiv:2610.16337, 2026.
+[8] Jeong-gi Kwak, Andrea Tagliasacchi, Sho Kagami, Yuki Ono,
+and Kwang Moo Yi. Solv3R: 3D looped transformer as a
+multi-view solver. arXiv preprint arXiv:2611.02857, 2026.
+[9] Vincent Leroy, Yohann Cabon, and J´erˆome Revaud. Ground-
+ing image matching in 3D with MASt3R. arXiv preprint
+arXiv:2406.09756, 2024.
+[10] Haotong Lin, Sili Chen, Junhao Liew, Donny Y. Chen,
+Zhenyu Li, Guang Shi, Jiashi Feng, and Bingyi Kang. Depth
+anything 3: Recovering the visual space from any views.
+arXiv preprint arXiv:2511.10647, 2025.
+[11] Yifei Liu, Jiahui Sun, Huaxi Huang, Hongjie Zhang,
+Xiao Sun, and Zhihang Zhong.
+Loopvggt:
+Training-
+free looped vision geometry transformers. arXiv preprint
+arXiv:2611.38227, 2026.
+[12] Cheng Lu, Yuhao Zhou, Fan Bao, Jianfei Chen, Chongxuan
+Li, and Jun Zhu. Dpm-solver++: Fast solver for guided
+sampling of diffusion probabilistic models. arXiv preprint
+arXiv:2211.01095, 2022.
+[13] Linfei Pan, Samuel Rota Bul`o, Nikhil Keetha, Duncan Zauss,
+Yuchen Zhang, Manuel Lopez-Antequera, Peter Hedman,
+Peter Kontschieder, and Johannes Sch¨onberger. Structure-
+from-motion by looping a feedforward transformer. arXiv
+preprint arXiv:2612.10865, 2026.
+[14] Daniil Sinitsyn, Nikita Araslanov, and Daniel Cremers. Ray-
+Tun3R: Online camera adaptation in 3d foundation models.
+arXiv preprint arXiv:2607.02711, 2026.
+[15] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. Vggt:
+Visual geometry grounded transformer. In CVPR, 2025.
+[16] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Sch”onberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht. Vggt-Ω. arXiv preprint arXiv:2605.15195, 2026.
+[17] Shuzhe Wang, Vincent Leroy, Yohann Cabon, Boris
+Chidlovskii, and Jerome Revaud. DUSt3R: Geometric 3D
+vision made easy. arXiv preprint arXiv:2312.14132, 2023.
+[18] Yifan Wang, Jianjun Zhou, Haoyi Zhu, Wenzheng Chang,
+Yang Zhou, Zizun Li, Junyi Chen, Jiangmiao Pang, Chun-
+hua Shen, and Tong He. π3: Permutation-equivariant visual
+geometry learning. arXiv preprint arXiv:2507.13347, 2025.
+[19] Yifan Wang et al. Pi3: Official implementation and Pi3X en-
+gineering update. https://github.com/yyfz/Pi3,
+2025. Accessed December 6, 2026.
+[20] Qianliang Wu, Haobo Jiang, Lei Luo, Jun Li, Yaqing Ding,
+Jin Xie, and Jian Yang. Diff-reg: Diffusion model in doubly
+stochastic matrix space for registration problem. In European
+Conference on Computer Vision, pages 160–178, 2024.
+[21] Qianliang Wu, Haobo Jiang, Guangwei Gao, Shuo Chen, Jin
+Xie, Jian Yang, and Yaqing Ding. BridgeMatch: Conditional
+transport bridges in matching matrix space for 3D deformable
+registration. arXiv preprint arXiv:2609.11472, 2026.
+[22] Shuchen Xue, Mingyang Yi, Weijian Luo, Shifeng Zhang,
+Jiacheng Sun, Zhenguo Li, and Zhi-Ming Ma. Sa-solver:
+Stochastic adams solver for fast sampling of diffusion models.
+arXiv preprint arXiv:2309.05019, 2023.
+[23] Qinsheng Zhang, Jiaming Song, and Yongxin Chen. Im-
+proved order analysis and design of exponential integrator for
+diffusion models sampling. arXiv preprint arXiv:2308.02157,
+2023.
+[24] Wenliang Zhao, Lujia Bai, Yongming Rao, Jie Zhou, and
+Jiwen Lu.
+Unipc: A unified predictor-corrector frame-
+work for fast sampling of diffusion models. arXiv preprint
+arXiv:2302.04867, 2023.
+[25] Jiaming Song, Chenlin Meng, and Stefano Ermon. Denoising
+diffusion implicit models. In ICLR, 2021.
+[26] Haobin Duan, Binbin Huang, Mochu Xiang, Yiqun Zhao,
+Zibo Zhao, Yi Ma, and Shenghua Gao. Generative struc-
+ture from motion with native 3D diffusion. arXiv preprint
+arXiv:2610.35522, 2026.
+[27] Dominik Kuczkowski and Laura Ruotsalainen. PoseFM: Rel-
+ative camera pose estimation through flow matching. arXiv
+preprint arXiv:2604.22350, 2026.
+[28] Ruilong Li, Brent Yi, Junchen Liu, Hang Gao, Yi Ma, and
+Angjoo Kanazawa. Cameras as relative positional encoding.
+In NeurIPS, 2025.
+[29] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. In ICLR, 2023.
+[30] Jianlin Su, Yu Lu, Shengfeng Pan, Ahmed Murtadha, Bo Wen,
+and Yunfeng Liu. RoFormer: Enhanced transformer with
+rotary position embedding. arXiv preprint arXiv:2104.09864,
+2021.
+[31] Bao-Long Tran, Cuong Le, Tahereh Dehdarirad, Fredrik
+Viksten, and Per-Erik Forss´en.
+QuacamFM: Quaternion-
+constrained flow matching for camera pose estimation. arXiv
+preprint arXiv:2609.32455, 2026.
+[32] Jianyuan Wang, Christian Rupprecht, and David Novotny.
+PoseDiffusion: Solving pose estimation via diffusion-aided
+bundle adjustment. In ICCV, 2023.
+[33] Jason Y. Zhang, Amy Lin, Moneish Kumar, Tzu-Hsuan Yang,
+Deva Ramanan, and Shubham Tulsiani. Cameras as rays:
+Pose estimation via ray diffusion. In ICLR, 2024.
+17
+
+
+Appendix Overview
+How GeoPilot works. Appendix A derives the update iden-
+tities. Appendix B gives the seven sampling rules and shows
+how to count endpoint calls. Appendix C describes how Pi3
+and VGGT use local maps for attention and reconstruction.
+How we evaluate it. Appendix D describes the bench-
+marks, pose perturbations, and alignment tests. Appendix E
+traces the effect of geometric feedback from one prediction
+to the next. Appendix F compares noise settings and call
+budgets, including a separate DDIM sweep.
+A. Mathematical Analysis
+A.1. Pose Endpoint Updates
+Fixed pose endpoint.
+Let ζ
+= Log(T −1E).
+Since
+T −1E = Exp(ζ),
+(T +)−1E = Exp(−αζ)T −1E
+(25)
+= Exp(−αζ) Exp(ζ)
+(26)
+= Exp((1 −α)ζ).
+(27)
+The two exponents commute because both are scalar multi-
+ples of the same twist. Taking the logarithm on a common
+continuous branch gives Proposition 1. A relative rotation
+angle below π suffices. Repeated steps toward a fixed end-
+point multiply the contraction factors. At α = 1, the update
+reaches E exactly.
+Changing pose endpoints.
+Insert E
+k
+(E
+k
+)−1 between
+(T k+1)−1 and E
+k+1
+. Applying the fixed-endpoint product
+identity to the first factor gives
+(T k+1)−1E
+k+1
+= Exp((1 −αk)ζk) Exp(ηk).
+(28)
+Taking a defined logarithm gives Eq. (23). The product pre-
+serves the order of the two transformations. The endpoints
+in this expression are expressed in the same first-camera
+reference frame.
+A.2. Local-Map Updates
+For a pixel with finite current and predicted coordinates,
+optional interpolation gives
+L+ −L = (1 −α)(L −L).
+(29)
+Direct replacement sets L+ = L even when the pose moves
+partway to its endpoint. At α = 1 the two rules agree on
+jointly valid pixels. If just one input is finite, interpolation
+keeps that input. If neither is finite, the pixel stays invalid.
+Direct replacement always copies the endpoint validity mask.
+A.3. Norm Preservation of Rotary Encoding
+Proposition 2 (Norm-preserving positional increment). If
+Np is orthogonal and the added phases are finite, Eq. (8)
+preserves the Euclidean norm of each query and key in exact
+arithmetic. At λ = 0, it reduces to the native positional
+operator.
+Proof. Each finite-phase rotary plane is a 2 × 2 orthogonal
+matrix. Both the native operator Np and the added R3 are
+orthogonal, so
+∥R3Npq∥2
+2 = q⊤N ⊤
+p R⊤
+3 R3Npq = ∥q∥2
+2.
+(30)
+The proof is identical for keys and includes Np = I. Special
+tokens and invalid patches retain Np. Setting λ = 0 makes
+R3 = I.
+The increment preserves individual norms but changes
+the relative phases of queries and keys, which can change
+their dot product.
+A.4. Stochastic-Increment Variance
+With a fixed endpoint D, set e = u −D. Multiplication by
+(1 −t)−1 gives d(e/(1 −t)) = S dWt/(1 −t). Integrating
+from t to t + h yields Eq. (17), since
+(1 −t −h)2
+∫︂t+h
+t
+ds
+(1 −s)2 = h(1 −t −h)
+1 −t
+.
+(31)
+B. Sampling Algorithms
+We give the updates for one camera, suppressing the view
+index. Camera 1 remains fixed. Each nonterminal interval
+starts at tk and ends at tk+1 < 1. Write τk = −log(1 −tk),
+q = τk+1 −τk, and A = 1−e−q. Except for body Euler, the
+samplers express the current pose uk and predicted endpoint
+Dk in the initial chart of Eq. (13).
+B.1. Deterministic Samplers
+Euler.
+With h = tk+1 −tk, the fraction h/(1 −tk) equals
+A. Body Euler applies Eq. (12) in the current camera frame.
+The corresponding fixed-chart step is uk+1 = e−quk+ADk.
+Deterministic DDIM.
+In the initial chart, u0
+=
+0.
+With at = sin(πt/2) and bt = cos(πt/2), deterministic
+DDIM [25] updates the pose for t < s < 1 as
+us = asDt + bs(ut −atDt)/bt.
+RES2.
+For c = 1/2, we predict Dc at log-time τk + cq
+and intermediate state uc:
+uc = e−cquk + (1 −e−cq)Dk,
+(32)
+uk+1 = e−quk + ADk + 1 −A/q
+c
+(Dc −Dk).
+(33)
+Both calls use the incoming local map. The accepted step
+uses the map from the intermediate call.
+18
+
+
+DPM-Solver++ 2M.
+We start with a fixed-chart Euler step.
+For k > 0, let q−= τk −τk−1. The two most recent
+endpoints give
+uk+1 = e−quk + A
+[︃
+Dk +
+q
+2q−
+(Dk −Dk−1)
+]︃
+.
+(34)
+UniPC2.
+We integrate the interpolating polynomial
+through the available endpoint predictions. For a node set J,
+let rj = (τj −τk)/q. The exponential update with rate a is
+Ua(J) = e−aquk +
+∑︂
+j∈J
+wjDj.
+(35)
+We determine the weights by matching moments for m =
+0, . . . , |J| −1:
+∑︂
+j∈J
+wjrm
+j = aq
+∫︂1
+0
+e−aq(1−z)zm dz.
+(36)
+We predict the next state with U1(J), using J = {k −1, k}
+after the first step and {0} at startup. If another update
+follows, we evaluate Dk+1 at the predicted state. This single
+evaluation serves two purposes. It corrects the previous step
+through U1(J ∪{k + 1}) and supplies Dk+1 to the next
+predictor. The terminal call returns the endpoint directly.
+B.2. Stochastic Samplers
+Brownian bridge.
+Holding the endpoint fixed over the
+interval gives
+uk+1 = e−quk + ADk +
+√︁
+h(1 −A) Szk,
+(37)
+where zk is standard Gaussian and S scales translation and
+rotation separately.
+SA-Solver.
+We use the same predictor nodes J as UniPC2
+with a = 1 + η2. Integrating the noise term in Eq. (18) gives
+ϵk = e−τk+1
+√︁
+1 −e−2η2q Szk,
+(38)
+upred
+k+1 = Ua(J) + ϵk,
+(39)
+ucorr
+k+1 = Ua({k, k + 1}) + ϵk.
+(40)
+The corrector uses the two endpoints of the interval and
+reuses the predictor’s noise draw. As in UniPC2, we apply
+the correction when another update follows. We set η = 0.5.
+Both stochastic samplers use a translation noise scale of 0.01
+in normalized units and a rotation noise scale of 0.01 radians.
+We keep camera 1 fixed.
+B.3. Time Grids and Function Evaluations
+Of K calls, we reserve one for readout. Single-call methods
+take K −1 steps. RES2 uses pairs of calls and takes a first-
+order step if one update call remains. For K = 3, RES2
+takes one two-stage step, while the other methods take two
+single-call steps. For K = 1, all methods return the first
+endpoint after initialization.
+We place the grid over M intervals, counting each update
+and the final readout interval once. Uniform sampling sets
+tj = j/M. The backloaded grid in Eq. (21) halves the
+fraction of remaining time used by each nonterminal step
+and assigns the remainder to readout.
+C. Implementation Details
+C.1. Initialization and Coordinate Systems
+We initialize from the native reconstruction and retain the
+initial local maps L0 for final assembly. In the LoopVGGT
+variant [11], initialization and every endpoint call repeat lay-
+ers [4, 8] for three stages. We count initialization separately
+from refinement.
+We express each camera-to-world pose relative to the
+first camera. Body Euler multiplies the current pose on
+the right by the update. The other solvers work in the initial
+chart. We order each twist as translation followed by rotation.
+The SE(3) exponential applies the translation Jacobian, and
+the logarithm applies its inverse. When scale alignment is
+enabled, we scale the endpoint translation before taking the
+logarithm and leave the current pose unchanged.
+C.2. Geometry Construction and Rotary Encoding
+Each patch contributes the mean of its finite local points.
+We transform these means to the common frame and take
+their coordinatewise median as c0. The median distance to c0
+gives s0. We fix both quantities at initialization. If all patches
+are invalid, we set c0 = 0 and s0 = 1. We also set the radius
+to one if it is negligible or nonfinite. Invalid patches and
+special tokens keep their native positional encoding.
+Angular calibration.
+For each valid adjacent-patch edge e
+at initialization, let re be the RMS 3D phase difference across
+native rotary planes, before applying m0 or λ. Let be be the
+native 2D phase RMS for the corresponding horizontal or
+vertical patch step. We set m0 = mediane(be/re) over finite
+positive ratios. Fewer than eight valid edges, degenerate
+initial geometry, or an invalid multiplier gives m0 = 1. We
+keep this median calibration fixed as poses and local maps
+change.
+C.3. Backbone-Specific Implementation
+Table 12. Geometry supplied to cross-view attention. Both models
+retain the initial maps for reconstruction.
+Model
+Local geometry
+Feedback maps
+Pi3
+Local point head
+Updated
+VGGT Initial depth and intrinsics Fixed
+19
+
+
+Table 12 shows the two feedback policies. Pi3 caches image
+encoder features and predicts camera-local points directly.
+Its odd-indexed decoder blocks mix views, and its even-
+indexed blocks retain native frame attention (zero-based
+indexing). Evaluation uses initial confidence.
+VGGT caches patch embeddings. We back-project initial
+depth d0
+i with predicted intrinsics K0
+i at homogeneous pixel
+¯u:
+L0
+i (u) = d0
+i (u)(K0
+i )−1¯u.
+(41)
+At each call, the current poses transform these fixed maps
+into the common frame. The placement experiments apply
+the increment at all eligible global layers or the last two.
+C.4. Sampling and Reconstruction Settings
+Our main Pi3 configuration uses angular calibration, λ =
+0.05, direct local-map replacement, and gk = 1. We re-
+fresh the feedback maps after each accepted update. Both
+backbones assemble the final cloud as Xi = T final
+i
+L0
+i .
+Optional endpoint scale alignment.
+In the scale ablation,
+we align raw local predictions ˆ︁Lk with the initial maps. We
+use corresponding finite pixels with both radii above 10−8
+across the scene:
+gk = median(i,u)∈Vk
+∥L0
+iu∥2
+∥ˆ︁Lk
+iu∥2
+.
+(42)
+Here Vk denotes the eligible pixels. For an empty set we
+take gk = 1. We write the first-camera-relative prediction as
+(Rk
+E,i, ak
+E,i). The aligned endpoints are
+L
+k
+i = gk ˆ︁Lk
+i ,
+E
+k
+i = (Rk
+E,i, gkak
+E,i).
+(43)
+This operation scales the predicted cloud consistently
+because R(gˆ︁L)+ga = g(Rˆ︁L+a). The current pose and the
+initial normalization remain fixed during scale estimation.
+D. Evaluation Protocols
+D.1. Datasets and Metrics
+We follow LoopVGGT’s Pi3 protocol [11] (Appendix B).
+HiRoom uses all 400 images (10–23 per scene), ETH3D all
+377 views, and ScanNet++ 100 fixed frames per scene (seed
+42). DTU pose evaluation uses seven 49-view scenes and six
+64-view scenes. Reconstruction uses 49 views for each of
+22 scans. For NRGBD, Sintel, and TUM-Dynamic, we fix
+the same ten randomly ordered frames per sequence across
+methods (seed 42).
+We average scene AUC at 3◦and 30◦over pairwise rela-
+tive rotation and translation-direction errors. We align cam-
+era centers with Umeyama–RANSAC (seed 42). F1 uses
+5 cm on HiRoom and ScanNet++ and 25 cm on ETH3D,
+where all finite positive ground-truth depths contribute. DTU
+Chamfer distance averages accuracy and completeness in
+millimeters.
+D.2. Pose Perturbations
+We keep the images, initial Pi3 maps, and first camera fixed.
+For each remaining camera, we multiply its camera-to-world
+pose on the right by a random rotation or translation. Table 4
+lists the Gaussian standard deviation per tangent component.
+The scale s is the median distance of valid initial patch points
+from their coordinatewise median. We reset the seed to zero
+for each scene and reuse the same draws at all noise levels.
+Native returns the original poses. No 3D reruns Pi3 with the
+increment disabled. Fixed and Current encode the original
+and perturbed poses, respectively.
+We evaluate each view relative to the first camera. For
+rotation we average the geodesic error in degrees. For transla-
+tion we fit a single least-squares scale from the native camera
+centers to the reference centers and reuse it for all variants.
+We divide the mean center error by the root-mean-square
+reference distance to the first camera. We exclude the an-
+chor, average within each scene, then weight scenes equally.
+Ground-truth poses provide the evaluation reference.
+D.3. Geometric State Sensitivity
+After two uniform body-Euler updates we hold the image
+features fixed and vary the geometry for the final call. Cur-
+rent uses the accepted poses and maps. Initial restores both
+from initialization. No 3D sets λ = 0. Rotated perturbs the
+current rotations with Gaussian noise of 5◦per axis (seed
+zero), keeping camera 1 fixed. Shifted assigns each image
+the preceding view’s pose and map, wrapping the last view
+to the first.
+We compare each direct pose prediction to Current in its
+first-camera frame. We average the relative rotation angle
+and the camera-center displacement divided by s0 over non-
+anchor views, then over scenes. For reconstruction, each
+prediction places the same initial maps in the common frame.
+Applying the terminal Euler update to Current reproduces
+the saved poses in all 41 scenes. ETH3D F1 changes from
+74.45 to 74.50 after this step.
+D.4. Statistical Evaluation
+We draw 50,000 bootstrap samples of scenes with replace-
+ment within each dataset (seed 1212). Each draw uses the
+same scene indices for both methods. We compute the mean
+paired difference from unrounded scores and take the 2.5th
+and 97.5th percentiles. These intervals describe variation
+across scenes. For random increments we separately com-
+pute the sample standard deviation of dataset scores over five
+sampling seeds.
+D.5. Sensitivity of Reconstruction Metrics to Cam-
+era Alignment
+We compared two Pi3 runs with the same weights, 400 input
+images, and uniform body Euler at NFE=3. Both used BF16.
+The sweep ran on an RTX 5090 with PyTorch 2.9.1 and the
+20
+
+
+control on an RTX 6000 Ada with PyTorch 2.4.0. We evalu-
+ated both sets of predictions on the same machine. RANSAC
+used seed 42 and ten trials. The inlier threshold was the me-
+dian nearest-camera distance after an initial similarity fit.
+The final fit used the selected camera centers.
+The two HiRoom runs differ by 2.16 F1 points. Three
+scenes contribute 2.17 points to this gap. The two fits se-
+lected different inliers in eight of 30 scenes. In scenes
+828763, 828805, and 828766, the predicted rotations dif-
+fered by less than 0.06◦on average, but the alignment rota-
+tions differed by 3.04◦, 1.06◦, and 1.03◦. We kept the sweep
+point clouds fixed and applied the control transforms. F1
+changed from 59.05 to 88.63, 77.38 to 98.11, and 78.56 to
+94.08, respectively. Conversely, applying the sweep trans-
+form to the control cloud on scene 828763 lowered F1 from
+88.25% to 59.23%. On the remaining 27 scenes, mean F1
+was 81.57 and 81.56. The benchmark tables use each run’s
+own alignment.
+E. Geometric Feedback and Endpoints
+E.1. Geometric Encoding and Calibration
+Which maps should guide the next prediction? We com-
+pare two choices in Table 13. One keeps the initial maps
+throughout refinement. The other replaces them after each
+accepted step. Both use the initial maps to assemble the final
+cloud. Frame attention uses camera-local coordinates and
+global attention uses the shared frame (Table 7). We also
+vary rotary strength, angular calibration, and endpoint scale
+alignment individually.
+Table 13. HiRoom ablations with Pi3, uniform body Euler and
+three calls after initialization. Each variant changes one setting.
+Configuration
+AUC@3
+F1 Dist. (cm)
+Default: accepted endpoint maps
+67.42 82.74
+3.4595
+Fixed initial maps
+67.48 80.76
+3.6457
+Frame attention only
+51.70 75.58
+3.9747
+Frame and cross-view attention
+51.21 76.15
+3.9641
+Cross-view strength λ = 0.005
+67.23 81.70
+3.5276
+Cross-view strength λ = 0.01
+67.18 81.60
+3.5499
+Cross-view strength λ = 0.10
+66.48 78.40
+3.7535
+Angular calibration off
+66.97 81.84
+3.5343
+Endpoint scale alignment on
+67.29 81.67
+3.5811
+On HiRoom, updating the maps gives 82.74% F1 and
+a distance of 3.4595 cm.
+Fixed maps give 80.76% and
+3.6457 cm. Encoding geometry within frames alone yields
+51.70% AUC@3. Encoding it both within and across frames
+yields 51.21%. Cross-view attention alone gives 67.42%.
+At rotary strengths of 0.005 and 0.01, F1 reaches 81.70%
+and 81.60%. It falls to 78.40% at 0.10. The default strength
+of 0.05 gives the highest F1 (82.74%) and lowest distance
+among the settings tested. Disabling angular calibration
+lowers F1 by 0.90 points to 81.84% and raises distance to
+3.5343 cm. Enabling endpoint scale alignment lowers F1 by
+1.07 points to 81.67%.
+E.2. Endpoint Trajectories
+Figure 3 compares final scores across runs. Here we track
+the input poses and predicted endpoints within each Euler
+run on the same 30 HiRoom scenes. Tables 14 and 15 trace
+both time grids at NFE=3, 4, and 5 with current geometry.
+At NFE=3 we also test fixed initial geometry and disable the
+3D increment in a separate control.
+Table 14. HiRoom at NFE=3 with three geometric inputs. Body
+Euler on uniform (U) and backloaded (N) grids. State and End
+report camera AUC (%) before and after each prediction.
+AUC@3
+AUC@30
+Encoding Grid NFE Call
+State
+End
+State
+End
+Current
+N
+3
+1 66.834 67.585 94.837 94.893
+Current
+N
+3
+2 67.294 67.589 94.872 94.903
+Current
+N
+3
+3 67.582 67.480 94.915 94.888
+Current
+U
+3
+1 66.834 67.585 94.837 94.893
+Current
+U
+3
+2 67.504 67.360 94.903 94.870
+Current
+U
+3
+3 67.452 67.445 94.892 94.876
+Fixed
+N
+3
+1 66.834 67.585 94.837 94.893
+Fixed
+N
+3
+2 67.294 67.585 94.872 94.893
+Fixed
+N
+3
+3 67.610 67.585 94.917 94.893
+Fixed
+U
+3
+1 66.834 67.585 94.837 94.893
+Fixed
+U
+3
+2 67.504 67.585 94.903 94.893
+Fixed
+U
+3
+3 67.436 67.585 94.888 94.893
+No 3D
+N
+3
+1 66.834 66.834 94.837 94.837
+No 3D
+N
+3
+2 66.834 66.834 94.837 94.837
+No 3D
+N
+3
+3 66.834 66.834 94.837 94.837
+No 3D
+U
+3
+1 66.834 66.834 94.837 94.837
+No 3D
+U
+3
+2 66.834 66.834 94.837 94.837
+No 3D
+U
+3
+3 66.834 66.834 94.837 94.837
+21
+
+
+Table 15. HiRoom at NFE=4 and 5 with current geometry. Body
+Euler on uniform (U) and backloaded (N) grids. State and End
+report camera AUC (%) before and after each prediction.
+AUC@3
+AUC@30
+Encoding Grid NFE Call
+State
+End
+State
+End
+Current
+N
+4
+1 66.834 67.585 94.837 94.893
+Current
+N
+4
+2 67.048 67.500 94.844 94.893
+Current
+N
+4
+3 67.440 67.464 94.890 94.881
+Current
+N
+4
+4 67.614 67.493 94.920 94.888
+Current
+N
+5
+1 66.834 67.585 94.837 94.893
+Current
+N
+5
+2 67.016 67.556 94.843 94.909
+Current
+N
+5
+3 67.406 67.640 94.884 94.921
+Current
+N
+5
+4 67.536 67.496 94.912 94.896
+Current
+N
+5
+5 67.662 67.400 94.919 94.893
+Current
+U
+4
+1 66.834 67.585 94.837 94.893
+Current
+U
+4
+2 67.464 67.506 94.891 94.905
+Current
+U
+4
+3 67.489 67.625 94.898 94.912
+Current
+U
+4
+4 67.560 67.594 94.898 94.894
+Current
+U
+5
+1 66.834 67.585 94.837 94.893
+Current
+U
+5
+2 67.329 67.626 94.874 94.907
+Current
+U
+5
+3 67.554 67.409 94.906 94.878
+Current
+U
+5
+4 67.426 67.501 94.883 94.884
+Current
+U
+5
+5 67.495 67.593 94.889 94.913
+E.3. Pose and Local-Map Contributions
+We save the initial and final poses and maps from a single
+three-call trajectory for each scene. Pairing each set of poses
+with each set of maps gives four clouds. We evaluate all four
+on the same pixels, retaining points that are finite in both
+maps.
+Table 16. Four reconstructions from the same Pi3 trajectory per
+scene (uniform body Euler, NFE=3). F1 is in percent.
+HiRoom
+ETH3D
+Poses Maps
+F1 Dist. (cm)
+F1 Dist. (m)
+Initial Initial 81.21
+3.5516 73.33
+0.4532
+Initial Final 80.74
+3.5991 73.40
+0.4526
+Final Initial 81.70
+3.5505 74.52
+0.4505
+Final Final 81.19
+3.5910 75.29
+0.4452
+With initial maps, refined poses raise F1 on both datasets.
+With refined poses, initial maps give higher F1 on HiRoom
+(81.70 versus 81.19), while final maps give higher F1 on
+ETH3D (75.29 versus 74.52). The final-pose, initial-map
+combination scores 81.70 and 74.52 in this run and 82.74
+and 74.28 in control D.
+E.4. Variation Across Scenes
+Table 17 compares current-state Euler (D) with no geomet-
+ric feedback (B), direct replacement (C), and fixed initial
+encoding (E). Each contrast uses the paired runs in Table 6.
+Table 17. Paired scene differences and 95% bootstrap intervals.
+AUC and F1 differences are in points. Negative distance differences
+favor D (cm on HiRoom, m on ETH3D).
+Dataset
+Contrast
+AUC@3
+F1
+Distance
+HiRoom D−B
++0.85
++1.53
+−0.0948
+[−0.07, +1.95] [−0.52, +3.74] [−0.2655, +0.0717]
+HiRoom D−C
+−0.26
++0.83
+−0.0855
+[−0.62, +0.06] [−0.75, +2.65] [−0.2428, +0.0365]
+HiRoom D−E
+−0.12
++1.06
+−0.0992
+[−0.44, +0.17] [−0.49, +2.89] [−0.2378, +0.0090]
+ETH3D D−B
+−1.88
++1.57
+−0.0133
+[−3.68, −0.25] [+0.25, +3.03] [−0.0377, +0.0070]
+ETH3D D−C
++0.07
+−0.08
+−0.0083
+[−0.06, +0.20] [−0.69, +0.56] [−0.0244, +0.0018]
+ETH3D D−E
++0.02
++0.21
+−0.0099
+[−0.13, +0.17] [−0.06, +0.45] [−0.0261, −0.0004]
+All three HiRoom F1 intervals include zero. On ETH3D,
+current geometry improves mean F1 over no feedback but re-
+duces AUC@3. Relative to fixed encoding, current geometry
+lowers ETH3D distance by 0.0099 m, while the F1 interval
+includes zero.
+F. Additional Sampling Experiments
+F.1. Effects of Random Increments
+Table 18 reports camera AUC for the runs in Table 9. We
+vary the random increment and keep the drift fixed in the
+initial chart, with η = 0.5 for SA-Solver. We use all 30
+HiRoom scenes (400 images) and seeds 0–4 for noisy runs.
+On the uniform grid, noise raises Brownian AUC@3 from
+67.31% to 67.47% and lowers SA-Solver AUC@3 from
+67.49% to 67.37%.
+Table 18. HiRoom camera AUC (%) at NFE=3 on uniform (U)
+and backloaded (N) grids. On gives the mean and sample standard
+deviation over five seeds.
+Sampler
+Grid Noise
+AUC@3
+AUC@30
+Brownian
+U
+Off
+67.31
+94.87
+Brownian
+U
+On
+67.47 ± 0.15 94.89 ± 0.03
+Brownian
+N
+Off
+67.59
+94.91
+Brownian
+N
+On
+67.51 ± 0.12 94.90 ± 0.03
+SA-Solver U
+Off
+67.49
+94.89
+SA-Solver U
+On
+67.37 ± 0.09 94.88 ± 0.01
+SA-Solver N
+Off
+67.48
+94.89
+SA-Solver N
+On
+67.48 ± 0.16 94.89 ± 0.03
+22
+
+
+F.2. Effect of the Number of Endpoint Evaluations
+Tables 19 and 20 use one fixed seed on uniform grids. Euler uses body coordinates and the other samplers use the initial
+chart. In Fig. 3, the Brownian bridge uses four updates at t = 0, 0.2, 0.4, 0.6 and reads out the final poses at t = 0.8. All six
+samplers peak at NFE=3 in ETH3D F1.
+Table 19. Uniform NFE=2–5 on HiRoom. All rows come from the
+original sweep. The separate Euler control at NFE=3 (Table 6, D)
+gives 82.74% and 3.4595 cm.
+Sampler
+NFE AUC@3 AUC@30
+F1 Dist. (cm) Steps
+Euler (body)
+2
+67.39
+94.88 81.65
+3.5589
+1
+Euler (body)
+3
+67.45
+94.88 80.58
+3.6235
+2
+Euler (body)
+4
+67.60
+94.89 81.97
+3.5191
+3
+Euler (body)
+5
+67.57
+94.91 81.58
+3.5560
+4
+RES2
+2
+67.55
+94.90 81.37
+3.5778
+1
+RES2
+3
+67.43
+94.87 80.38
+3.6583
+1
+RES2
+4
+67.47
+94.89 81.47
+3.5712
+2
+RES2
+5
+67.47
+94.91 80.94
+3.6148
+2
+UniPC2
+2
+67.55
+94.90 81.37
+3.5778
+1
+UniPC2
+3
+67.42
+94.85 81.48
+3.5601
+2
+UniPC2
+4
+67.34
+94.88 81.30
+3.5597
+3
+UniPC2
+5
+67.40
+94.89 82.33
+3.4873
+4
+DPM-Solver++ 2M 2
+67.55
+94.90 81.37
+3.5778
+1
+DPM-Solver++ 2M 3
+67.67
+94.91 81.42
+3.5808
+2
+DPM-Solver++ 2M 4
+67.65
+94.91 82.04
+3.5142
+3
+DPM-Solver++ 2M 5
+67.36
+94.88 80.97
+3.6033
+4
+SA-Solver
+2
+67.27
+94.88 82.08
+3.5226
+1
+SA-Solver
+3
+67.34
+94.86 82.40
+3.5066
+2
+SA-Solver
+4
+67.62
+94.90 80.95
+3.6081
+3
+SA-Solver
+5
+67.63
+94.90 80.95
+3.6148
+4
+Brownian bridge
+2
+67.27
+94.86 81.18
+3.6008
+1
+Brownian bridge
+3
+67.34
+94.86 80.18
+3.6616
+2
+Brownian bridge
+4
+67.45
+94.87 80.56
+3.6348
+3
+Brownian bridge
+5
+67.59
+94.91 81.16
+3.5962
+4
+Table 20. Uniform NFE=2–5 on ETH3D. Each row covers 11
+scenes. NFE includes internal stages and the final readout, exclud-
+ing initialization.
+Sampler
+NFE AUC@3 AUC@30
+F1 Dist. (m)
+Steps
+Euler (body)
+2
+30.04
+85.28 74.23
+0.4546
+1
+Euler (body)
+3
+29.77
+85.21 74.29
+0.4480
+2
+Euler (body)
+4
+29.87
+85.25 73.91
+0.4481
+3
+Euler (body)
+5
+29.92
+85.25 74.18
+0.4559
+4
+RES2
+2
+29.92
+85.21 74.02
+0.4553
+1
+RES2
+3
+29.74
+85.19 74.54
+0.4559
+1
+RES2
+4
+29.94
+85.25 74.04
+0.4583
+2
+RES2
+5
+29.88
+85.20 74.15
+0.4481
+2
+UniPC2
+2
+29.92
+85.21 74.01
+0.4518
+1
+UniPC2
+3
+29.80
+85.21 74.19
+0.4553
+2
+UniPC2
+4
+29.98
+85.26 73.81
+0.4529
+3
+UniPC2
+5
+29.88
+85.20 74.05
+0.4560
+4
+DPM-Solver++ 2M 2
+29.92
+85.21 74.06
+0.4546
+1
+DPM-Solver++ 2M 3
+29.74
+85.19 74.23
+0.4517
+2
+DPM-Solver++ 2M 4
+29.94
+85.25 74.00
+0.4578
+3
+DPM-Solver++ 2M 5
+29.86
+85.24 74.07
+0.4511
+4
+SA-Solver
+2
+29.96
+85.22 73.99
+0.4524
+1
+SA-Solver
+3
+29.83
+85.17 74.17
+0.4508
+2
+SA-Solver
+4
+29.94
+85.25 74.06
+0.4550
+3
+SA-Solver
+5
+29.99
+85.25 74.07
+0.4560
+4
+Brownian bridge
+2
+29.83
+85.22 73.83
+0.4568
+1
+Brownian bridge
+3
+29.97
+85.24 74.16
+0.4547
+2
+Brownian bridge
+4
+29.84
+85.26 74.08
+0.4543
+3
+Brownian bridge
+5
+29.86
+85.25 73.96
+0.4574
+4
+F.3. DDIM on HiRoom
+We compare uniform and backloaded DDIM updates at five budgets. Loop-Pi3 repeats layers [4, 8] with K = 3 during
+initialization and every endpoint call. Equal NFE therefore gives Loop-Pi3 more computation.
+Table 21. DDIM on 30 HiRoom scenes. AUC and F1 in %, distance in cm.
+Uniform
+Backloaded
+Model
+NFE
+AUC@3
+AUC@30
+F1
+Dist.
+AUC@3
+AUC@30
+F1
+Dist.
+Pi3
+3
+67.56
+94.88
+80.73
+3.6161
+67.38
+94.89
+82.15
+3.4972
+5
+67.23
+94.88
+80.70
+3.6220
+67.53
+94.90
+81.89
+3.5263
+10
+67.38
+94.88
+81.44
+3.5567
+67.28
+94.85
+81.95
+3.5148
+15
+67.26
+94.86
+81.86
+3.5240
+67.40
+94.88
+80.25
+3.6609
+20
+67.62
+94.91
+81.06
+3.5980
+67.58
+94.91
+81.83
+3.5651
+Loop-Pi3
+3
+67.45
+94.90
+82.13
+3.5837
+67.58
+94.89
+81.72
+3.6226
+5
+67.37
+94.88
+81.18
+3.6568
+67.31
+94.86
+81.90
+3.5677
+10
+67.33
+94.88
+82.16
+3.5813
+67.46
+94.88
+81.92
+3.5915
+15
+67.36
+94.86
+82.62
+3.5499
+67.37
+94.87
+82.40
+3.5635
+20
+67.26
+94.83
+81.65
+3.5946
+67.43
+94.86
+81.26
+3.6356
+With native Pi3, backloading improves F1 and distance at four of five budgets. At NFE=15, F1 instead drops from 81.86%
+to 80.25%. Loop-Pi3 reaches its highest F1 (82.62%) with 15 calls on the uniform grid. Native Pi3 achieves the lowest distance
+(3.4972 cm) with three calls on the backloaded grid.
+23

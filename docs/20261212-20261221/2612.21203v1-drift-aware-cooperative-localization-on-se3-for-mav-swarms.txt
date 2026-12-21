@@ -1,0 +1,1387 @@
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER 2026
+1
+Drift-Aware Cooperative Localization on SE(3) for MAV Swarms
+Bryan Lew, Alexandre Nguyen, Evan Tran, and Siavash Farzan
+Abstract—Micro aerial vehicle (MAV) swarms operating in
+GPS-denied environments require a shared coordinate frame for
+coordinated flight, formation keeping, and collision avoidance,
+yet odometry drift can corrupt alignment between vehicles’
+local frames. This letter presents a drift-aware cooperative
+localization method that separates constant inter-frame geom-
+etry from time-varying translational odometry error. A drift-
+augmented extended Kalman filter on SE(3)×R3 estimates frame
+transformations and relative position biases, while information-
+weighted Lie-group consensus establishes a common frame. We
+characterize the inherent translation–bias ambiguity, establish
+non-collinearity of reported positions as the condition for local
+observability of the remaining state, and derive local consensus
+convergence guarantees. Experiments comprising 45 flights with
+three Crazyflie nano-quadrotors demonstrate accurate common-
+frame recovery under sufficient excitation and sustained accuracy
+with aligned initialization under limited motion. The method
+reduces drift-induced transform corruption by approximately 15-
+fold relative to a matched Euclidean baseline, with reductions of
+13–27-fold under the tested drift-model mismatches.
+Index Terms—Localization, multi-robot systems, aerial sys-
+tems: perception and autonomy, sensor fusion.
+I. INTRODUCTION AND RELATED WORK
+M
+ICRO aerial vehicle (MAV) swarms are attractive pre-
+cisely where global positioning is unavailable (e.g.,
+indoors, underground, and in cluttered urban canyons), settings
+in which multi-robot autonomy has moved from demonstra-
+tion to field deployment [1]. Each vehicle then estimates its
+own motion with onboard odometry expressed in a private
+local frame, fixed wherever that vehicle was initialized, and
+any collective behavior (such as formation keeping, collision
+avoidance, or task allocation) presupposes that these private
+frames can be related to one another [2]. Cooperative localiza-
+tion supplies this agreement from inter-agent measurements.
+Distributed extended Kalman filter (EKF) formulations of
+cooperative localization date to Roumeliotis and Bekey [3],
+and subsequent work concentrated on decentralized fusion
+under communication constraints [4], [5], including learned
+corrections to the filter model [6]. Huang et al. [7] showed
+that filter consistency in this problem class is an observability
+question; here a three-dimensional subspace (the translation-
+bias gauge) is invisible to the measurements under any motion,
+and an estimator unaware of it will be confidently wrong.
+Like most per-edge schemes, our filter bank neglects inter-
+edge correlations.
+Manuscript received: July, 23, 2026; revised October, 4, 2026; accepted
+October, 29, 2026.
+This article was recommended for publication by Editor G. Loianno upon
+evaluation of the Associate Editor and reviewers’ comments. (Corresponding
+author: Siavash Farzan.)
+The authors are with the Department of Electrical Engineering, California
+Polytechnic State University, San Luis Obispo, CA 93407, USA. (e-mail:
+sfarzan@calpoly.edu)
+Digital Object Identifier (DOI): 10.1109/LRA.2026.3761574
+(a)
+t
+rj
+bj
+zij
+reported
+˜t
+rj
+bj
+δp
+j (t)
+bi(t)
+bj(t)
+b3(t)
+ri
+rj
+r3
+anchor
+T ri
+rj constant
+T
+rj
+r3 constant
+(b)
+Drift-augmented
+SE(3)×R3 EKFs
+Reciprocal-link
+fusion
+Weighted log-exp
+consensus
+zij, ˜t
+rj
+bj
+ˆT
+rj
+ri , sji from j
+Xj, j ∈Ni
+ˆT
+ri
+rj
+sij
+ˆ
+Fij
+wij
+Xi
+Fig. 1. Overview. (a) Each agent’s reference frame ri is fixed in the world, so
+the inter-frame transform T ri
+rj is constant; only the body frames bi(t) move.
+Agent i measures zij, while agent j’s reported position ˜t
+rj
+bj
+(blue, dashed)
+departs from its true position (gray) by the drift δp
+j (t). (b) Per-agent pipeline
+of Algorithm 1: one drift-augmented EKF per edge, reciprocal-link fusion,
+and weighted log-exp consensus on the common-frame pose Xi = T ri
+c , with
+agent 1 as the fixed anchor.
+Drift is what makes the frame-alignment problem hard:
+odometry on resource-constrained MAVs accumulates error
+without bound. A common expedient, inherited from classical
+formulations in which all relative states are dynamic [3], [4],
+is to model the transform between two agents’ frames as
+a time-varying state whose process noise absorbs this drift.
+That choice conflates the static geometry of the local frames
+with the dynamic error of the agents’ odometry: it imposes
+a process-noise floor on a physically constant quantity and
+permits drift to move the common-frame estimate. We instead
+keep the inter-frame transform static, represent translational
+drift explicitly, and estimate the two components jointly, as
+illustrated in Fig. 1.
+When relative transforms are determinable at all is a clas-
+sical nonlinear observability question [8]: Trawny et al. [9]
+and Zhou and Roumeliotis [10] characterize the range and
+bearing combinations from which robot-to-robot transforma-
+tions can be recovered. On the systems side, relative local-
+ization for MAV teams spans communication-based ranging
+[11], ultraviolet-marker vision [12], dedicated infrared-UWB-
+inertial sensor packages [13], tightly fused visual-inertial-
+UWB [14] and visual-inertial-range [15] pipelines, collabo-
+rative SLAM [16], and decentralized LiDAR-inertial swarm
+odometry [17]. These systems estimate time-varying relative
+poses or entire maps from rich sensing, so system-level
+comparisons would measure sensing payloads rather than
+estimation structure. This paper addresses the complementary
+estimator-level problem of recovering a constant transform
+between private odometry frames while explicitly estimating
+the drift that corrupts the exchanged positions, and is therefore
+evaluated with matched estimator comparisons on identical
+measurements and initialization.
+Representing pose uncertainty in the tangent space of SE(3)
+arXiv:2612.21203v1  [cs.RO]  13 Dec 2026
+
+
+2
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER 2026
+and updating multiplicatively is by now standard practice [18],
+[19], and invariant-filtering theory identifies model classes
+whose error dynamics are independent of the linearization
+point [20]. Our measurement model (3) is not group-affine (the
+bias term breaks the symmetry) so those stability results do not
+transfer, and we analyze observability directly. For fusing the
+per-edge estimates into a common frame, Karcher means [21]
+and Riemannian consensus [22] extend Euclidean consensus
+to curved spaces; we use an information-weighted logarithmic
+update directly on SE(3).
+The central gap is therefore not another relative-sensing
+pipeline but the structure assigned to the estimation problem:
+factoring sensor drift and inter-frame geometry into separate
+states keeps drift innovations from directly moving the es-
+timated frame and exposes the exact gauge and excitation
+conditions governing recoverability. Our contributions are:
+(i) A structure-preserving cooperative localization formulation
+on SE(3)×R3 that separates the static inter-frame trans-
+form from dynamic edge-relative translational drift.
+(ii) A complete local observability characterization, including
+the exact three-dimensional translation-bias gauge, the non-
+collinearity condition for quotient identifiability, and a win-
+dowed quotient Gramian for online reliability assessment.
+(iii) An information-weighted logarithmic consensus update on
+SE(3) with a local graph-dependent convergence guarantee
+and a steady-state error floor determined by the per-edge
+estimation errors.
+(iv) Validation on three Crazyflie nano-quadrotors across nine
+motion scenarios to demonstrate common-frame recovery
+and an order-of-magnitude reduction in drift-induced trans-
+form corruption relative to the Euclidean baseline.
+II. PROBLEM FORMULATION
+A. Notation
+SE(3) denotes the special Euclidean group with elements
+T = (R, p), R ∈SO(3), p ∈R3; (·)∧maps R3 (resp.
+R6) to the corresponding Lie algebra. Exp/Log are the
+capitalized exponential/logarithm between R6 and SE(3), AdT
+the adjoint, and we write T ⊞ξ := TExp(ξ) and T1 ⊟T2 :=
+Log(T −1
+2
+T1) [18]. Covariances of group-valued estimates live
+in the tangent space at the estimate [19]. For transforms within
+a common logarithmic neighborhood, we define the local
+left-invariant discrepancy dW (T1, T2) := ∥Log(T −1
+2
+T1)∥W ,
+where ∥· ∥W is the norm induced by a symmetric positive-
+definite matrix W on the tangent coordinates. Superscripts
+name the frame of expression, subscripts the point or frame
+expressed; tildes mark reported quantities, and hats mark
+estimates.
+B. Frames and the Constant Inter-Frame Transform
+Let V = {1, . . . , N} index the agents and G = (V, E) the
+communication graph with neighborhoods Ni. Each agent i
+carries a local reference frame ri, fixed in the world at mission
+start (wherever odometry was initialized), and a moving body
+frame bi(t). Because ri and rj are both world-fixed, the inter-
+frame transform T ri
+rj ∈SE(3) is constant for the mission
+duration; what evolves, and drifts, is each agent’s belief about
+its own motion within its frame. A random-walk model of
+T ri
+rj whose process noise absorbs the drift is retained as the
+Euclidean baseline (Remark 1).
+C. Odometry Drift Model
+Agent j reports its body pose in rj from onboard odometry.
+For the translational component that enters the inter-agent
+measurement, the report deviates from the true position by
+an accumulated bias,
+˜trj
+bj
+(k) = trj
+bj
+(k) + δp
+j (k),
+(1)
+where trj
+bj
+(k) is the true body position, ˜trj
+bj
+(k) the reported
+one, and the bias δp
+j ∈R3 evolves as a random walk,
+δp
+j (k+1) = δp
+j (k) + wδ(k),
+wδ ∼N(0, Qδ).
+(2)
+Translational bias dominates over mission-length horizons on
+nano-quadrotors whose odometry relies on a downward-facing
+optical-flow deck; heading drift is comparatively slow and is
+left outside the state.
+D. Inter-Agent Measurements
+Agent i observes the position of agent j’s body expressed
+in ri,
+zij(k) = Rri
+rj
+(︁˜trj
+bj
+(k) −δp
+j (k)
+)︁
++ pri
+rj + vij(k),
+(3)
+with measurement noise vij ∼N(0, Rm), and receives the
+self-report ˜trj
+bj
+(k) over the network; the source of zij (UWB
+with bearing, vision, or, as in Sec. VI-A, synthesis from an
+external reference) does not change (3). If agent i’s own
+expression of zij in ri carries a slowly varying translational
+error di, it folds into the same state: adding di to (3) is
+equivalent to replacing δp
+j by δp
+j −Rrj
+ri di, so δp
+j is properly
+read as the edge’s relative translational drift and the analysis
+below covers both agents’ drift at once.
+E. Augmented State and Process Model
+For each edge (i, j) ∈E define Xij(k) :=
+(︁
+T ri
+rj , δp
+j (k)
+)︁
+∈
+SE(3) × R3 with process model
+T ri
+rj (k+1) = T ri
+rj (k) ⊞wT (k),
+wT ∼N(0, QT ),
+δp
+j (k+1) = δp
+j (k) + wδ(k),
+wδ ∼N(0, Qδ),
+(4)
+where QT is a small regularization (the transform is physically
+constant) and Qδ carries the odometry-bias innovation.
+III. DRIFT-AUGMENTED SE(3) EKF
+Each agent maintains one filter per incident edge (Fig. 1(b)).
+Errors are represented in R9, as shown in (5). Since (4)
+is tangent-space additive, prediction leaves the estimate un-
+changed and Pij ←Pij + Q with Q := diag(QT , Qδ).
+ξij :=
+[︄
+Log
+(︁ˆT ri
+rj
+−1 T ri
+rj
+)︁
+δp
+j −ˆδp
+j
+]︄
+∈R9,
+Pij := E
+[︁
+ξijξ⊤
+ij
+]︁
+.
+(5)
+With the perturbation chart R = ˆRExp(ϕ∧), p = ˆp + ˆRρ,
+δp
+j = ˆδp
+j + ∆δ, and the regressor a(k) := ˜trj
+bj
+(k) −ˆδp
+j , the
+
+
+LEW et al.: DRIFT-AWARE COOPERATIVE LOCALIZATION ON SE(3) FOR MAV SWARMS
+3
+measurement Jacobian follows in three steps. First, substituting
+the chart into (3),
+z = ˆR Exp(ϕ∧)(a −∆δ) + ˆp + ˆRρ + v.
+Second, expanding Exp(ϕ∧) = I + ϕ∧+ O(∥ϕ∥2) and
+subtracting the predicted measurement ˆRa+ ˆp, the residual is
+˜y = ˆRϕ∧a + ˆRρ −ˆR∆δ + v + O
+(︁
+∥ϕ∥∥∆δ∥+ ∥ϕ∥2)︁
+,
+where
+the
+product
+ϕ∧∆δ
+is
+second
+order.
+Third,
+ϕ∧a
+=
+−a∧ϕ turns the first term into −ˆRa∧ϕ, so
+collecting the coefficients of (ϕ, ρ, ∆δ) gives
+H(k) =
+[︁
+−ˆR a(k)∧
+ˆR
+−ˆR
+]︁
+∈R3×9.
+(6)
+The update is applied multiplicatively on the group,
+˜y = zij(k) −
+(︁ˆRa(k) + ˆp
+)︁
+,
+∆ξ = K ˜y,
+(7a)
+S = HPijH⊤+ Rm,
+K = PijH⊤S−1,
+(7b)
+ˆT ri
+rj ←ˆT ri
+rj Exp
+(︁
+∆ξ[1:6]
+)︁
+,
+ˆδp
+j ←ˆδp
+j + ∆ξ[7:9],
+(7c)
+Pij ←(I −KH)Pij(I −KH)⊤+ KRmK⊤.
+(7d)
+Remark 1 (Matched Euclidean random-walk baseline). To iso-
+late the effect of the state decomposition, the baseline param-
+eterizes the inter-frame transform in an axis-angle and trans-
+lation chart on R6, models the transform as a random walk
+whose process noise absorbs odometric drift, applies additive
+EKF corrections, and fuses estimates through component-wise
+averaging followed by SVD projection onto SO(3). Freezing
+δp
+j ≡0 in (3) through (7) produces the bias-free manifold
+estimator; the two alternatives separate the benefit of the drift
+state from the effects of Lie-group updating and consensus.
+The complete per-agent iteration, including the consensus
+stage of Sec. V, is Algorithm 1 (Fig. 1(b)). Each endpoint of
+a link computes an information score sij := f(tr([Pij]−1
+T ))
+from the transform block [Pij]T of its covariance, where
+f : R>0 →[w, w] is continuous and nondecreasing and
+0 < w ≤w < ∞. For general graphs the endpoints
+exchange estimates and scores (line 5), use the symmetric
+shared weight wij = min{sij, sji} (line 7), and, for consensus
+only, reconcile the two directional estimates of a link by
+their log-exp midpoint ˆFij (line 6), so that ˆFji = ˆF −1
+ij . An
+uninitialized follower adopts Xi = ˆFijXj from its initialized
+neighbor with the smallest covariance trace (line 10), which
+grows a spanning tree from the anchor without prescribing
+one, and thereafter averages over its initialized neighbors N +
+i
+(Remark 3). One short message (a 6-DoF pose and a scalar) is
+exchanged per neighbor per step, so per-agent communication
+is O(deg i) and one round costs O(|E|) for any team size;
+the number of rounds and the attained accuracy depend on
+topology (Sec. VI-E).
+IV. OBSERVABILITY ANALYSIS
+When can the data distinguish frame misalignment from
+neighbor drift? Over a window {k1, . . . , kK}, with the Ja-
+cobians evaluated at one fixed estimate, the (constant-state)
+observability matrix and information Gramian are
+OK :=
+⎡
+⎣
+H(k1)
+...
+H(kK)
+⎤
+⎦∈R3K×9, WK :=
+K
+∑︂
+s=1
+H(ks)⊤R−1
+m H(ks).
+(8)
+Define the pairwise excitation differences
+ΞK :=
+{︁˜trj
+bj
+(ka) −˜trj
+bj
+(kb) : a, b ∈{1, . . . , K}
+}︁
+⊂R3,
+(9)
+and r := dim span ΞK ∈{0, 1, 2, 3}. Since ˆδp
+j is constant
+across the window, a(ka)−a(kb) = ˜trj
+bj
+(ka)−˜trj
+bj
+(kb), so ΞK
+equals the set of regressor differences.
+Theorem 1 (Observability of the drift-augmented state). Let
+K0 := {(0, c, c) : c ∈R3} ⊂R9. For every window and
+every input sequence:
+(i) (Structural gauge) K0 ⊆ker OK, hence rank OK ≤6.
+K0 is the tangent lift of the rj-origin gauge (R, p, δ) ↦→
+(R, p + Rc, δ + c), under which (3) is invariant.
+(ii) (Quotient observability) On the quotient Q := R9/K0 ∼=
+R6 with coordinates (ϕ, q0), q0 := ρ −∆δ, the induced
+map ¯OK has full rank 6 if and only if ΞK contains two
+linearly independent vectors (r ≥2); equivalently, the
+reported positions {˜trj
+bj
+(k)} in the window are not collinear.
+(iii) (Kernel dimension) dim ker OK = 3 + κ(r) with κ(3) =
+κ(2) = 0, κ(1) = 1, κ(0) = 3.
+Proof. (i) From (6), H(k) [0; c; c] =
+ˆRc −ˆRc = 0 for
+every k; invariance of (3) under the gauge map is the identity
+R(˜t −(δ + c)) + (p + Rc) = R(˜t −δ) + p.
+(ii)–(iii) Fix the gauge ∆δ = 0 so that ρ = q0; the induced
+rows are
+¯
+H(k) = [−ˆRa(k)∧
+ˆR], and left-multiplication
+by
+ˆR⊤preserves rank. A pair (ϕ, q0) lies in ker ¯OK iff
+a(k)∧ϕ = q0 for all k. The right-hand side is constant, so
+differencing any two constraints gives w∧ϕ = 0, i.e. ϕ ∥w,
+for every w ∈ΞK. Three cases remain:
+• r ≥2: two independent differences force ϕ = 0 and then
+q0 = a(k1)∧0 = 0; the quotient kernel is trivial.
+• r = 1 with unit direction u: ϕ = tu satisfies every
+constraint with q0 = t a(k1)∧u, and no ϕ̸ ∥u does; the
+quotient kernel is span{(u, a(k1)∧u)}, dimension 1.
+• r = 0: a(k) ≡a(k1), and every ϕ pairs with q0 =
+a(k1)∧ϕ; dimension 3.
+Adding dim K0 = 3 gives (iii).
+The invariance identity in (i) is exact, so K0 is a symmetry
+Algorithm 1 Drift-compensated cooperative localization on
+SE(3) (agent i, step k)
+Require: per-edge priors; Q, Rm; α; Kb; fixed anchor X1
+1: for each neighbor j ∈Ni do
+2:
+collect zij(k), ˜trj
+bj
+(k); Pij ←Pij + Q
+▷predict
+3:
+a ←˜trj
+bj
+(k) −ˆδp
+j ; H ←[ −ˆRa∧
+ˆR −ˆR ]
+4:
+residual, gain, retraction, and Joseph update (7)
+5:
+sij ←f(tr([Pij]−1
+T )); exchange ( ˆT ri
+rj , sij) with j
+6:
+ˆFij ←ˆT ri
+rj Exp
+(︁1
+2Log( ˆT ri
+rj
+−1( ˆT rj
+ri )−1)
+)︁
+7:
+wij ←min{sij, sji}
+8: wii ←maxj∈Ni wij; N +
+i
+←{j ∈Ni : Xj initialized}
+9: if i̸ = 1, k ≥Kb, and Xi is unset then
+10:
+if N +
+i̸ =∅: Xi←ˆFijXj for j= arg minl∈N +
+i
+tr Pil
+11: else if i̸ = 1 and k > Kb then
+12:
+τi ←α
+∑︁
+j∈N +
+i
+wij Log
+(︁
+X−1
+i
+ˆ
+FijXj
+)︁
+wii+∑︁
+j∈N +
+i
+wij
+; Xi ←Xi Exp(τi)
+13: broadcast Xi if initialized
+
+
+4
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER 2026
+of the nonlinear measurement model itself: translation enters
+(3) only through p −Rδ, so the data alone cannot apportion
+an offset between transform and bias. The model supplies the
+apportionment: the prior splits the initial offset (Sec. VI-D),
+and because the frames are world-fixed (QT is a regularization
+only), later changes are attributed to drift; Sec. VI-C quanti-
+fies this choice. The rank result concerns the constant-state
+window.
+Corollary 1 (Gauge information and quotient covariance).
+Let the prior satisfy P (0)
+≻
+0 and let Q
+⪰
+0. Let
+ΠQ ∈R6×9 be any full-row-rank quotient map satisfying
+ker ΠQ = K0. Then: (a) the filter never gains information
+along the structural gauge: v⊤P (k)−1v ≤v⊤P (0)−1v
+for every v ∈K0; and (b) suppose the induced quotient
+process covariance satisfies ΠQQΠ⊤
+Q ≻0, and suppose every
+window of length T contains two excitation differences w1, w2
+satisfying ∥w1 × w2∥≥cPE > 0, with bounded regressors
+supk ∥a(k)∥≤Da < ∞. Then the quotient subsystem is
+uniformly completely observable and its covariance remains
+uniformly bounded above and below.
+Proof. (a)
+In
+information
+form
+the
+update
+is
+Λ ←Λ + H⊤R−1
+m H, and H(k)v = 0 by Theorem 1(i),
+so v⊤Λv is unchanged by measurements; prediction maps
+Λ ↦→(Λ−1 + Q)−1 ⪯Λ, so it cannot increase either.
+(b) In gauge-fixed coordinates x = (ϕ, q0) the rows give
+∥¯
+H(k)x∥= ∥q0 −a(k) × ϕ∥. The parallelogram inequality
+on the row pairs realizing w1, w2 bounds the window sum
+S(x) := ∑︁
+k ∥q0 −a(k) × ϕ∥2 below by c2
+PE∥ϕ∥2/(32D2
+a),
+any single row adds S(x)
+≥
+1
+2∥q0∥2 −D2
+a∥ϕ∥2, and
+combining the two gives S(x) ≥β∥x∥2 with an explicit
+β(cPE, Da) > 0, while ∥¯
+H(k)∥2 ≤1 + D2
+a bounds the
+Gramian above: uniform complete observability. With Q ≻0
+on
+the
+quotient
+(uniform
+complete
+controllability),
+the
+standard bounds [23] give 0 ≺P ⪯PQ(k) ⪯P ≺∞.
+Remark 2 (Excitation strength and the empirical regimes).
+Structural observability is binary; estimation accuracy is not.
+By Theorem 1(i), WK has three structural zero eigenvalues
+for every trajectory, so conditioning is measured on the observ-
+able quotient: with the gauge-fixed rows ¯
+H(k) from the proof
+of Theorem 1, µK
+:=
+λmin
+(︁∑︁K
+s=1 ¯
+H(ks)⊤R−1
+m ¯
+H(ks)
+)︁
+.
+Information about the rotational error ϕ enters through
+a(k)∧⊤a(k)∧, so µK grows with the squared spread of the
+reported positions: weak excitation yields a near-singular
+quotient Gramian even at full rank. First, conditioning:
+across the hardware campaign the windowed follower-edge
+µK orders the seven offset-start scenarios by steady-state
+accuracy almost perfectly (Spearman ρ = −0.96; −0.73 over
+all nine), and the stationary scenario scores three orders of
+magnitude below the excited runs. Since ΞK and µK depend
+only on received self-reports and the current estimate, this
+gate is computable in situ, without ground truth. Second,
+linearization: initial heading offsets of 90◦or more place the
+filter far outside the small-error regime in which (6) is valid
+(and outside the neighborhood required by Theorem 2), which
+produces biased fixed points rather than slow convergence;
+together these predict the three regimes of Sec. VI-D.
+V. INFORMATION-WEIGHTED LOGARITHMIC CONSENSUS
+Let Xi(k) := T ri
+c (k) ∈SE(3) denote the pose of the
+common frame c expressed in agent i’s local frame ri.
+The leader estimate X1 is held fixed. Each follower applies
+one information-weighted log-exp consensus step toward the
+candidates ˆFij(k)Xj(k), j ∈Ni,
+Xi(k + 1) = Xi(k)Exp(τi(k)) ,
+τi(k) = α
+∑︁
+j∈Ni wijLog
+(︂
+X−1
+i
+ˆFijXj
+)︂
+wii + ∑︁
+j∈Ni wij
+,
+(10)
+where ˆFij is the transform agent i uses for link (i, j): the
+reciprocal link of Algorithm 1, or the raw estimate ˆT ri
+rj in
+the live flights (Sec. VI-A). Near Xi = I4, with uniform
+weights and α = 1, (10) agrees to first order with the baseline’s
+component-wise averaging.
+Let Lw(k) be the weighted graph Laplacian built from the
+wij(k), with weighted degrees dw
+i = ∑︁
+j∈Ni wij, and define
+Γw(k) := diag(wii + dw
+i )−1 and ˆL(k) := Γw(k)Lw(k).
+Because agent 1 is fixed, the grounded normalized Lapla-
+cian ˆLg(k) = Γw,FLw,g is the principal block of ˆL(k)
+on the followers F := V \ {1} (subscripts F and g de-
+note follower blocks), retaining the anchor-edge contribu-
+tions in the follower degrees; on a connected graph it is
+positive stable. Define λ⋆
+g := infk λmin( ˆLg(k)) > 0 and
+λ⋆
+max := supk λmax( ˆLg(k)) < ∞(by the weight bounds
+of Assumption 1(d)) and, for α satisfying Assumption 1(e),
+ρ⋆:= supk maxλ∈σ( ˆLg(k)) |1 −αλ| < 1.
+Fix a consistent family {X∗
+i }, i.e., X∗−1
+i
+T ri
+rj X∗
+j
+= I4
+on every edge, anchored at the leader (X∗
+1 := X1), and
+define error coordinates ωi(k) := Log
+(︁
+X∗−1
+i
+Xi(k)
+)︁
+∈R6,
+with ωF(k) the stacked follower coordinates. With M(k) :=
+Γw,F(k)−1 ⊗W , the stacked disagreement and the edge
+disagreement are
+ak := ∥ωF(k)∥M(k) ,
+D(k) := a2
+k,
+V (k) := 1
+2
+∑︂
+(i,j)∈E⃦⃦
+Log
+(︁
+X−1
+i
+T ri
+rj Xj
+)︁⃦⃦2
+W .
+(11)
+Write the errors of the transforms used by consensus as
+ˆFij(k) = T ri
+rj Exp(eij(k)).
+Assumption 1. (a) G is fixed, connected, and undirected;
+(b) ∥eij(k)∥W ≤ε∗on every directed edge, for all k; (c) there
+is a neighborhood of the consistent family in which principal
+logarithms are unique and the adjoint and Baker–Campbell–
+Hausdorff (BCH) remainders are uniformly bounded; (d) the
+weights are symmetric and bounded, wij(k) = wji(k) and
+wij(k), wii(k) ∈[w, w]; (e) α ∈
+(︁
+0, 2/λ⋆
+max
+)︁
+; (f) the weight-
+induced norms vary slowly: for some χ ≥1, ∥z∥M(k+1) ≤
+χ∥z∥M(k) for all z and k, and q := χρ⋆< 1.
+Theorem 2 (Local consensus bound). Under Assumption 1
+there exist constants b, c, r0 > 0, depending on the graph, the
+weight bounds, α, χ, and the consistent family, such that the
+following holds. Choose 0 < r ≤r0 with cr ≤(1 −q)/6 and
+set ¯q := (1 + q)/2, B := b + cr. If
+a0 ≤r,
+ε∗≤r,
+Bε∗≤(1 −¯q) r,
+(12)
+
+
+LEW et al.: DRIFT-AWARE COOPERATIVE LOCALIZATION ON SE(3) FOR MAV SWARMS
+5
+then for all k ≥0: (i) ak ≤r, so every iterate remains in the
+neighborhood of Assumption 1(c); (ii)
+ak ≤¯q ka0 + Bε∗
+1 −¯q
+(︁
+1 −¯q k)︁
+;
+(13)
+(iii) consequently lim supk→∞D(k) ≤(Bε∗/(1 −¯q))2 and
+lim supk→∞V (k) ≤C′ε2
+∗for a constant C′, and for ε∗= 0
+the consensus is geometric, D(k) ≤¯q 2kD(0).
+Proof. Step 1 (one step in local coordinates). Write Xi =
+X∗
+i Exp(ωi). Since Exp(e)X = XExp(AdX−1e) and {X∗
+i }
+is consistent,
+X−1
+i
+ˆFijXj = Exp(−ωi)Exp(ωj)Exp(˜eij),
+where ˜eij := AdX−1
+j
+eij satisfies ∥˜eij∥W ≤CAdε∗in the
+neighborhood of (c). There the BCH expansion gives
+Log(X−1
+i
+ˆFijXj) = ωj −ωi + ˜eij + rij,
+∥rij∥W ≤CB(∥ωi∥+ ∥ωj∥+ ε∗)2,
+and Log(Exp(ωi)Exp(τi)) = ωi + τi + O(∥ωi∥∥τi∥). Sub-
+stituting into (10),
+ωF(k+1) =
+(︁
+I−α ˆLg(k)⊗I6
+)︁
+ωF(k)+α gF(k)+h(k), (14)
+with [gF]i = ∑︁
+j wij ˜eij/(wii + dw
+i ), ∥gF∥≤Ceε∗, and
+∥h∥≤C1(ak + ε∗)2.
+Step 2 (contraction of the linear part). By (a) and (d), ˆLg
+is similar to the symmetric positive definite Γ1/2
+w,FLw,gΓ1/2
+w,F,
+so the linear part of (14) has induced norm at most ρ⋆in the
+time-k norm ∥· ∥M(k), and (f) transfers the estimate to the
+time-(k+1) norm with factor χ. Taking norms in (14) therefore
+gives, whenever ak, ε∗≤r0,
+ak+1 ≤q ak + b ε∗+ c (ak + ε∗)2,
+(15)
+where b, c absorb χ, αCe, C1, and norm equivalence.
+Step 3 (invariant neighborhood). For 0 ≤ak, ε∗≤r, (ak +
+ε∗)2 ≤3r ak + r ε∗, so (15) and cr ≤(1 −q)/6 give ak+1 ≤
+(q+3cr) ak+(b+cr) ε∗≤¯q ak+Bε∗≤¯q r+(1−¯q) r = r by
+(12). Induction from a0 ≤r gives (i) and validates Steps 1–2
+for all k.
+Step 4 (limits). Iterating ak+1 ≤¯q ak + Bε∗gives (13);
+squaring bounds D, and V ≤C′′D in the neighborhood for a
+constant C′′ (Step 1 with eij = 0) bounds V .
+Remark 3 (Implementation and rate interpretation). The shared
+weights (line 7) enforce the symmetry in (d). Reciprocal-link
+fusion (line 6) is not required by Theorem 2, which permits a
+bounded error on each directed edge: it removes the mismatch
+between the two directions of a link, which otherwise enters
+gF and can be amplified by up to 1/λ⋆
+g at the fixed point of
+the linear part of (14), but it neither enforces cycle consistency
+nor removes link errors accumulated along paths to the anchor.
+Once all followers are initialized (line 10), N +
+i
+= Ni and The-
+orem 2 applies; (12) holds only for small enough composed
+errors. For fixed weights the linearized error-retention factor is
+ρlin := maxλ∈σ( ˆLg) |1 −αλ|: on the leader-centered star with
+wii = wi1 and α = 1 it equals 1
+2 for any N, and on a uniformly
+weighted chain anchored at an endpoint the gap 1 −ρlin
+decreases as N −2. These local rates are sharper than the con-
+servative bound ¯q and do not certify arbitrary initializations.
+Ground 
+Station 
+(Alg. 1, 
+real time)
+Follower 
+(Agent 2)
+Follower 
+(Agent 3)
+Leader /
+Anchor 
+(Agent 1)
+Crazyradios
+Lighthouse V2 
+Base Station
+Lighthouse V2 
+Base Station
+Fig. 2.
+Platform: three Crazyflie 2.1+ nano-quadrotors (anchor, agent 1;
+followers, agents 2 and 3) in the Lighthouse V2 volume; Crazyradios stream
+the self-reports ˜t
+rj
+bj
+to the ground station, which synthesizes zij and runs the
+estimator; dashed arrows: star-topology information flow.
+VI. EXPERIMENTAL EVALUATION
+The evaluation combines 45 live hardware flights across
+nine scenarios, controlled drift and noise replays of the
+recorded logs, and simulation; the drift-state model and the
+reciprocal-link consensus refinement are assessed separately.
+A. Platform, Scope, and Metrics
+The testbed comprises three Bitcraze Crazyflie 2.1+ nano-
+quadrotors equipped with Lighthouse positioning decks and
+communicating with a ground workstation through Crazyra-
+dio (Fig. 2). The communication graph is a star with one
+leader acting as the common-frame anchor and two followers.
+The consensus stage uses uniform weights (wii = wi1, i.e.,
+f ≡const; Remark 3). Each of the 45 flights is evaluated in
+two configurations on identical data: as flown in real time,
+with directed edge estimates ( ˆFij = ˆT ri
+rj ), and replayed with
+the reciprocal link of Algorithm 1 (Sec. VI-D), which separates
+the contribution of link fusion from that of the state model.
+Telemetry is received at 10 Hz, and the estimator is stepped
+at a realized rate of 2.7 Hz (its computation takes about 1 ms
+per step); consensus begins after Kb = 50 estimator iterations
+(≈18 s). The filter uses Rm = σ2
+zI3 with σz = 0.10 m. Process
+noise is applied per step with standard deviations 10−4 rad and
+10−4 m on the transform blocks and 3.2×10−3 m on the bias;
+the resulting smoothing ratio σz/σQδ ≈31 is consistent with
+the ≈11 s bias-tracking constant observed in Sec. VI-C. The
+prior P (0) has standard deviations 1 rad, 1.0 m, and 0.32 m on
+the rotation, translation, and bias blocks, and the step size is
+α = 1. All parameters are fixed across the nine scenarios and
+all replays, except in the identified process- and measurement-
+noise sensitivity cases. All flights are open loop with respect
+to the estimate, so the logs can be replayed under controlled
+drift and noise perturbations.
+The hardware campaign comprises nine scenarios, each
+flown five times from the same start poses (leader centered,
+followers to either side as in Fig. 2). The followers begin with
+initial heading offsets of +90◦and −135◦in the offset-start
+scenarios and aligned headings otherwise (Table I).
+
+
+6
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER 2026
+TABLE I
+STEADY-STATE RMSE OF THE FOLLOWER COMMON-FRAME ESTIMATES OVER ACTIVATION-ALIGNED WINDOWS (MEAN ± STD OVER 5 FLIGHTS: LIVE
+FLIGHTS AND, IN THE LAST TWO COLUMNS, THE SAME LOGS REPLAYED WITH RECIPROCAL-LINK FUSION).
+Without reciprocal link
+With reciprocal link (Alg. 1)
+Translation RMSE (m)
+Rotation RMSE (rad)
+Translation RMSE (m)
+Scenario Initial headings / excitation
+Follower 1
+Follower 2
+Follower 1
+Follower 2
+Regime
+Follower 1
+Follower 2
+1
+offset; rich 3-D translation
+0.0599 ± 0.0029 0.0457 ± 0.0016 0.0370 ± 0.0039 0.0550 ± 0.0031 accurate
+0.0246 ± 0.0012 0.0383 ± 0.0008
+2
+offset; stationary, no motion
+0.5614 ± 0.0697 0.7798 ± 0.0549 1.4508 ± 0.1332 2.1108 ± 0.1225 failure
+0.4453 ± 0.0128 0.4323 ± 0.0219
+3
+offset; hover hold
+0.2238 ± 0.0887 0.4498 ± 0.1391 0.5966 ± 0.1903 1.0868 ± 0.3553 degraded
+0.1383 ± 0.0418 0.2750 ± 0.0722
+4
+offset; followers-only motion
+0.3371 ± 0.0479 0.5458 ± 0.0675 0.8672 ± 0.1139 1.2922 ± 0.2082 degraded
+0.2046 ± 0.0256 0.3226 ± 0.0378
+5
+offset; brief motion pre burn-in
+0.0616 ± 0.0185 0.1299 ± 0.0881 0.1690 ± 0.0904 0.3148 ± 0.1884 boundary 0.0385 ± 0.0137 0.0971 ± 0.0398
+6
+offset; brief motion post burn-in 0.0694 ± 0.0156 0.1858 ± 0.0733 0.1662 ± 0.0792 0.3573 ± 0.1880 boundary 0.0604 ± 0.0134 0.1095 ± 0.0335
+7
+aligned; hover hold
+0.0757 ± 0.0118 0.0637 ± 0.0097 0.0310 ± 0.0176 0.0307 ± 0.0130 accurate
+0.0745 ± 0.0065 0.0596 ± 0.0042
+8
+offset; synchronized 360◦
+0.2065 ± 0.0705 0.4850 ± 0.1191 0.5365 ± 0.1535 1.0380 ± 0.2629 degraded
+0.1340 ± 0.0388 0.2906 ± 0.0714
+9
+aligned; synchronized 360◦
+0.0810 ± 0.0073 0.0578 ± 0.0039 0.0319 ± 0.0053 0.0266 ± 0.0062 accurate
+0.0805 ± 0.0045 0.0572 ± 0.0049
+Inter-agent
+measurements
+zij
+are
+synthesized
+from
+Lighthouse
+poses
+with
+controlled
+additive
+noise,
+and
+Lighthouse provides ground truth, so the experiments validate
+the estimator’s real-time behavior, its excitation and alignment
+regimes, and the drift mechanism independently of the
+relative-sensing modality; they do not validate an independent
+onboard relative sensor or naturally drifting odometry.
+In the recorded runs X1 is initialized from the leader’s
+Lighthouse pose, so the common frame is the Lighthouse
+frame and follower estimates are compared directly to
+Lighthouse-derived truth. Anchoring fixes only the reporting
+gauge: a re-anchoring check (X1 ≡I4 plus one post-hoc
+SE(3) alignment) changes rotation errors by ≤
+0.02 rad
+in every scenario and translation errors by millimeters
+in
+the
+accurate
+regime.
+In
+rotation-failure
+regimes
+the
+translation metric also reflects rotation error through the
+lever arm to the origin, so those entries are conservative.
+The metrics are steady-state translation and rotation RMSE
+of the follower common-frame estimates over activation-
+aligned windows. The supplementary video, which explains
+the method and shows representative runs, is available at
+https://vimeo.com/sfarzan/ral2027, and the code is available at
+https://github.com/sfarzan/drift-aware-cooperative-localization.
+B. Baseline Comparison
+The recorded self-reports are produced by the Lighthouse-
+fed onboard estimator and contain no odometric drift for a
+baseline to absorb, so the comparison runs in a simulation
+faithful to the testbed: a five-seed Monte Carlo flying the
+hardware flight plans reproduces the Scenario 1 hardware
+accuracy within one to two combined standard deviations. Into
+this verified simulation a random-walk odometric bias sized
+to optical-flow odometry drift (mean accumulation ≈0.13 m
+over the 55 s run) is injected into the agents’ reported
+odometry, and the Monte Carlo is repeated through three
+estimators, scored with the same common-frame translation
+RMSE (identical frame conventions, alignment, windows, and
+aggregation): (i) the Euclidean baseline of Remark 1, (ii) the
+SE(3) EKF and logarithmic consensus without the drift state
+(the no-drift variant), with the transform process noise of the
+full method, and (iii) the full method. After activation the
+common-frame translation errors of the baseline and of the
+no-drift variant climb along the injected drift to its ≈0.13 m
+end level; (ii) and (iii) differ only in the drift state, so in
+this test the manifold update and the small transform process
+noise do not by themselves keep the common-frame error
+from following the drift (Sec. VI-C separates their roles).
+This is consistent with Theorem 2(iii): without the drift state
+the per-edge error ε∗grows along the injected drift, and the
+consensus error bound grows with it. The full method holds
+its drift-free level with stationary error while its bias estimate
+tracks the injection: 0.032 m without and 0.036 m with drift
+for Algorithm 1 (≈0.055 m with directed links in both cases).
+C. Hardware-Log Replays: Drift Injection and Noise
+The replay results (Fig. 3) directly demonstrate the intended
+separation of static geometry and dynamic drift. The proposed
+filter assigns the injected ramp (0.25 cm/s over the last 40 s of
+each log, the axis changing every 10 s: ≈0.10 m of accumu-
+lated path, 0.062 m net) primarily to its bias state and limits the
+maximum transform displacement to 3.5 ± 0.5 mm, whereas
+the Euclidean baseline absorbs nearly the full ramp, reaching
+55±3 mm: for the tested ramp, the state decomposition reduces
+drift-induced transform corruption by approximately 15×. The
+bias estimate tracks the ramp with an approximately 11 s time
+constant and a steady tracking error of 2.7±0.5 cm, determined
+in part by the selected Qδ: a finite tracking lag coexists with
+a nearly stationary frame estimate.
+Real optical-flow drift is not a smooth random walk: it
+jumps when the camera loses texture and grows with velocity
+and tilt. Table II therefore repeats the protocol of Fig. 3 (same
+logs, edges, and filter parameters) with controlled stress pro-
+files that violate (2): three jumps of 2–5 cm at random times;
+increments proportional to the recorded horizontal velocity
+(κ = 5%) or tilt angle; and a heavy-tailed random walk,
+with Student’s t-distributed increments (ν = 3 degrees of
+freedom) added to a 0.25 cm/s drift, at the nominal increment
+standard deviation and at ten times that value, each paired with
+a Gaussian walk driven by the same random numbers.
+The velocity-proportional and tenfold cases are not path-
+matched to the ramp. Over the nominal-tuning rows of Table II
+the proposed filter’s mean maximum transform displacement
+is 1.4–10.3 mm against 37–129 mm for the baseline, a mean
+paired ratio of 13–27×. The Gaussian controls give 5.9 and
+11.2 mm, so the two tested tail shapes behave alike; this does
+not establish insensitivity to arbitrary outliers. The margin is
+most sensitive to Qδ: a tenfold smaller value slows the bias
+state and leaves 8×, the smallest margin observed, whereas
+a tenfold larger value gives 51× for this ramp at the price
+
+
+LEW et al.: DRIFT-AWARE COOPERATIVE LOCALIZATION ON SE(3) FOR MAV SWARMS
+7
+Fig. 3.
+Drift injection on the Scenario 1 hardware logs (mean and spread
+over two edges and five flights): the proposed filter tracks the injected ramp
+in its bias state and keeps the inter-frame transform nearly stationary, whereas
+the Euclidean baseline absorbs most of the ramp into the transform.
+TABLE II
+DRIFT-MODEL MISMATCH ON THE SCENARIO-1 LOGS (MEAN ± STD OVER
+5 FLIGHTS × 2 EDGES): PATH/NET DRIFT, MAXIMUM TRANSFORM
+DISPLACEMENT (PROPOSED, BASELINE), PAIRED RATIO B./P., AND
+LAST-10-S DRIFT-TRACKING ERROR, IN MM; LAST TWO ROWS VARY Qδ.
+Injected drift
+Path/
+net
+Displ.
+prop.
+Displ.
+basel.
+Ratio
+b./p.
+Track.
+error
+Ramp (Fig. 3)
+101/62
+3.5 ± 0.5
+55.1 ± 3.2
+15.9 ± 1.9
+27.3
+Step/burst, 3 × 2–5 cm
+108/59
+4.4 ± 1.4
+62.2 ± 25.0 14.2 ± 4.1
+24.1
+Velocity-prop., κ=0.05 199/29
+1.4 ± 0.4
+37.2 ± 9.1
+27.4 ± 6.8
+9.7
+Tilt-correlated
+100/100 6.7 ± 0.8
+96.5 ± 8.8
+14.7 ± 2.0
+37.4
+Heavy-tailed walk (t3)
+129/104 5.9 ± 1.4
+96.4 ± 4.5
+17.1 ± 3.3
+44.1
+Heavy-tailed, 10× std
+760/132 10.3 ± 3.6 128.5 ± 36.5 13.1 ± 2.7
+62.1
+Ramp, Qδ × 0.1
+101/62
+7.6 ± 2.9
+55.1 ± 3.2
+8.2 ± 2.8
+46.6
+Ramp, Qδ × 10
+101/62
+1.1 ± 0.2
+55.1 ± 3.2
+51.2 ± 7.0
+10.1
+of a noisier bias state (by the steady-state filter scaling, time
+constant ≈11 s to ≈3.5 s and standard deviation 1.8× larger).
+Replaying the same ramp through intermediate filter
+variants shows why the constant transform and the drift state
+are used together. At the baseline’s transform process noise,
+the Euclidean baseline, the bias-free manifold filter, and the
+drift-augmented manifold filter displace the transform by 55.1,
+55.9, and 55.3 mm: the inflated noise lets the transform absorb
+the drift before the drift state can. At the proposed 10−4, the
+bias-free and drift-augmented filters give 11.3 and 3.5 mm:
+small transform process noise provides ≈4.9× and the drift
+state a further ≈3.2× while explicitly estimating the drift.
+This ramp begins after the per-edge filters have converged and
+is scored per edge, whereas in Sec. VI-B every agent drifts
+throughout the run and the common-frame error is scored, so
+the two bias-free results are not directly comparable.
+Noise added to zij increases both translation and rotation
+error with its magnitude: at σ = 0.10 m the two followers
+reach translation RMSEs of 0.093±0.027 m and 0.12±0.11 m,
+and 0.14 and 0.18 m at σ = 0.20 m; across all nine scenarios,
+σ = 0.10 m preserves the regime ordering.
+D. Hardware Regimes Across Nine Scenarios
+Three practical regimes and two boundary cases emerge in
+the live campaign (Table I), consistent with the analysis.
+Accurate: Scenario 1 demonstrates data-driven recovery,
+as rich translational excitation enables convergence despite
+offset initial headings, yielding 0.046–0.060 m translation
+error (0.025–0.038 m with the reciprocal link) and 2.1◦–3.2◦
+rotation error. Scenarios 7 and 9 demonstrate prior-preserving
+operation: aligned initialization starts the estimator near
+the true alignment, so it retains low error despite modest
+excitation. A component of the residual translation floor
+is
+set
+by
+the
+unobservable
+translation-bias
+gauge
+and
+therefore by the prior, which deposits a fixed fraction
+σ2
+δ(0)/
+(︁
+σ2
+p(0) + σ2
+δ(0)
+)︁
+≈1/11 of each initial transform
+translation error into the gauge direction of Theorem 1(i),
+where no measurement corrects it; measurement error and
+finite-window conditioning contribute the rest.
+Degraded: Offset initial headings combined with weak or
+non-differential excitation (hover-only Scenario 3, follower-
+only Scenario 4, synchronized-rotation Scenario 8) converge
+to biased fixed points, with errors of 0.21–0.55 m and
+31–74◦. The controlled pair Scenarios 8 versus 9 is decisive:
+the command lists are identical, a synchronized 360◦yaw
+sweep that provides no useful translational excitation, so the
+aligned initialization is the only reason Scenario 9 retains
+low error, and the final yaw error drops from 39.7 ± 17.6◦to
+1.2 ± 0.5◦. Common-mode rotation contributes no differential
+information, consistent with the structure of (6).
+Failure: With no motion at all (stationary Scenario 2),
+the regressor differences vanish (r = 0), the quotient rank
+collapses to 3 of 6, and errors reach 0.56–0.78 m and 83–121◦.
+The covariance flags gross loss of observability (tr(P ) is
+four to five times larger in the stationary scenario) but stays
+overconfident in the weakly excited offset-start scenarios, so
+downstream decisions should use the quotient conditioning
+indicator µK of Remark 2 together with it.
+Boundary: Brief motion before activation (Scenario 5)
+brings follower 1 to the Scenario-1 translation error but
+leaves follower 2 at 0.13 m (rotation 0.17 and 0.31 rad); after
+activation (Scenario 6), translation errors are 0.07 and 0.19 m.
+Replaying all 45 logs with reciprocal-link fusion and every
+parameter unchanged gives the last two columns of Table I;
+an as-flown replay first reproduces the live table within one
+standard deviation in every cell (worst 7 mm, 0.009 rad).
+Relative to that replay, translation improves in all 18 cells of
+Table I (nine scenarios, two followers; mean −0.086 m; 16 by
+more than two standard errors) and for 82 of the 90 per-flight
+follower errors (45 flights, two followers), the exceptions being
+at most 7.4 mm worse; rotation improves in 16 of the 18 cells
+(mean −0.15 rad; exceptions: the failed stationary scenario).
+The two followers of a flight are not independent, so these
+counts are descriptive. Every row keeps its regime: fusion
+improves the estimates but does not restore missing excitation.
+E. Scalability and Non-Star Topologies
+To examine Theorem 2 beyond a three-agent star, the
+simulation of Sec. VI-B is run with N = 4, 8, and 16 agents
+on a star, a chain anchored at an endpoint, a ring, and a
+random connected graph, five seeds each, with and without
+the random-walk drift of Sec. VI-B, filter parameters as in
+Sec. VI-A, Algorithm 1 in full with information weights, and
+initial headings within 135◦of each other (an experimental
+range, not a certified basin). Fig. 4 separates three outcomes.
+Accuracy: follower translation RMSE over the 30 steps before
+landing is 3–4 cm on every star, and 3–5 cm at N = 4 and 10–
+12 cm at N = 16 on the other graphs (rotation 0.03–0.16 rad),
+with injected drift adding at most 1 cm. The error grows with
+N on the non-star graphs, as the graph-dependent bound of
+
+
+8
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED OCTOBER 2026
+4
+8
+16
+number of agents N
+0
+5
+10
+15
+follower transl. RMSE (cm)
+(a)
+4
+8
+16
+number of agents N
+10−3
+10−2
+10−1
+1
+error removed per step, 1−ρ
+∝N −2 (ref.)
+star: 1/2 for every N
+(b)
+line: linearized rate
+marker: measured
+0
+5
+10
+15
+20
+25
+edges ||
+0
+5
+10
+15
+time per step (ms)
+0.71 ms per edge
+(R 2 =0.986)
+N=4
+N=8
+N=16
+(c)
+star
+chain
+ring
+random
+Fig. 4. Scalability in simulation, N = 4, 8, 16 on four topologies, five seeds per cell, Algorithm 1 in full with injected drift. (a) Follower translation RMSE
+over the 30 steps before landing (mean ± std over seeds). (b) Fraction of the follower error removed per consensus step: linearized rate 1 −ρlin of Remark 3
+(lines) versus measurement (markers); dotted: uniform-weight N−2 reference. (c) Wall-clock time per step versus edge count with the linear fit.
+Theorem 2(iii) allows. Reciprocal-link fusion lowers the 16-
+agent chain’s RMSE from 0.366 to 0.110 m relative to shared
+weights and tree initialization alone; it reduces the error floor
+but does not eliminate accumulated link error.
+Rate: the measured error removal per step agrees with the
+linearized prediction 1 −ρlin at the evaluated weights in all
+twelve cells (gap ratio 0.952–1.006): 1
+2 on the star for every
+N, and much slower on chains, which is why the 16-agent
+non-star rates are measured over a 10-minute hover extension
+(after which those errors are 0.11–0.14 m).
+Cost: single-threaded computation per step is linear in the edge
+count (0.71 ms per edge, R2 = 0.986) with no measurable
+term in N; this is computation, not radio throughput, and
+convergence time remains topology dependent.
+VII. CONCLUSION
+This work introduced a drift-aware cooperative localization
+method that separates static inter-frame geometry from dy-
+namic translational odometry error: a drift-augmented estima-
+tor on SE(3)×R3, a weighted logarithmic consensus on SE(3),
+an observability analysis identifying the exact translation–
+bias gauge, and a windowed quotient Gramian for online
+reliability assessment. Experiments with three Crazyflie nano-
+quadrotors demonstrated accurate real-time common-frame
+recovery; drift-injection replays showed ≈15× less transform
+displacement than the Euclidean baseline for a ramp and 13–
+27× across drift profiles that violate the filter’s model; and
+simulations with up to 16 agents matched the predicted local
+consensus rate, with topology-dependent accuracy.
+Future work will consider correlation-aware multi-edge fu-
+sion, time-varying communication graphs, naturally drifting
+onboard (optical-flow) odometry, and independent onboard
+relative sensing.
+REFERENCES
+[1] M. Tranzatto, T. Miki, M. Dharmadhikari, L. Bernreiter, M. Kulkarni,
+F. Mascarich, O. Andersson, S. Khattak, M. Hutter, R. Siegwart, and
+K. Alexis, “CERBERUS in the DARPA subterranean challenge,” Science
+Robotics, vol. 7, no. 66, p. eabp9742, 2022.
+[2] S.-J. Chung, A. A. Paranjape, P. Dames, S. Shen, and V. Kumar,
+“A survey on aerial swarm robotics,” IEEE Transactions on Robotics,
+vol. 34, no. 4, pp. 837–855, 2018.
+[3] S. Roumeliotis and G. Bekey, “Distributed multirobot localization,”
+IEEE Transactions on Robotics and Automation, vol. 18, no. 5, pp.
+781–795, 2002.
+[4] S. S. Kia, S. Rounds, and S. Martinez, “Cooperative localization for
+mobile agents: A recursive decentralized algorithm based on Kalman-
+filter decoupling,” IEEE Control Systems Magazine, vol. 36, no. 2, pp.
+86–101, 2016.
+[5] C. Prabhakar and S. Farzan, “Decoupled multi-robot localization and
+target tracking via dynamic covariance scaling and inverse covariance
+fusion,” in 2025 American Control Conference (ACC), 2025, pp. 3152–
+3157.
+[6] S. Farzan and B. Parisi, “NDKF: A neural-enhanced distributed Kalman
+filter for nonlinear multi-sensor estimation,” in 2026 American Control
+Conference (ACC), 2026, pp. 2811–2818.
+[7] G. P. Huang, N. Trawny, A. I. Mourikis, and S. I. Roumeliotis,
+“Observability-based consistent EKF estimators for multi-robot coop-
+erative localization,” Autonomous Robots, vol. 30, no. 1, pp. 99–122,
+2011.
+[8] R. Hermann and A. Krener, “Nonlinear controllability and observability,”
+IEEE Transactions on Automatic Control, vol. 22, no. 5, pp. 728–740,
+1977.
+[9] N. Trawny, X. S. Zhou, K. Zhou, and S. I. Roumeliotis, “Interrobot
+transformations in 3-D,” IEEE Transactions on Robotics, vol. 26, no. 2,
+pp. 226–243, 2010.
+[10] X. S. Zhou and S. I. Roumeliotis, “Determining 3-D relative transfor-
+mations for any combination of range and bearing measurements,” IEEE
+Transactions on Robotics, vol. 29, no. 2, pp. 458–474, 2013.
+[11] M. Coppola, K. N. McGuire, K. Y. W. Scheper, and G. C. H. E.
+de Croon, “On-board communication-based relative localization for
+collision avoidance in micro air vehicle teams,” Autonomous Robots,
+vol. 42, pp. 1787–1805, 2018.
+[12] V. Walter, N. Staub, A. Franchi, and M. Saska, “UVDAR system for vi-
+sual relative localization with application to leader–follower formations
+of multirotor UAVs,” IEEE Robotics and Automation Letters, vol. 4,
+no. 3, pp. 2637–2644, 2019.
+[13] Z. Xun, J. Huang, Z. Li, Z. Ying, Y. Wang, C. Xu, F. Gao, and
+Y. Cao, “CREPES: Cooperative relative pose estimation system,” in 2023
+IEEE/RSJ International Conference on Intelligent Robots and Systems
+(IROS), 2023, pp. 5274–5281.
+[14] H. Xu, Y. Zhang, B. Zhou, L. Wang, X. Yao, G. Meng, and S. Shen,
+“Omni-swarm: A decentralized omnidirectional visual–inertial–UWB
+state estimation system for aerial swarms,” IEEE Transactions on
+Robotics, vol. 38, no. 6, pp. 3374–3394, 2022.
+[15] T. H. Nguyen, T.-M. Nguyen, and L. Xie, “Flexible and resource-
+efficient multi-robot collaborative visual-inertial-range localization,”
+IEEE Robotics and Automation Letters, vol. 7, no. 2, pp. 928–935, 2022.
+[16] H. Xu, P. Liu, X. Chen, and S. Shen, “D2SLAM: Decentralized and
+distributed collaborative visual-inertial SLAM system for aerial swarm,”
+IEEE Transactions on Robotics, vol. 40, pp. 3445–3464, 2024.
+[17] F. Zhu, Y. Ren, L. Yin, F. Kong, Q. Liu, R. Xue, W. Liu, Y. Cai, G. Lu,
+H. Li, and F. Zhang, “Swarm-LIO2: Decentralized efficient LiDAR-
+inertial odometry for aerial swarm systems,” IEEE Transactions on
+Robotics, vol. 41, pp. 960–981, 2025.
+[18] J. Sol`a, J. Deray, and D. Atchuthan, “A micro Lie theory for state
+estimation in robotics,” 2021, arXiv:1812.01537.
+[19] T. D. Barfoot and P. T. Furgale, “Associating uncertainty with three-
+dimensional poses for use in estimation problems,” IEEE Transactions
+on Robotics, vol. 30, no. 3, pp. 679–693, 2014.
+[20] A. Barrau and S. Bonnabel, “The invariant extended Kalman filter as
+a stable observer,” IEEE Transactions on Automatic Control, vol. 62,
+no. 4, pp. 1797–1812, 2017.
+[21] M. Moakher, “Means and averaging in the group of rotations,” SIAM
+Journal on Matrix Analysis and Applications, vol. 24, pp. 1–16, 2002.
+[22] A. Sarlette and R. Sepulchre, “Consensus optimization on manifolds,”
+SIAM Journal on Control and Optimization, vol. 48, pp. 56–76, 2009.
+[23] B. D. O. Anderson and J. B. Moore, Optimal Filtering.
+Garden City,
+NY, USA: Dover Publications, 2012.

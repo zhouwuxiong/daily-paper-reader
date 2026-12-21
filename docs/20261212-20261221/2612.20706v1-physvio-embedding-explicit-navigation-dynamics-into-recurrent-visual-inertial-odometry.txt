@@ -1,0 +1,3520 @@
+PREPRINT
+1
+PhysVIO: Embedding Explicit Navigation Dynamics
+into Recurrent Visual–Inertial Odometry
+Yangfan Xu, Jun Mao, Tianci Liu, Xiaofeng He, Wenqi Wu, and Lilian Zhang
+Abstract—Visual–inertial odometry (VIO) fuses two-view visual
+geometry with inherently stateful inertial kinematics governed
+by velocity, gravity, and sensor biases. Existing learned VIOs
+compress temporal history into unstructured latent vectors,
+causing correlated long-horizon drift, visual dominance with weak
+inertial participation, and heavy backbones. We present PhysVIO,
+a compact recurrent estimator embedding on-manifold inertial
+kinematics directly inside every recurrent transition. Alongside
+latent context, PhysVIO maintains an explicit 12-D navigation
+posterior (velocity, gravity, and gyro/accel biases), relieving the
+backbone from learning SO(3) transport and integration from
+scratch while easing optimization and reducing model capacity.
+At each step, the posterior conditions physics-guided inertial
+inference, inverse-variance weighting fuses translations under
+raw-gyro anchoring, and midpoint propagation with bounded
+innovation gating guides final pose refinement. Across driving,
+aerial, RGB/thermal, and urban benchmarks, PhysVIO achieves
+state-of-the-art accuracy and degradation resilience with the
+smallest parameter footprint.
+Index Terms—Visual–inertial odometry, learning-based state
+estimation, recurrent neural networks, inertial navigation, sensor
+fusion.
+I. INTRODUCTION
+Visual–inertial odometry (VIO) has been widely adopted for
+continuous ego-motion estimation across autonomous driving,
+micro aerial vehicles (MAVs), and mobile robotics [1], [2], [3].
+Classical model-based VIO frameworks—ranging from multi-
+state constraint Kalman filters [4] to keyframe-based nonlinear
+optimization [5], [6], [7]—achieve high geometric accuracy
+in well-textured static scenes. However, these pipelines rely
+heavily on robust front-end feature tracking, precise camera–
+IMU calibration, and reliable visual–inertial initialization,
+making them vulnerable to motion blur, low-light darkness,
+low-gradient thermal imagery, and dense dynamic traffic.
+Consequently, recent research has shifted toward learning-
+based VIO, demonstrating improved resilience under visually
+degraded conditions [8], [9], [10].
+Although ego-motion can be inferred from both visual cues
+(such as optical flow and two-view correspondences) and
+inertial measurements, their underlying geometric and physical
+foundations are fundamentally distinct. Relative camera motion
+can be computed directly from two consecutive images through
+multi-view geometry (up to scale); accordingly, many learning-
+based visual odometry (VO) methods estimate frame-to-frame
+motion directly from image pairs or short visual snippets
+Yangfan Xu, Jun Mao, Tianci Liu, Xiaofeng He, Wenqi Wu, and Lilian
+Zhang are with the College of Intelligence Science and Technology, Na-
+tional University of Defense Technology, Changsha 410073, China (e-mail:
+xuyangfan23@nudt.edu.cn).
+Corresponding author: Lilian Zhang.
+[11], [12]. In contrast, inertial motion estimation is inherently
+stateful and history-dependent: raw specific force alone cannot
+determine metric displacement without knowing the preceding
+body velocity, separating gravity from linear acceleration, and
+compensating for slowly varying gyroscope and accelerometer
+biases—all of which evolve continuously on SO(3) × R3 [13].
+Because open-loop double integration of noisy acceleration
+causes errors to grow quadratically, learning-based inertial
+odometry frameworks such as IONet [14] adopt recurrent neural
+networks (e.g., LSTM) to accumulate temporal motion history
+inside hidden states.
+Because the inertial component requires temporal memory,
+most existing learning-based VIO architectures likewise employ
+recurrent networks that compress cross-interval history into
+unstructured hidden vectors [8], [9], [15], [16]. However,
+combining high-dimensional visual streams with noisy inertial
+measurements via black-box feature fusion and implicit latent
+recurrence exposes two closely coupled limitations. First,
+leaving velocity, gravity, and sensor biases—and the physical
+laws governing their SO(3) transport and integration—implicit
+inside generic hidden features forces a pose-regression loss
+to learn kinematic continuity indirectly, causing errors to
+correlate and accumulate over long trajectories. Second, prior
+analyses of neural visual–inertial fusion have highlighted
+severe modality imbalance and weak inertial participation:
+naive feature-level concatenation tends to over-rely on rich
+visual appearance during training while under-exploiting inertial
+dynamics, motivating selective sensor masking [9], adaptive
+visual modality selection [17], and dedicated learned inertial
+bias or displacement models [18], [19]. While hybrid estimators
+introduce partial physical structure—such as inertial bias
+updates in DeepVIO [20] or an external stochastic-cloning
+EKF in TLIO [18]—they still leave a gap between explicit
+analytical state propagation and learned inertial inference inside
+the recurrent transition itself.
+To bridge this gap, we formulate Physics-Coupled Visual–
+Inertial Odometry (PhysVIO), which embeds classical on-
+manifold inertial kinematics directly inside every recurrent
+transition by pairing auxiliary latent temporal context with
+a full-element 12-D explicit navigation posterior tracking
+body velocity, gravity, and gyroscope/accelerometer biases
+(Fig. 1). Rather than compressing all temporal history into
+an opaque hidden vector or letting visual features dominate
+fusion, PhysVIO uses the inherited navigation posterior at
+every step to condition physics-assisted inertial neural infer-
+ence—guided by a coarse physics-integrated proposal and
+anchored to raw-gyroscope orientation preintegration—while
+combining visual and inertial translations via inverse-variance
+arXiv:2612.20706v1  [cs.RO]  13 Dec 2026
+
+
+PREPRINT
+2
+Fig. 1. Temporal information transfer in learned VIO. (a) A latent-state architecture passes only an unstructured hidden vector ht across pose estimates. (b)
+PhysVIO pairs auxiliary latent context ht with a 12-D explicit navigation posterior st = [vt; gt; bg,t; ba,t] that conditions inertial inference within adaptive
+geometric fusion, advances through analytical midpoint propagation and closed-loop innovation gating, and guides bounded pose refinement (full transition in
+Fig. 2 and Section III-A).
+precision weighting. In parallel, the explicit navigation state
+advances through midpoint discrete-time inertial propagation
+and bounded closed-loop innovation gating, and the updated
+posterior together with the discrepancy between propagated and
+temporally refined poses guides final bounded pose refinement.
+Crucially, making these cross-interval navigation quantities and
+their physical evolution explicit relieves the neural backbone
+from learning SO(3) transport and inertial integration implicitly
+from scratch, substantially easing optimization difficulty while
+sharply reducing model capacity requirements (6.17 M active
+parameters, the smallest footprint among compared learned
+VIO baselines). Because each step processes only the current
+image pair, its completed IMU interval, and fixed-dimensional
+recurrent variables, PhysVIO operates continuously with con-
+stant memory without storing past observations.
+The main technical contributions are as follows:
+• Full-element explicit visual–inertial navigation mem-
+ory. To overcome the unstructured drift and temporal
+error correlation of black-box latent recurrent states,
+we pair latent GRU context with a full-element ex-
+plicit navigation posterior tracking body velocity, gravity,
+and gyroscope/accelerometer biases. Updated via exact
+midpoint inertial propagation and bounded closed-loop
+velocity/gravity innovation gating, all physical navigation
+quantities become first-class, inspectable recurrent vari-
+ables rather than implicit features.
+• Physics-assisted, posterior-conditioned inertial neural
+inference. To overcome open-loop IMU regression drift
+and multi-branch rotation cancellation over long routes, we
+condition the learned inertial motion head directly on the
+preceding navigation posterior and fuse it with a physically
+guided integration proposal—using learned accelerometer
+and visual-residual gravity compensation, pose-derived ve-
+locity feedback, trapezoidal velocity-increment integration,
+and raw-gyroscope midpoint SO(3) preintegration—while
+keeping orientation anchored to the raw-gyroscope prior.
+• A unified learning-based visual–inertial coupling archi-
+tecture. Rather than loosely concatenating visual and
+inertial features or delegating state estimation to an
+external filter, we introduce a cohesive end-to-end visual–
+inertial combination paradigm that integrates geometrically
+antisymmetric bidirectional visual motion estimation,
+learned-uncertainty precision-weighted translation fusion
+with raw-gyroscope SO(3) anchoring, and propagation-
+coupled closed-loop pose refinement driven by the updated
+navigation posterior and propagated-pose discrepancy
+within a single fixed-memory streaming estimator.
+We evaluate PhysVIO across held-out public benchmarks,
+controlled mechanistic ablations, and real-world deployment
+tests. KITTI and EuRoC measure trajectory accuracy across
+ground and aerial motion, while RGB and thermal experiments
+on VIVID++ and M2DGR evaluate performance across sensing
+modalities and low-light regimes. Under matched parameter
+budgets, recurrent-representation ablations compare explicit
+navigation memory against latent alternatives, 2 × 2 pathway
+ablations isolate posterior conditioning and physical propa-
+gation, physical-state audits verify internal velocity, gravity,
+attitude, and bias fidelity, and controlled IMU white-noise,
+blur, and camera-blackout stress tests probe resilience under
+sensor degradation. With only 6.17 M active parameters (the
+smallest footprint among compared learned VIO models) and
+steady-state CUDA Graph throughput of 376 updates/s on
+an RTX 3090 and 59.5 updates/s on a 30 W Jetson AGX
+Orin, PhysVIO achieves state-of-the-art accuracy across KITTI,
+EuRoC, VIVID++, M2DGR, and our self-collected 2.3 km real-
+world CS-VIO urban driving sequence, while sustaining 100%
+continuous tracking under extreme IMU noise and camera
+blackouts where classical VIO loses tracking.
+II. RELATED WORK
+A. Explicit state in classical visual–inertial estimation
+Classical VIO estimators maintain explicit navigation states
+governed by analytical propagation and measurement models.
+The MSCKF enforces multi-view geometric constraints across
+sliding camera poses within an EKF [4], whereas keyframe-
+based nonlinear optimization and on-manifold preintegration
+couple visual residuals tightly with inertial dynamics [5],
+[13]. Systems such as VINS-Mono [6], Basalt [21], ORB-
+SLAM3 [7], OpenVINS [22], and DM-VIO [23] pair these state
+
+
+PREPRINT
+3
+formulations with online initialization, delayed marginalization,
+calibration, and mapping, while robocentric [24], equivariant
+[25], consistent parallel estimation [26], and structural [27]
+formulations further exploit local frames, system symmetries,
+estimator consistency, and scene geometry. Reliable state
+estimation also depends on initialization and self-calibration,
+whose observability and degenerate motions have been analyzed
+extensively [28], [29], [30]. PhysVIO brings this explicit state
+organization directly into a learned recurrent transition: the
+navigation posterior conditions inertial inference and evolves
+through physical propagation and learned correction in the
+calibrated local frame.
+B. Temporal representations in learned odometry
+Early learning-based odometry systems modeled motion
+via sequence-to-sequence recurrence, including VINet [8] for
+VIO and DeepVO [11] for visual odometry. Subsequent work
+explored selective sensor fusion [9], self-supervised visual–
+inertial motion and depth learning [10], inertial bias updates
+with geometric self-supervision in DeepVIO [20], and the self-
+supervised visual–inertial transformer architecture BotVIO [12],
+whose compact spatial backbone delivers strong cross-scene
+generalization and high-accuracy motion representations at low
+computational cost. Hybrid estimators bridge learned front
+ends and classical filtering or factor graphs: TLIO supplies
+learned inertial displacements and uncertainties to a stochastic-
+cloning EKF [18], learned gyroscope denoising improves open-
+loop attitude integration [31], Buchanan et al. infer IMU bias
+dynamics inside a factor-graph VIO estimator [19], Cioffi
+et al. couple learned inertial odometry with model-based
+filtering for agile drone racing [32], AirIO enhances inertial
+feature observability for learned inertial odometry [33], and
+SRVIO integrates learned modules into a geometric pipeline for
+dynamic scenes and loop closure [34]. Rather than delegating
+explicit state evolution to an external filter or carrying velocity
+and gravity only implicitly in hidden features, PhysVIO embeds
+an explicit closed-loop navigation recurrence inside the learned
+transition itself. Table I contrasts this coupling against DeepVIO
+and TLIO along four architectural axes and frames two
+testable hypotheses directly evaluated by our 2 × 2 pathway
+ablation (Table IV(b)): (H1) conditioning learned inertial
+motion inference on the preceding explicit navigation posterior
+(Switch A) provides gains beyond latent GRU recurrence
+alone, and (H2) coupling differentiable analytical midpoint
+propagation and its pose proposal directly into the learned
+state/pose update (Switch B) is essential alongside posterior
+conditioning.
+C. Odometry for practical robot operation
+Field deployment demands both computational efficiency
+and resilience to degraded sensing. Classical pipelines address
+speed and robustness through direct tracking in SVO [2],
+lightweight stereo filtering in S-MSCKF [3], event-based
+visual–inertial estimation for high-speed maneuvers [35], and
+multi-sensor factor-graph fusion in VILENS [36]. For low-
+visibility environments, DeepTIO introduces thermal–inertial
+odometry with visual feature hallucination [37], and Self-
+TIO leverages a self-supervised 16-bit feature extractor and
+tracker for robust thermal–inertial navigation [38]. PhysVIO
+targets practical deployment through fixed-memory interval-
+wise inference, native support for both RGB and thermal
+imagery, and inspectable explicit state pathways.
+D. Learned sensor weighting and physical structure
+Adaptive sensor weighting regulates how current measure-
+ments are combined, whereas state recurrence governs how past
+motion informs the present. Prior work addresses the former
+through selective fusion [9], learned aleatoric uncertainty [39],
+[40], and geometric pose-uncertainty fusion [41]. In PhysVIO,
+learned confidence scores produce adaptive translation weights
+whose fused output feeds temporal refinement and navigation-
+state correction, separating instantaneous sensor weighting from
+multi-interval physical state evolution.
+III. METHOD
+This section presents the mathematical formulation and
+modular architecture of PhysVIO (Fig. 2). Section III-A
+establishes the local body-frame inertial kinematic formulation
+and the resulting architectural principles. Following the forward
+data flow of a single streaming interval, Sections III-B–III-E
+detail the geometrically consistent visual branch, dual-path
+posterior-conditioned inertial processor, precision-weighted
+translation fusion with bounded temporal refinement, and in-
+network closed-loop navigation predict–update cycle. Finally,
+Sections III-F–III-G describe state feedback, online inference,
+and training objectives. Complete architectural dimensions and
+hyperparameter settings are provided in Section IV-B.
+A. From Classical On-Manifold Preintegration to Network
+Design
+Whereas two-view visual motion is directly governed by
+multi-view geometry, inertial motion estimation is inher-
+ently stateful. To avoid forcing a high-capacity black-box
+network to learn inertial integration and SO(3) transport
+implicitly—which complicates optimization and encourages
+visual dominance—we derive PhysVIO directly from the
+discrete-time mechanics of on-manifold IMU preintegration
+[13].
+At camera interval t, the estimator receives an ordered image
+pair (It−1, It) and a timestamped inertial window
+Ut = {(at,k, ωt,k, ∆τt,k)}K
+k=1,
+∆Tt =
+K
+∑︂
+k=2
+∆τt,k,
+(1)
+where at,k, ωt,k ∈R3 are specific force and angular velocity
+expressed in the calibrated local body/camera frame, and ∆τt,k
+denotes the sub-step duration between consecutive inertial
+samples. Let ∆Rt−1,k ∈SO(3) denote the rotation mapping
+vectors from the intermediate body frame at sample k back
+to the interval-start body frame bt−1 (so ∆R⊤
+t−1,t transforms
+vectors from bt−1 into the endpoint frame bt). Under slowly
+varying gyroscope and accelerometer biases (bg,t−1, ba,t−1),
+we form bias-compensated midpoint measurements ¯ωk =
+
+
+PREPRINT
+4
+TABLE I
+ARCHITECTURAL COMPARISON OF EXPLICIT-STATE COUPLING ACROSS HYBRID INERTIAL AND VISUAL–INERTIAL ESTIMATORS (DEFINING H1 AND H2).
+Method
+State read by learned module
+Quantities propagated analytically
+Where visual info enters update
+How updated state shapes next interval
+DeepVIO [20]
+Image pair, raw IMU window, and im-
+plicit LSTM hidden state (no explicit
+velocity/gravity posterior input).
+IMU preintegration computes relative
+motion increments and bias updates
+for geometric/trajectory supervision.
+Jointly with IMU features inside visual–
+inertial fusion and LSTM pose/bias re-
+gression; geometric self-supervision.
+Implicit LSTM hidden state and up-
+dated IMU biases carry forward; ve-
+locity and gravity do not condition next
+learned IMU inference.
+TLIO [18]
+Gravity-aligned raw IMU window only
+(no visual input; no filter velocity or
+bias posterior fed back).
+External
+stochastic-cloning
+EKF
+propagates
+full
+strapdown
+state
+(R, v, p, bg, ba) from IMU.
+None (inertial-only; learned 3-D dis-
+placement and covariance act as EKF
+measurement updates).
+Updated EKF state initializes the next
+analytical EKF propagation, but does
+not condition the learned displacement
+network.
+PhysVIO (Ours)
+Preceding explicit 12-D navigation pos-
+terior st−1 = [v; g; bg; ba] directly
+conditions learned IMU head (H1 /
+Switch A1), alongside 384-D GRU
+ht.
+In-network differentiable midpoint
+kinematics (Eq. (15), H2 / Switch
+B1) propagates (R, v, p) to prior
+s−
+t and pose proposal ξp
+t ; raw gyro
+anchors Ri
+t.
+(i) Adaptive translation fusion, (ii) visual–
+inertial context ct into GRU ht, and
+(iii) via ht, tr
+t into closed-loop gates
+(Kv, kg), Hs, and final pose head Hn.
+Updated posterior st directly condi-
+tions both next learned IMU inference
+(A1) and next analytical midpoint prop-
+agation (B1); separate Path-A feedback
+initializes velocity/gravity integration.
+1. INPUTS & INITIALIZATION
+2. DUAL-PATH INERTIAL PROCESSING
+3. FUSION & TEMPORAL REFINEMENT
+4. CLOSED-LOOP STATE UPDATE
+Update Navigation State
+Visual Branch
+Image Pair
+Image Pair
+(It-1, It)
+CNN–
+Transformer
+encoder
+Pose Head
+ξt
+v ∈ℝ6
+Uncertainty
+Head
+ℓt
+v ∈ℝ6
+Feature Head
+ftv ∈ℝ768
+Raw IMU Window
+6D IMU Sequence:
+Ut = (( at,k, ωτ,k, Δtt,k)) k= 1
+K
+IMU + timestamps:
+[ax, ay, az, ωx, ωy, ωz]
+IMU
+x (Roll)
+y (Pitch)
+z (Yaw)
+Navigation State Init
+Previous Navigation State (t ≥ 2)
+st-1 = [vt-1, gt-1, bg,t-1, ba,t-1] ∈ℝ12
+v ∈ℝ3, g ∈ℝ3, bg ∈ℝ3, ba ∈ℝ3
+(A) Physics Integration Path
+Gravity Estimation Head
+gt
+ℓ= Pg(Ga(at,1:K) + βg tanh(Gv(ft
+v)))
+gt
+est = Pg(gt
+ℓ+ αgqt-1)
+Gravity Compensation (Gyro-Anchored)
+ωt,k = ωt,k
+at,k
+clean = at,k −gt
+est
+SO(3) Gyro Preintegration
+Rtimu ∈SO(3)
+Learned Velocity Integration (LVI)
+v̂k andt phys
+Gravity-Aware Integration
+ξt
+phys = [t phys,Log(Rt
+imu)] ∈ℝ6
+ξt
+phys
+(B) Learned IMU Path
+6D IMU
+BIGRU
+(6 →256)
+ft
+i
+Concat
+[ft
+i, st-1]
+MLPlearn
+Physics Pose:
+ξt
+phys ∈ℝ6
+Learned Pose:
+ξt
+learn ∈ℝ6
+Inertial
+Feature:
+ft
+i ∈ℝ256
+Inertial Fusion MLP
+Inertial Pose:
+ξt
+i ∈ℝ6
+Log-Variance:
+ℓt
+i ∈ℝ6
+Hybrid SO(3) Fusion
+exp(−·)
+ℓt
+v
+ℓt
+i
+wvis
+wimu
+tvis
+timu
+Translation (Hybrid)
+tfused= (wvis ⊙tvis +
+wimu ⊙timu)/( wvis + wimu)
+Rt
+imu
+Rotation
+(IMU-Anchored)
+Rt
+f = Rt
+imu
+Fused Local Pose
+ξfused= [tfused, rfused] ∈ℝ6
+Temporal Residual Refiner
+Adaptive Visual-IMU
+Context MLP
+ct
+Temporal GRU
+ht = GRUCell([ξfused; ct], ht-1) ∈ℝ384
+RefineHead
+[r t; r R] = RefineHead([ht; ξfused])
+z−1
+(Delay)
+Rotation (Bounded)
+δθ = Ωmax ·ΔT·(r R)/( √(1+ ‖r R‖ 2))
+Rtr = Rtimu·Exp(δθ)
+Translation
+tt
+r = tfused+ rt
+ξt
+r = [tt
+r, Log(Rt
+r)] ∈ℝ6
+ft
+v
+ft
+i
+Closed-Loop State Feedback (t →t + 1)
+body velocity feedback:
+ut = αv R̂tT tt̂ /ΔT
+propagated learned gravity:
+qt = R̂tT gtest
+Exact Midpoint Physical Propagation
+(st
+−, ξ̂t
+p) = MidpointProp(st-1, Ut)
+Closed-Loop Innovation Gates
+vobs = Rp
+T tt
+r/ΔT
+ηv = vobs −vt
+−
+ηg = ProjTg−(RpT gtest −gt−)
+Kv = kv σ(MLPv([ ht, vt−, ηv]))
+kg = kg σ(MLPg([ ht, gt−, ηg]))
+State Residual Head
+δst = l s ⊙tanh(StateHead([ht, Ns(st
+−)]))
+Closed-Loop State Update
+vt = clip( vt
+−+ Kv ⊙ηv + δvt)
+gt =
+g₀ ·Norm(gt
+−+ kgηg + δgt)
+bg,t, ba,t = BoundedDecay(λbt-1 + δbt)
+Pose Correction & Final Output
+δξt
+n = l n ⊙tanh(
+PoseHead([ht, st, ξ̂t
+p −ξt
+r]))
+R̂t = Rt
+r·Exp(δθt
+n ), t̂t = tt
+r + δtt
+n
+|δθt
+n | |δ lθ (per-axis)
+Startup Inputs (t = 1, non-circular)
+Path B only (from visual branch):
+s₀ⁱⁿⁱᵗ = [ t₁ᵛⁱˢ / ΔT₁, Pg(ā₁), 0, 0 ]
+MidpointProp only (after temporal refiner):
+s₀ⁿᵃᵛ = [ t₁ʳ / ΔT₁, Pg(ā₁+βg·tanh(g₁ᵉˢᵗ−ā₁)), 0, 0 ]
+Fig. 2. Schematic architecture of PhysVIO. Column 1 extracts visual pose, fusion scores (ℓvis
+t
+), and features (Section III-B) alongside IMU windows and
+state initialization (Section III-E). Column 2 combines gyro-anchored physics integration (Path A) with posterior-conditioned inertial regression (Path B).
+Column 3 performs precision-weighted translation fusion and bounded temporal SO(3) refinement. Column 4 advances the 12-D navigation posterior via
+midpoint propagation, closed-loop innovation gating, bounded-decay bias updates, and final pose correction, returning (st, ut, qt) to step t + 1.
+1
+2(ωt,k−1+ωt,k)−bg,t−1 and ¯ak = 1
+2(at,k−1+at,k)−ba,t−1.
+Starting from (∆Rt−1,1, ∆vt−1,1) = (I, 0), midpoint discrete-
+time on-manifold preintegration [13] accumulates the relative
+increments (∆Rt−1,t, ∆vt−1,t, ∆pt−1,t) on SO(3) × R3 × R3
+over k = 2, . . . , K:
+∆Rt−1,k−1
+2
+= ∆Rt−1,k−1 Exp( 1
+2 ¯ωk∆τt,k),
+∆Rt−1,k = ∆Rt−1,k−1 Exp(¯ωk∆τt,k),
+∆vt−1,k = ∆vt−1,k−1 + ∆Rt−1,k−1
+2
+¯ak∆τt,k,
+∆pt−1,t =
+K
+∑︂
+k=2
+(︂
+∆vt−1,k−1∆τt,k
++ 1
+2∆Rt−1,k−1
+2
+¯ak∆τ 2
+t,k
+)︂
+,
+(2)
+with endpoint increments ∆Rt−1,t = ∆Rt−1,K and ∆vt−1,t =
+∆vt−1,K. Whereas factor-graph estimators [13], [6] formulate
+preintegration residuals between world-frame poses and veloc-
+ities, a causal recurrent VIO network predicts relative inter-
+frame motion directly in local body coordinates. Applying an
+exact coordinate transformation of the world-frame kinematic
+relation into the interval-start body frame bt−1 eliminates global
+pose dependence and yields the local relative displacement
+pt−1,t (in frame bt−1), together with the endpoint-frame
+transport of body velocity vb
+t and local gravity gb
+t (in frame
+bt):
+pt−1,t = vb
+t−1∆Tt −1
+2gb
+t−1∆T 2
+t + ∆pt−1,t,
+vb
+t = ∆R⊤
+t−1,t
+(︁
+vb
+t−1 −gb
+t−1∆Tt + ∆vt−1,t
+)︁
+,
+gb
+t = ∆R⊤
+t−1,tgb
+t−1.
+(3)
+Equations (2)–(3) expose three fundamental properties of
+visual–inertial dynamics that directly dictate the structure of
+PhysVIO:
+1) Explicit navigation state as a physical prerequisite.
+Equation (3) shows that raw specific force a alone cannot
+determine metric displacement pt−1,t without knowing
+
+
+PREPRINT
+5
+the preceding body velocity vb
+t−1, local gravity gb
+t−1,
+and sensor biases (bg,t−1, ba,t−1). Encoding history
+solely in an unstructured latent vector forces a neural
+network to approximate SO(3) vector transport and
+double integration implicitly. PhysVIO therefore pairs
+an auxiliary latent context ht with an explicit 12-D
+navigation posterior
+st = [vb
+t; gb
+t; bg,t; ba,t] ∈R12,
+(4)
+and conditions learned inertial motion inference directly
+on st−1 (Section III-C).
+2) Observability asymmetry between SO(3) rotation
+and R3 translation. In Eq. (2), short-horizon rotation
+∆Rt−1,t arises from single integration of high-rate
+gyroscope readings and enjoys high short-term preci-
+sion, whereas ∆pt−1,t double-integrates noisy specific
+force and rapidly amplifies velocity and gravity errors.
+Conversely, a monocular image pair (It−1, It) provides
+rich relative translation and scene-level gravity cues in
+textured environments, yet degrades under blur or dark-
+ness and is scale-ambiguous in isolation. Exploiting this
+complementarity, PhysVIO anchors interval orientation to
+raw-gyroscope midpoint preintegration Rimu
+t
+, combines
+a gravity-compensated physics-integration path (Path A,
+assisted by visual gravity residuals) with posterior-
+conditioned inertial regression (Path B), and fuses visual
+and inertial translations via learned log-variance precision
+weights—enabling metric scale to be learned end to end
+through fused pose supervision (Sections III-B–III-D).
+3) Closed-loop predict–update recurrence with bounded
+refinement. Open-loop integration of Eq. (3) drifts
+quadratically in position whenever velocity, gravity, or
+bias errors persist; conversely, unconstrained neural heads
+can override accurate gyroscope increments or allow
+internal navigation states to diverge while compensating
+at the output. Mirroring the predict–update structure of a
+geometric filter inside the network, PhysVIO propagates
+st−1 analytically via exact midpoint kinematics to form
+a prior s−
+t and pose proposal ξp
+t , corrects velocity and
+gravity through bounded closed-loop innovation gates
+alongside exponentially retained bias updates, and applies
+tightly bounded final pose refinement conditioned on st
+and the propagation discrepancy ξp
+t −ξr
+t (Section III-E).
+Unified notation, rotation roles, and first-frame execution:
+Throughout this section, matrices are written in italic uppercase
+(R ∈SO(3), T ∈SE(3)) and vectors in bold lowercase.
+A local rigid motion from bt−1 to bt is parameterized by
+ξ = [t; ϕ] ∈R6, where t ∈R3 is metric translation in bt−1
+(metres) and ϕ ∈R3 is the SO(3) rotation vector (radians) with
+R = Exp(ϕ) mapping vectors from bt to bt−1. Superscripts
+identify stages consistently: vis and imu denote visual and
+inertial branches; phys and learn denote inertial Paths A and B;
+f, r, and p denote fused, temporally refined, and physically
+propagated estimates; and ˆ(·) denotes the final output. Three
+rotations play distinct roles across each interval: Rimu
+t
+(Eq. (8))
+is the raw-gyroscope midpoint prior anchoring local output
+orientation; Rp
+t (Eq. (15)) is the bias-compensated midpoint
+rotation transporting the navigation state and velocity/gravity
+innovations into bt; and ˆRt (Eq. (18)) is the final refined rotation
+used for SE(3) trajectory accumulation and next-window
+Path A feedback. For numerical conditioning, network layers
+exchange coordinates standardized by training-set statistics,
+whereas all equations below are written in physical units
+(details in Section IV-B). Together with st and ht, a decoupled
+feedback pair (ut, qt) supplies post-refinement velocity and
+rotated gravity to the next Path A window (Section III-F),
+defining the streaming transition for t ≥2:
+(ˆξt, st, ht, ut, qt) = Fθ(It−1, It, Ut;
+st−1, ht−1, ut−1, qt−1).
+(5)
+At sequence startup (t = 1), where no prior recurrent states
+exist, execution proceeds strictly sequentially without circu-
+larity: (i) the visual branch computes (tvis
+1 , Rvis
+1 , f vis
+1 , ℓvis
+1 );
+(ii) Path A runs with u0
+= 0 and no q0 to produce
+(Rimu
+1
+, gest
+1 , ξphys
+1
+); (iii) Path B conditions Hi on a startup
+context sinit
+0
+= [tvis
+1 /∆T1; Pg(¯a1); 0; 0] (where ¯a1 is the
+window-mean specific force) to output (ξimu
+1
+, ℓimu
+1
+); (iv) fusion
+and temporal refinement run with h0 = 0 to yield (tr
+1, Rr
+1, h1);
+and (v) the navigation module constructs a starting-frame seed
+snav
+0
+= [tr
+1/∆T1; Pg(¯a1+βg tanh(gest
+1 −¯a1)); 0; 0] in frame
+b0 (note tr
+1/∆T1 already lies in b0 and therefore requires
+no rotation) and executes Eqs. (15)–(19) directly on snav
+0
+to
+produce s1, ˆξ1, and (u1, q1).
+B. Geometrically Consistent Visual Branch and Uncertainty
+Head
+Following Design Principle 2, each streaming step begins by
+extracting complementary visual translation cues, scene-level
+spatial context, and visual reliability scores from (It−1, It)
+(Fig. 2, Column 1). To balance cross-domain generalization
+with compact onboard computation, we employ a lightweight
+pretrained CNN–Transformer spatial encoder Encoder(·) in-
+spired by Lite-Mono [42]—combining consecutive dilated
+convolutions for multi-scale local receptive fields with local–
+global attention blocks—followed by a shared visual pose head
+h and a parallel visual scoring head (architectural dimensions
+in Section IV-B).
+A key geometric requirement of two-view visual odometry is
+exact motion invertibility: reversing the input image order must
+invert the predicted rigid transform, and identical frames must
+yield identity motion. Rather than hoping a network learns this
+symmetry approximately from data, we enforce it structurally
+by passing both forward (It−1, It) and reversed (It, It−1) pairs
+through the shared Encoder and pose head h to construct an
+antisymmetric se(3) twist:
+f vis
+t
+= Encoder([It−1, It]),
+f rev
+t
+= Encoder([It, It−1]),
+ζt = 1
+2
+(︁
+h(f vis
+t ) −h(f rev
+t
+)
+)︁
+⊙dζ = [ρt; ϕvis
+t ],
+(6)
+where dζ is a fixed unit-balancing scale vector that harmo-
+nizes metre-scale translational components with radian-scale
+
+
+PREPRINT
+6
+rotational components (Section IV-B). Mapping ζt onto SE(3)
+via the exponential map produces the visual relative motion
+Rvis
+t
+= Exp(ϕvis
+t ),
+tvis
+t
+= J(ϕvis
+t )ρt,
+T vis
+t
+=
+[︃
+Rvis
+t
+tvis
+t
+0⊤
+1
+]︃
+,
+(7)
+where J(ϕ) is the SO(3) left Jacobian [41]. Using the SE(3)
+exponential map rather than regressing translation directly in
+R3 is geometrically essential: because reversing the image
+order negates the twist (ζrev
+t
+= −ζt), Eq. (7) guarantees
+exact Lie-group invertibility T rev
+t
+= (T vis
+t
+)−1—including
+the exact rotation-coupled translation inversion trev
+t
+=
+−(Rvis
+t )⊤tvis
+t —without duplicating parameters, whereas naive
+R3 subtraction violates rigid-body inversion whenever rotation
+is nonzero.
+Beyond its relative pose (tvis
+t , Rvis
+t ), the forward spatial
+feature f vis
+t
+serves two downstream roles that tightly couple
+vision with inertial dynamics: (i) it feeds a bounded visual
+gravity-residual head in the inertial branch (Section III-C),
+allowing scene-level structural priors such as vertical edges,
+horizon lines, and ground-plane perspective to help separate
+gravity from linear acceleration; and (ii) it drives a parallel
+scoring head predicting six learned log-variance fusion scores
+ℓvis
+t
+∈R6 (of which only the first three translational entries
+ℓvis
+t,1:3 are read in Eq. (12), while the remaining three rotational
+entries are unused because orientation is gyro-anchored),
+enabling adaptive fusion (Section III-D) to down-weight visual
+cues under motion blur, darkness, or dynamic clutter. Although
+monocular imagery alone is scale-ambiguous, end-to-end metric
+pose supervision backpropagates through visual–inertial fusion
+alongside scale-observing inertial dynamics, training the visual
+branch to output metric-consistent translations.
+C. Dual-Path State-Conditioned Inertial Processing
+While the visual branch provides texture-rich translation
+and structural cues, it degrades under rapid maneuvers or
+poor illumination. Conventional learning-based VIO encoders
+map raw IMU sequences directly into high-dimensional latent
+vectors and regress relative motion in a black-box manner,
+discarding the known analytical structure of inertial kinematics.
+Because IMU measurements obey explicit physical integra-
+tion laws (Eqs. (2)–(3)), PhysVIO instead structures inertial
+processing into two coordinated paths (Fig. 2, Column 2):
+Path A first computes a physically grounded coarse inertial
+motion estimate ξphys
+t
+via gyro-anchored preintegration and
+gravity-compensated velocity integration, and Path B uses this
+coarse physical estimate to guide posterior-conditioned feature
+regression and inertial fusion.
+a) Path
+A:
+Gyro-anchored
+rotation
+and
+gravity-
+compensated velocity integration: Motivated by the high
+short-term accuracy of single-integrated angular rate in Eq. (2),
+Path A anchors interval orientation directly to midpoint SO(3)
+preintegration of raw gyroscope readings:
+Rimu
+t
+=
+K
+∏︂
+k=2
+Exp
+(︁1
+2(ωt,k−1 + ωt,k)∆τt,k
+)︁
+.
+(8)
+The core principle behind using raw gyroscope readings
+here is timescale separation: high-SNR, high-bandwidth raw
+gyroscope integration provides an accurate short-term attitude
+anchor for local motion estimation and downstream pose
+refinement, whereas slowly varying gyroscope bias bg is
+tracked and compensated exclusively inside the long-horizon
+navigation posterior st (Section III-E), preventing competing
+bias corrections across parallel branches.
+To curb the quadratic error amplification of double-
+integrating raw specific force a = alin + g, Path A removes
+gravity prior to velocity integration. Because braking, ac-
+celeration, or cornering confounds linear acceleration with
+gravity in a, the Gravity Estimation Head combines a temporal
+accelerometer gravity predictor Ga(at,1:K) with a bounded
+visual gravity residual βg tanh(Gv(f vis
+t )) driven by f vis
+t , then
+blends the result with the rotated gravity feedback qt−1
+(expressed in bt−1 via Eq. (19); omitted at t = 1). Over a
+short camera interval (∆Tt ≈0.1 s), Path A approximates the
+local gravity vector as quasi-constant within the window and
+subtracts gest
+t
+directly from each sample:
+gℓ
+t = Pg
+(︁
+Ga(at,1:K) + βg tanh(Gv(f vis
+t ))
+)︁
+,
+gest
+t
+= Pg(gℓ
+t + αgqt−1),
+aclean
+t,k
+= at,k −gest
+t ,
+(9)
+where Pg(x) = g0 x/∥x∥projects onto the physical gravity
+sphere of magnitude g0 (with numerical floor in Section IV-B),
+βg limits the visual residual so degraded imagery cannot
+destabilize gravity alignment, and αg ∈[0, 1] is a trainable
+feedback gain.
+Rather than numerically integrating noisy aclean
+t,k
+directly, a
+lightweight temporal velocity-increment predictor Vθ processes
+the joint sequence [aclean
+t,1:K; ωt,1:K]—implicitly accounting for
+intra-window body rotation and vibration—and outputs per-
+sample velocity increments δvℓ
+t,k directly in the common
+interval-start frame bt−1. Accumulating these increments from
+the pose-derived velocity feedback ut−1 (also in bt−1; zero at
+t = 1) and applying trapezoidal integration yields a coordinate-
+consistent physics-guided motion proposal ξphys
+t
+in bt−1:
+δvℓ
+t,k = Vθ([aclean
+t,1:K; ωt,1:K])k,
+vℓ
+t,k = ut−1 +
+k
+∑︂
+j=1
+δvℓ
+t,j,
+tphys
+t
+=
+K
+∑︂
+k=2
+1
+2(vℓ
+t,k−1 + vℓ
+t,k)∆τt,k,
+ξphys
+t
+= [tphys
+t
+; Log(Rimu
+t
+)].
+(10)
+Here δvℓ
+t,1 serves as a learned correction to the initial velocity
+ut−1 at sample k = 1 (and supplies the initial velocity at
+t = 1 when u0 = 0), while δvℓ
+t,k (k ≥2) accumulate velocity
+increments across the window before trapezoidal integration.
+Crucially, gravity removal in Eq. (9) uses gest
+t
+rather than
+the navigation-state gravity gb
+t−1, keeping Path A’s gravity
+estimation separate from navigation-state storage.
+b) Path B: Physics-guided posterior-conditioned inertial
+regression: Conventional inertial encoders compress the raw
+six-channel window Ut into a high-dimensional temporal
+
+
+PREPRINT
+7
+feature f imu
+t
+(via a bidirectional recurrent encoder; Sec-
+tion IV-B) and regress relative poses directly from f imu
+t
+.
+However, regressing metric displacement from f imu
+t
+alone
+is physically underdetermined without knowing the preceding
+velocity, gravity, and sensor biases (Eq. (3)), and purely black-
+box regression lacks explicit kinematic grounding. Path B
+addresses both limitations in two steps. First, conditioning
+the learned inertial head Hi on the inherited 12-D navigation
+posterior st−1 for t ≥2 (and on the visual-derived startup
+context sinit
+0
+from Section III-A at t = 1) resolves physical
+underdetermination and produces a state-conditioned motion
+estimate ξlearn
+t
+that captures bias-aware and nonlinear motion
+patterns. Second, rather than relying solely on unconstrained
+feature regression, the inertial fusion head Fi uses the physics-
+integrated coarse estimate ξphys
+t
+from Path A to guide the fusion
+of ξlearn
+t
+and the high-dimensional inertial representation f imu
+t
+:
+ξlearn
+t
+= Hi([f imu
+t
+; st−1]),
+ξimu
+t
+= Fi([ξphys
+t
+; ξlearn
+t
+; f imu
+t
+]) = [timu
+t
+; ϕimu
+t
+].
+(11)
+Because interval orientation is always anchored to raw-
+gyroscope preintegration Rimu
+t
+(Eq. (8)), only the transla-
+tional sub-vector timu
+t
+from Fi enters downstream fusion
+(Eq. (12)), while ϕimu
+t
+is not used for rotation fusion. In
+addition, the discrepancy between the physics-integrated coarse
+estimate ξphys
+t
+and the posterior-conditioned learned estimate
+ξlearn
+t
+—evaluated together with f imu
+t
+—directly reflects inertial
+reliability under vibration, abrupt maneuvers, or transient bias
+excursions. A parallel inertial scoring head therefore maps
+[f imu
+t
+; ξphys
+t
+; ξlearn
+t
+] to six learned log-variance fusion scores
+ℓimu
+t
+∈R6, whose first three translational components enter
+Eq. (12) (while the last three rotational entries are unused).
+D. Precision-Weighted Translation Fusion and Bounded Tem-
+poral Refinement
+Having
+obtained
+complementary
+motion
+estimates
+and learned log-variance fusion scores from the visual
+branch
+((tvis
+t , ℓvis
+t ))
+and
+the
+dual-path
+inertial
+branch
+((timu
+t
+, Rimu
+t
+, ℓimu
+t
+)), Column 3 of Fig. 2 resolves two distinct
+challenges: (i) combining heterogeneous modalities without
+allowing a degraded sensor to corrupt the fused pose, and (ii)
+exploiting multi-frame temporal continuity without permitting
+unconstrained neural layers to inject cumulative heading drift.
+a) Inverse-variance precision-weighted translation fusion:
+Conventional learned VIO typically concatenates visual and
+inertial feature maps and regresses 6-DoF motion jointly
+through a black-box MLP. As noted in Section I, such
+feature-level fusion often leads to visual dominance and weak
+inertial participation during training, allows corrupted visual
+features (darkness, blur, or dynamic clutter) to leak through
+shared weights, and degrades short-term rotational precision by
+blending noisy visual orientation with gyroscope increments.
+Guided by Design Principle 2, PhysVIO decouples rotation
+from translation at fusion: interval orientation Rf
+t is always
+anchored directly to the raw-gyroscope preintegration prior
+Rimu
+t
+from Eq. (8), while the visual and inertial translations
+(tvis
+t , timu
+t
+) are combined via a numerically stabilized inverse-
+variance weighting scheme motivated by heteroscedastic Gaus-
+sian fusion:
+wvis
+t
+= exp
+(︁
+−clip(ℓvis
+t,1:3, −ℓmax, ℓmax)
+)︁
+,
+wimu
+t
+= exp
+(︁
+−clip(ℓimu
+t,1:3, −ℓmax, ℓmax)
+)︁
+,
+tf
+t = wvis
+t
+⊙tvis
+t
++ wimu
+t
+⊙timu
+t
+wvis
+t
++ wimu
+t
++ ϵ
+,
+Rf
+t = Rimu
+t
+,
+(12)
+where ℓmax bounds the dynamic range of precision weights to
+prevent numerical overflow or hard single-modality collapse,
+and ϵ ensures denominator stability (values in Section IV-B).
+Note that ℓvis
+t,1:3 and ℓimu
+t,1:3 are trained end to end through the
+fused pose loss (Section III-G) as adaptive inverse-variance
+fusion scores rather than via an explicit probabilistic likelihood-
+calibration term. Requiring zero extra fusion parameters,
+Eq. (12) automatically down-weights corrupted visual transla-
+tions during darkness or dynamic occlusion while leveraging
+sharp visual parallax in textured scenes.
+b) Residual temporal refinement with rate-bounded SO(3)
+perturbation: Because Eq. (12) operates on a single interval, it
+cannot smooth transient frame-to-frame jitter or capture multi-
+frame motion continuity. We therefore project and concatenate
+(f vis
+t , f imu
+t
+) into a joint context vector ct, advance the auxiliary
+latent temporal state ht via a GRU cell, and predict pose
+residuals [δtr
+t; rrot
+t ] around the fused estimate through a zero-
+initialized refinement head Hr (so optimization starts directly
+from the exact fused and gyro-anchored pose):
+ht = GRUCell
+(︁
+[ξf
+t ; ct], ht−1
+)︁
+,
+[δtr
+t; rrot
+t ] = Hr([ht; ξf
+t ]).
+(13)
+Crucially, translation and rotation residuals are applied asym-
+metrically to reflect their distinct drift mechanics. While transla-
+tional jitter can be smoothed directly in R3 (tr
+t = tf
+t +δtr
+t), even
+small unconstrained rotational biases from a recurrent network
+compound quadratically into severe long-horizon trajectory
+drift. We therefore constrain the rotational residual through a
+smooth isotropic radial envelope parameterized by a maximum
+angular-rate bound Ωmax and right-compose the resulting small
+perturbation on SO(3):
+tr
+t = tf
+t + δtr
+t,
+δθr
+t = Ωmax∆Tt
+rrot
+t
+√︁
+1 + ∥rrot
+t ∥2
+2
+,
+Rr
+t = Rimu
+t
+Exp(δθr
+t).
+(14)
+This construction enforces three geometric and physical
+safeguards: (i) radial normalization rrot
+t /
+√︁
+1 + ∥rrot
+t ∥2
+2 caps
+∥δθr
+t∥2 < Ωmax∆Tt while preserving the exact rotation axis
+without elementwise distortion; (ii) scaling proportionally to
+∆Tt keeps the angular-rate ceiling physically invariant across
+camera frame rates; and (iii) right-composition on SO(3)
+confines temporal refinement to a small local correction around
+Rimu
+t
+, suppressing local gyro noise without ever overriding the
+gyroscope prior. Both the refined pose ξr
+t = [tr
+t; Log(Rr
+t)] and
+the updated latent context ht then feed into the closed-loop
+navigation module.
+
+
+PREPRINT
+8
+E. Closed-Loop Midpoint Propagation, Innovation Gating, and
+Pose Correction
+While (ξr
+t, ht) capture multi-frame visual–inertial cues,
+maintaining long-horizon metric consistency requires explicitly
+propagating and correcting the physical navigation state (Design
+Principle 3; Fig. 2, Column 4). For every interval t ≥1—using
+the startup seed snav
+0
+at t = 1 (Section III-A) and the preceding
+posterior st−1 for t ≥2—the module executes a differentiable
+predict–update–correct cycle.
+a) Prediction
+via
+midpoint
+discrete-time
+propaga-
+tion:
+Unpacking
+the
+input
+navigation
+state
+st−1
+=
+[vb
+t−1; gb
+t−1; bg,t−1; ba,t−1] (or snav
+0
+at t = 1), the prediction
+step directly executes the midpoint discrete-time preintegration
+and local-frame kinematic transformation of Eqs. (2)–(3) over
+Ut (denoted MidpointProp(st−1, Ut) in Fig. 2), yielding both
+the analytical pose proposal ξp
+t and the endpoint-frame state
+prior s−
+t :
+(s−
+t , ξp
+t ) = MidpointProp(st−1, Ut),
+Rp
+t = ∆Rt−1,t,
+tp
+t = pt−1,t,
+ξp
+t = [tp
+t ; Log(Rp
+t )],
+s−
+t = [v−
+t ; g−
+t ; bg,t−1; ba,t−1],
+(15)
+where v−
+t equals the transported velocity vb
+t from Eq. (3) and
+g−
+t = Pg((Rp
+t )⊤gb
+t−1) re-projects the rotated gravity onto the
+g0 sphere for numerical precision.
+b) Update via closed-loop innovation gates and bounded
+residuals: Left open-loop, Eq. (15) would integrate residual
+velocity and gravity errors into quadratic position drift. We
+therefore close the loop using visual–inertial innovations de-
+rived from tr
+t and gest
+t . Specifically, rotating the refined average
+displacement velocity into the endpoint frame provides the
+velocity observation vobs
+t
+= (Rp
+t )⊤tr
+t/∆Tt, while projecting
+the rotated gravity estimate Pg((Rp
+t )⊤gest
+t ) onto the tangent
+plane Tg−
+t
+of the gravity sphere at g−
+t yields a geometrically
+valid gravity innovation:
+ηv,t = vobs
+t
+−v−
+t ,
+Kv,t = kv,max σ
+(︁
+MLPv([ht; ˜v−
+t ; ˜ηv,t])
+)︁
+∈(0, kv,max)3,
+ηg,t = ProjTg−
+t
+(︂
+Pg
+(︁
+(Rp
+t )⊤gest
+t
+)︁
+−g−
+t
+)︂
+,
+kg,t = kg,max σ
+(︁
+MLPg([ht; ˜g−
+t ; ˜ηg,t])
+)︁
+∈(0, kg,max),
+(16)
+where ˜(·) denotes fixed physical-scale normalization of gate
+inputs and ProjTg(y) = y−y⊤g
+∥g∥2 g removes radial components
+orthogonal to the gravity sphere.
+Two physical considerations motivate bounding the gates by
+(kv,max, kg,max) rather than overwriting the prior. First, vobs
+t
+is an interval-average velocity rotated into bt rather than the
+instantaneous endpoint velocity, introducing an O( 1
+2alin∆Tt)
+discretization gap during abrupt acceleration or braking;
+adaptive gating Kv,t attenuates this gap instead of injecting
+maneuver bias into vb
+t. Second, projecting ηg,t onto Tg−
+t
+keeps
+the gated gravity innovation kg,tηg,t tangent to the gravity
+sphere, while Pg(·) in Eq. (17) subsequently restores the exact
+magnitude g0 after adding the bounded learned residual δgt.
+In parallel, a state residual head Hs predicts bounded per-
+component increments δst = [δvt; δgt; δbg,t; δba,t] = ls ⊙
+tanh(Hs([ht; ˜s−
+t ])). Combining gated innovations, bounded
+residuals, exponential bias retention λt = exp(−∆Tt/τb), and
+smooth physical caps (vmax, bg,max, ba,max) yields the updated
+posterior st:
+vb
+t = clip(v−
+t + Kv,t ⊙ηv,t + δvt, −vmax, vmax),
+gb
+t = Pg(g−
+t + kg,tηg,t + δgt),
+bg,t = bg,max tanh
+(︁
+(λtbg,t−1 + δbg,t)/bg,max
+)︁
+,
+ba,t = ba,max tanh
+(︁
+(λtba,t−1 + δba,t)/ba,max
+)︁
+.
+(17)
+Exponential retention λt acts as a physically grounded first-
+order Gauss–Markov prior on sensor biases, preventing long-
+horizon random-walk saturation while allowing gradual tracking
+of true bias drift.
+c) Propagation-coupled final pose correction: Finally,
+to reconcile the neural temporal estimate ξr
+t with the physi-
+cally propagated kinematics ξp
+t , a navigation pose head Hn
+conditions on ht, the updated posterior st, and the propagation–
+refinement discrepancy ξp
+t −ξr
+t to predict a tightly bounded
+6-DoF correction:
+[δtn
+t ; δθn
+t ] = ln ⊙tanh
+(︁
+Hn([ht; ˜st; ˜︂
+ξp
+t −ξr
+t])
+)︁
+,
+ln = [lt13; lθ13],
+ˆtt = tr
+t + δtn
+t ,
+ˆRt = Rr
+t Exp(δθn
+t ),
+(18)
+where lt and lθ enforce per-axis (elementwise) caps on
+translational and rotational corrections (|δθn
+t,j| < lθ for each
+axis j, implying ∥δθn
+t ∥2 <
+√
+3 lθ; exact values in Section IV-B).
+Substituting Eq. (14) into Eq. (18) gives the double-bounded
+anchored rotation ˆRt = Rimu
+t
+Exp(δθr
+t) Exp(δθn
+t ), capping
+single-step neural deviation from the raw-gyroscope prior Rimu
+t
+while permitting small, physically consistent refinements on
+SO(3).
+F. State Feedback and Online Inference
+With the interval update complete, PhysVIO must prepare
+the recurrent inputs for interval t + 1. Whereas Section III-E
+used the intra-step observation vobs
+t
+to close the innovation
+loop on the explicit navigation posterior st, the final pose
+(ˆtt, ˆRt) separately produces a post-refinement feedback pair
+(ut, qt) dedicated exclusively to initializing the next interval’s
+Path A integration (Eqs. (9)–(10)):
+ut = αv
+ˆR⊤
+t ˆtt
+∆Tt
+,
+qt = ˆR⊤
+t gest
+t ,
+(19)
+where αv ∈[0, 1] is a trainable scalar gain (paired with αg
+in Eq. (9)). Maintaining (ut, qt) as a separate feedback pair
+dedicated to initializing the next interval’s Path A avoids writing
+Path A’s internal velocity/gravity directly into the navigation
+posterior st (while Path A still influences st indirectly through
+translation fusion and the closed-loop innovation update in
+Eq. (16)), furnishing Path A with an updated endpoint-frame
+velocity and gravity reference at t + 1.
+During online streaming inference, the recurrent tuple
+(ht, st, ut, qt) propagates forward with constant memory and
+is reset only at sequence boundaries. Global trajectories are
+accumulated causally in SE(3) from the fixed initial reference
+frame:
+T global
+t
+= T global
+t−1
+T local
+t
+,
+T local
+t
+=
+[︃ˆRt
+ˆtt
+0⊤
+1
+]︃
+.
+(20)
+
+
+PREPRINT
+9
+G. Loss Functions and Training
+To ensure that both global trajectories and internal physical
+variables remain faithful to true kinematics, all modules of
+PhysVIO are optimized jointly end to end over contiguous
+multi-interval windows (propagating recurrent states within
+each window and resetting them between windows). The total
+training objective decomposes into four physically meaningful
+groups:
+L = Lpose + Lnav + Laux + Lcons.
+(21)
+a) Local and composed-window pose supervision (Lpose):
+Denoting the elementwise smooth-L1 loss by ℓβ and ground-
+truth quantities by (·)∗, Lpose jointly penalizes single-interval
+relative error (ˆtt, ˆRt) and composed multi-step window drift
+(ˆpt, ˆRwin
+t
+) accumulated from identity within each training
+window:
+Llocal = ℓβt(ˆtt, t∗
+t ) + λR ℓβR
+(︁
+Log((R∗
+t )⊤ˆRt), 0
+)︁
+,
+Lpose = Llocal + λp ℓβp(ˆpt, p∗
+t )
++ λR,win ℓβR,win
+(︁
+Log((Rwin,∗
+t
+)⊤ˆRwin
+t
+), 0
+)︁
+.
+(22)
+Including the composed-window term directly penalizes corre-
+lated heading and scale errors that single-step regression losses
+overlook.
+b) Explicit navigation-state and propagation supervision
+(Lnav): To prevent the explicit state st from degenerating
+into an arbitrary latent vector, Lnav anchors each physical
+quantity to its true kinematic meaning: smooth-L1 supervision
+on endpoint body velocity vb
+t, cosine-direction supervision
+(1 −cos) on navigation gravity gb
+t and rotated Path A gravity
+gest
+t , local and multi-horizon composed SO(3) supervision on
+the midpoint-propagated proposal (tp
+t , Rp
+t ), eight-step state-
+change supervision to encourage smooth temporal evolution,
+and lightweight regularization on bias increments (requiring
+no bias ground truth).
+c) Auxiliary visual supervision and consistency regular-
+ization (Laux, Lcons): Laux applies local metric pose super-
+vision directly to the visual output (tvis
+t , Rvis
+t ) so the visual
+encoder maintains well-calibrated features even when inertial
+fusion dominates. Finally, Lcons combines (i) two-view visual-
+pair consistency across composed two-interval, reversed, and
+identical-image pairs, and (ii) zero-mean window regularization
+on the navigation rotation residual ∥1
+L
+∑︁L
+t=1 δθn
+t ∥2
+2, which
+suppresses systematic heading bias in δθn
+t without restricting
+zero-mean local corrections. Complete loss weights, backbone
+initialization, IMU resampling, and optimizer schedules are
+documented in Section IV-B.
+IV. EXPERIMENTS
+A. Evaluation questions and protocol
+Our experiments directly test the four claims motivated
+in Section I: (i) whether embedding explicit navigation-state
+recurrence improves long-horizon metric accuracy and low-
+light/cross-modality resilience over both classical model-based
+VIO and latent-memory learned VIO; (ii) whether explicit
+state recurrence outperforms parameter-matched latent memory
+(even with matched navigation-state and pose-proposal auxiliary
+supervision) and whether posterior conditioning (H1) and
+analytical physical propagation (H2) act synergistically; (iii)
+whether PhysVIO overcomes visual dominance by actively
+leveraging inertial dynamics—verified via adaptive modality
+weighting, internal physical-state fidelity audits, and controlled
+IMU-noise, blur, and blackout stress tests; and (iv) whether
+offloading inertial kinematics to explicit physical recurrence
+yields a compact, real-time estimator deployable on low-power
+edge hardware and real-world dynamic urban roads.
+We evaluate PhysVIO across five datasets organized into
+four operating regimes that align directly with the subsequent
+experimental subsections: (1) outdoor ground-vehicle driving
+on RGB KITTI [43], where drive 0033 serves as the held-out
+validation sequence (excluded from gradient updates and used
+for checkpoint selection) and drive 0034 serves as the held-out
+test sequence (excluded from both training and checkpoint
+selection); (2) indoor aerial flight on EuRoC [44], where
+MH_02_easy and MH_01_easy are held out from training
+for testing; (3) day-to-night and cross-modality RGB/thermal
+sensing on VIVID++ [45] (trained on campus_day1/day2,
+validated on held-out campus_evening, and tested on held-
+out campus_night) and M2DGR [46] (evaluated on valida-
+tion/diagnostic street_08 and held-out test street_10);
+and (4) high-dynamic real-world urban streets on our self-
+collected CS-VIO dataset (Section IV-I), whose evaluated
+road segment (CS-VIO-01) is strictly disjoint from local
+training sequences. Across all benchmarks and tables (Tables II–
+X), the reference PhysVIO (Ours) / full row consistently
+reports the complete closed-loop anchored PhysVIO model. In
+Sections IV-D and IV-E, all ablated variants (latent, latent aux,
+A0B0, A0B1, A1B0) are trained under matched parameter
+budgets, while Section IV-F further disentangles closed-loop
+innovation gating and raw-gyro rotation anchoring.
+We compare PhysVIO against learned baselines (VINet [8],
+INF-VIO [47], WormVIO [16], VIFT [15], DeepVIO [20], and
+self-supervised BotVIO [12]) and classical estimators (VINS-
+Fusion [48] and ORB-SLAM3 [7]) where applicable. Through-
+out the paper, absolute trajectory error (ATE) denotes unaligned
+three-dimensional position RMSE in a fixed reference frame
+initialized once at sequence start, with no post-hoc rotation,
+translation, or scale alignment; rotational RPEr is computed
+in degrees via arccos(clip((tr(∆R⊤
+gt∆Rpred) −1)/2, −1, 1)).
+Because the self-supervised BotVIO baseline is trained purely
+via monocular photometric reprojection self-supervision with-
+out ground-truth metric pose labels or an explicit metric IMU-
+scale constraint in its training objective, its predicted trajectories
+remain up-to-scale; we therefore apply a unified post-hoc 7-DoF
+Sim(3) (scale and rigid SE(3)) alignment to BotVIO across
+all five benchmarks (marked with ∗in Tables II–III and IX),
+whereas PhysVIO and all other supervised and classical
+methods are evaluated without post-hoc scale fitting. Tables
+report ATE (m) alongside adjacent-frame translational RPEt
+(m) and rotational RPEr (◦). Within each dataset, compared
+methods use the same project data split where training applies,
+input sampling rate, and frame-correspondence convention. The
+BotVIO alignment is an exception to the fixed-frame scoring
+protocol. Under this common protocol (which specifically
+evaluates zero-delay, loop-free causal streaming output from
+the initial frame without post-hoc alignment or offline bundle
+
+
+PREPRINT
+10
+adjustment), classical monocular–inertial estimators—which are
+naturally constrained by scale observability and initialization
+delay under planar constant-velocity driving without stereo or
+loop closure—are recorded explicitly as failure or N/A entries
+whenever initialization fails or tracking is lost.
+B. Implementation and training details
+The visual branch uses 192 × 640 inputs (default) and
+a Lite-Mono-inspired pretrained CNN–Transformer spatial
+backbone (1.19 M parameters; frozen batch-normalization
+running statistics, trainable convolutional and affine weights)
+feeding a 512-D readout and shared MLP pose/score heads
+(dζ = [1, 1, 1, 0.1, 0.1, 0.1], dropout 0.2; 3.76 M visual pa-
+rameters total). The inertial branch encodes resampled 6-axis
+windows with a 2-layer BiGRU (256-D f imu
+t
+, dropout 0.1;
+0.73 M inertial parameters), followed by a 384-D temporal GRU
+and refinement head (1.14 M), navigation/pose heads (0.18 M),
+context projections (0.33 M), and closed-loop innovation gates
+(0.05 M), totaling 6,172,309 active parameters (24.69 MB in
+FP32). Physical and numerical constants are fixed across all
+datasets: g0 = 9.81 m/s2 (projection floor 10−6, βg = 0.25),
+fusion score clip ℓmax = 5 (ϵ = 10−6), temporal rotation
+cap Ωmax = 0.003 rad/s (∆Tmin = 10−4 s), bias retention
+τb = 20 s with per-axis caps bg,max = 2.0 mrad/s and
+ba,max = 0.5 m/s2, and navigation pose correction caps
+lt = 0.3 m and lθ = 0.0004 rad per axis. Network lay-
+ers exchange pose coordinates standardized by training-split
+statistics. Training uses AdamW (β1 = 0.9, β2 = 0.999,
+seed 1337, ReduceLROnPlateau) in two stages: (1) shuffled
+local windows with zero-mean Gaussian IMU augmentation
+(σa = 0.005 m/s2, σω = 0.00025 rad/s); and (2) contigu-
+ous sequence windows carrying detached recurrent states
+across boundaries with validation early stopping, supervising
+local/multi-step poses, navigation states (weights: velocity 0.1,
+gravity 0.03, bias increments 0.05, 8-step state change 0.05,
+pose proposal 0.01), multi-horizon propagated rotation (weight
+2.0 when analytical midpoint propagation is active), visual
+auxiliary pose, and zero-mean rotation-residual regularization.
+Workstation timing runs on an RTX 3090 (PyTorch 2.3, CUDA
+12.1) and edge timing on a 30 W Jetson AGX Orin (PyTorch
+2.1, CUDA 11.4), both in FP32 (TF32 disabled, batch size 1, 4
+CPU threads, GPU-resident inputs). For the IMU noise stress
+test on KITTI 0033 (1,583 frames), zero-mean i.i.d. Gaussian
+noise (seed 1337) is added identically to both inertial inputs
+across the six levels in Table VIII.
+C. Trajectory accuracy across datasets and modalities
+Tables II–III and Fig. 3 evaluate PhysVIO against classical
+and learning-based baselines across three distinct operating
+regimes. Rather than merely lowering instantaneous regression
+error, the cross-regime results demonstrate three core capabili-
+ties:
+1) Long-horizon heading and metric-scale stability in out-
+door ground driving (Table II(a), Fig. 3). Over multi-
+kilometer planar routes with extended straightaways and
+wide turns, latent-memory learned estimators accumulate
+correlated heading and scale drift, while loop-free causal
+classical VIO remains susceptible to severe yaw/scale
+divergence. PhysVIO achieves the lowest unaligned 3D
+ATE across both held-out driving sequences—reducing
+long-horizon drift by 39%–59% relative to the strongest
+causal classical VIO and by 46%–75% relative to the
+strongest learned baselines—confirming that explicit
+velocity/gravity recurrence and raw-gyroscope rotation
+anchoring effectively bound multi-kilometer drift.
+2) Agile 6-DoF tracking in indoor aerial flight (Table II(b),
+Fig. 3). Rapid three-axis rotations, vertical maneuvers,
+and tight indoor trajectories test whether explicit inertial
+coupling generalizes beyond planar vehicles. Under the
+shared zero-delay streaming protocol, PhysVIO attains
+the lowest trajectory error among all learned baselines
+and outperforms causal online classical VIO without
+offline bundle adjustment, demonstrating that explicit
+navigation-state recurrence transfers directly to agile 6-
+DoF aerial dynamics.
+3) Cross-modality and illumination-degradation resilience
+(Table III). Under severe day-to-night illumination shifts,
+low-contrast urban-night scenes, and low-gradient ther-
+mal imagery, feature-based monocular–inertial pipelines
+fail to initialize or lose tracking altogether. By contrast,
+PhysVIO sustains continuous tracking across both RGB
+and thermal inputs, roughly halving accumulated drift
+relative to competing learned baselines and leveraging
+thermal sensing to mitigate severe night-time RGB
+degradation.
+Across all three regimes, lower global ATE does not always
+coincide with lower single-step RPE: several baselines with
+small adjacent-frame error still diverge globally, confirming that
+long-horizon accuracy is governed primarily by temporal error
+correlation and physical state consistency. Tables II–III report
+per-benchmark metrics (retaining tracking failures explicitly
+and highlighting the best value per metric in bold).
+D. Ablation of recurrent representation and auxiliary supervi-
+sion
+Having established strong cross-regime trajectory accuracy
+in Tables II–III, we next test the central mechanistic claim of
+Sections I and III: whether PhysVIO’s long-horizon gains arise
+from explicit physical state recurrence and its propagation-
+coupled supervision rather than from model capacity or
+auxiliary state supervision alone. Table IV(a) compares the
+complete explicit-state estimator full (PhysVIO, Ours) against
+two parameter-matched latent-memory alternatives (latent and
+latent aux). All three configurations retain the shared 384-
+D temporal GRU and separate velocity/gravity feedback. In
+latent, the 12-D navigation recurrence is replaced by a 32-
+D GRU state zt: a learned 32 →12 linear map supplies
+context to the IMU head, while zt and the temporal features
+drive pose correction. In latent aux, linear readouts from zt
+add the same five navigation-state and pose-proposal auxiliary
+losses (Section IV-B, omitting only the propagation-specific
+multi-horizon rotation term that requires analytical midpoint
+propagation) without feeding those readouts back into inference.
+Auxiliary head parameters are counted within the replacement
+
+
+PREPRINT
+11
+a  KITTI RGB · 0033
+Ground truth
+PhysVIO (Ours)
+VINS-Fusion
+ORB-SLAM3
+−300
+−200
+−100
+0
+100
+200
+300
+−150
+−100
+−50
+0
+50
+100
+150
+Principal direction 2 (m)
+b  KITTI RGB · 0034
+Ground truth
+PhysVIO (Ours)
+INF-VIO
+BotVIO (self-sup.)*
+−400
+−200
+0
+200
+400
+−300
+−200
+−100
+0
+100
+200
+300
+400
+Principal direction 2 (m)
+c  EuRoC RGB · MH_02_easy
+Ground truth
+PhysVIO (Ours)
+BotVIO (self-sup.)*
+VINet
+−8
+−6
+−4
+−2
+0
+2
+4
+6
+8
+Principal direction 1 (m)
+−2
+0
+2
+Principal direction 2 (m)
+d  EuRoC RGB · MH_01_easy
+Ground truth
+PhysVIO (Ours)
+BotVIO (self-sup.)*
+VINet
+−6
+−4
+−2
+0
+2
+4
+6
+8
+Principal direction 1 (m)
+−2
+0
+2
+Principal direction 2 (m)
+Fig. 3. RGB trajectory comparisons on held-out KITTI drives 0033/0034 (top) and EuRoC machine-hall sequences (bottom), projected onto the principal
+ground-truth plane and rigidly aligned for visualization only (table metrics are unaligned).
+TABLE II
+RGB TRAJECTORY ACCURACY ON OUTDOOR GROUND-DRIVING (KITTI) AND INDOOR 6-DOF AERIAL (EUROC MAV) BENCHMARKS UNDER CAUSAL
+ONLINE STREAMING.
+(a) KITTI RGB (Outdoor Ground Driving)
+Method
+Drive 0033 (val, 1.70 km)
+Drive 0034 (test, 5.05 km)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+Classical VIO
+VINS-Fusion
+10.9
+0.1075
+0.1948
+315.5
+0.3411
+0.1719
+ORB-SLAM3
+14.8
+0.1687
+0.1432
+76.3
+0.3060
+0.5214
+Learning-based VIO
+PhysVIO (Ours)
+6.6
+0.0681
+0.0965
+31.0
+0.0745
+0.1171
+VINet
+35.5
+0.2450
+0.0458
+57.1
+0.2253
+0.0458
+INF-VIO
+41.5
+0.2458
+0.0458
+77.1
+0.2305
+0.0458
+WormVIO
+47.1
+0.1671
+0.1833
+91.8
+0.1664
+0.1891
+VIFT
+95.1
+0.0582
+0.2349
+359.4
+0.0583
+0.2235
+DeepVIO
+118.5
+0.5711
+0.0047
+163.3
+0.5292
+0.0049
+BotVIO (self-sup.)∗
+26.7
+0.2146
+0.0656
+84.3
+0.2099
+0.0687
+(b) EuRoC MAV (Indoor 6-DoF Aerial Flight)
+Method
+MH 02 easy
+MH 01 easy
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+Classical VIO
+VINS-Fusion
+0.705
+0.0311
+0.7617
+0.336
+0.0226
+0.5900
+ORB-SLAM3
+0.917
+0.0405
+0.9711
+0.221
+0.0229
+0.5884
+Learning-based VIO
+PhysVIO (Ours)
+0.159
+0.0063
+0.0065
+0.218
+0.0069
+0.0080
+VINet
+1.434
+0.0095
+0.0047
+0.962
+0.0101
+0.0072
+INF-VIO
+4.309
+0.0497
+0.1203
+4.811
+0.0453
+0.1146
+WormVIO
+3.872
+0.0325
+0.2750
+3.427
+0.0319
+0.2578
+VIFT
+2.498
+0.0160
+0.1776
+1.806
+0.0155
+0.1776
+DeepVIO
+3.611
+0.0259
+1.6329
+4.617
+0.0243
+1.5699
+BotVIO (self-sup.)∗
+0.588
+0.0060
+0.0065
+0.579
+0.0064
+0.0080
+∗Self-supervised BotVIO uses post-hoc 7-DoF Sim(3) alignment. Offline ORB-SLAM3 post-run BA on EuRoC reaches 0.052 m (MH_02_easy) and 0.020 m (MH_01_easy).
+Bold marks the best value per column in each benchmark.
+budget. Mean adjacent-frame RPE uses δ = 1 (metres and
+degrees).
+Explicit navigation recurrence delivers clear gains in long-
+horizon accuracy. On drives 0033 and 0034, full (PhysVIO,
+Ours) achieves ATEs of 6.55 m and 31.02 m (matching Ta-
+ble II(a)), reducing accumulated position error by 62.7% and
+42.7% relative to latent (17.56 m and 54.13 m), and by 49.9%
+and 51.0% relative to latent aux (13.08 m and 63.27 m). Thus,
+auxiliary supervision on a latent state cannot match the benefit
+of propagating and conditioning on an explicit physical state.
+Local and global accuracy diverge across representations.
+Adding auxiliary losses to latent improves ATE by 25.5%
+on 0033 but degrades it by 16.9% on 0034, even though
+latent aux records the lowest single-step RPEt and RPEr on
+both drives. Conversely, full (PhysVIO, Ours) attains the lowest
+ATE despite higher local RPE, illustrating that trajectory-level
+
+
+PREPRINT
+12
+TABLE III
+CROSS-MODALITY RGB/THERMAL GENERALIZATION AND LOW-LIGHT ROBUSTNESS ON VIVID++ (DAY-TO-NIGHT) AND M2DGR (URBAN NIGHT).
+(a) VIVID++ (Day-to-Night Generalization)
+Method
+Input
+campus evening (val)
+campus night (test)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+VINS-Fusion / ORB-SLAM3
+RGB / thermal
+failure
+failure
+failure
+failure
+failure
+failure
+PhysVIO (Ours)
+RGB
+34.9
+0.1353
+0.1146
+75.6
+0.1176
+0.1146
+thermal
+30.5
+0.0919
+0.2063
+43.9
+0.0859
+0.1948
+VINet
+RGB
+60.7
+0.1374
+0.1432
+135.5
+0.1181
+0.1432
+thermal
+100.2
+0.1400
+0.1604
+87.2
+0.1198
+0.1604
+INF-VIO
+RGB
+173.1
+0.1410
+0.1662
+166.7
+0.1188
+0.1604
+thermal
+102.0
+0.1342
+0.1490
+86.7
+0.1113
+0.1490
+WormVIO
+RGB
+170.9
+0.0908
+0.2349
+210.5
+0.3928
+0.3896
+thermal
+114.3
+0.1255
+0.2979
+101.5
+0.1148
+0.2865
+VIFT
+RGB
+390.2
+0.0738
+0.2349
+191.1
+0.1345
+0.2922
+thermal
+416.3
+0.1040
+0.3151
+503.0
+0.1020
+0.3037
+DeepVIO
+RGB
+2548.0
+4.1738
+0.0049
+2003.0
+3.0406
+0.0048
+thermal
+3315.0
+3.4162
+0.0057
+3274.0
+3.3729
+0.0057
+BotVIO (self-sup.)∗
+RGB
+228.5
+0.1205
+0.4927
+226.0
+0.1176
+0.4985
+thermal
+216.2
+0.1082
+0.3094
+214.9
+0.0963
+0.3209
+(b) M2DGR (Low-Contrast Urban-Night Driving)
+Method
+Input
+street 08 (val)
+street 10 (test)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+VINS-Fusion / ORB-SLAM3
+RGB / thermal
+failure
+failure
+failure
+failure
+failure
+failure
+PhysVIO (Ours)
+RGB
+8.6
+0.1236
+0.1261
+12.2
+0.1983
+0.2521
+thermal
+13.8
+0.1404
+0.1203
+28.3
+0.1735
+0.3438
+VINet
+RGB
+29.7
+0.0642
+0.1432
+89.6
+0.0658
+0.1776
+thermal
+30.5
+0.0640
+0.1375
+70.9
+0.0657
+0.1662
+INF-VIO
+RGB
+34.7
+0.0614
+0.1891
+37.4
+0.0657
+0.2235
+thermal
+52.2
+0.0612
+0.2922
+71.5
+0.0655
+0.4011
+WormVIO
+RGB
+20.1
+0.0430
+0.3037
+41.5
+0.0745
+0.6704
+thermal
+34.3
+0.0502
+0.3667
+failure
+failure
+failure
+VIFT
+RGB
+16.8
+0.0609
+0.7277
+50.4
+0.0707
+0.8079
+thermal
+37.5
+0.0578
+0.8480
+76.2
+0.0730
+0.9397
+DeepVIO
+RGB
+28.8
+0.0582
+1.1803
+173.6
+0.1458
+0.0057
+thermal
+28.6
+0.0572
+1.7647
+178.8
+0.1417
+0.0057
+BotVIO (self-sup.)∗
+RGB
+36.5
+0.0708
+0.5157
+79.7
+0.0749
+1.6501
+thermal
+31.8
+0.0658
+0.6646
+64.5
+0.0714
+1.1173
+∗Self-supervised BotVIO uses post-hoc 7-DoF Sim(3) alignment. Both classical baselines (VINS-Fusion, ORB-SLAM3) fail across both RGB and thermal inputs on all four
+sequences. Bold marks the best value per column in each benchmark.
+TABLE IV
+PARAMETER-MATCHED ABLATIONS ON KITTI (DRIVES 0033 AND 0034): (A) EXPLICIT 12-D NAVIGATION RECURRENCE VS. LATENT-MEMORY VARIANTS,
+AND (B) 2 × 2 FACTORIAL PATHWAY ABLATION ISOLATING POSTERIOR-CONDITIONED INFERENCE (H1, SWITCH A) AND PHYSICAL PROPAGATION (H2,
+SWITCH B).
+Drive 0033 (val)
+2011 10 03 drive 0034 (test)
+Configuration
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+(a) Recurrent Representation and Auxiliary Supervision
+full (PhysVIO, Ours)
+6.55
+0.0681
+0.0965
+31.02
+0.0745
+0.1171
+latent
+17.56
+0.0703
+0.0481
+54.13
+0.0806
+0.0556
+latent aux
+13.08
+0.0390
+0.0453
+63.27
+0.0663
+0.0498
+(b) Navigation-State Pathway Factorial Ablation (Switch A / Switch B)
+A0B0
+61.98
+0.2035
+0.0808
+247.76
+0.2226
+0.0846
+A0B1
+64.00
+0.2113
+0.0819
+167.21
+0.2187
+0.0853
+A1B0
+56.61
+0.2055
+0.0812
+159.41
+0.2171
+0.0844
+A1B1 (full, PhysVIO)
+6.55
+0.0681
+0.0965
+31.02
+0.0745
+0.1171
+drift depends on how errors correlate over time rather than
+on average single-step magnitude alone. Tracing intermediate
+outputs from the same live forward pass (Table VI(a)) clarifies
+each stage’s role: precision-weighted fusion slashes single-
+branch ATEs (71.2–2901.6 m) to 13.8 m (0033) and 30.3 m
+(0034), and temporal refinement lowers local RPEt on both
+drives (0.0761 →0.0700 m on 0033; 0.0740 →0.0727 m,
+lowest of all stages, on 0034). On 0033, temporal refinement
+and navigation correction cut ATE further to 11.2 and 6.6 m (-
+52%), whereas on the 5.05 km drive 0034 navigation correction
+restores ATE from 31.8 to 31.0 m—within 0.7 m (0.014% of
+route length) of the passive ξf
+t readout, which itself is evaluated
+inside the active closed loop where temporal GRU features ht
+and refined translations tr
+t drive innovation gating and state
+updates (hence ξf
+t does not correspond to removing temporal
+refinement).
+E. Ablation of navigation-state pathways
+Showing that explicit state memory outperforms latent
+recurrence raises a deeper architectural question: how must the
+12-D posterior be coupled inside each recurrent transition? To
+directly test hypotheses H1 and H2 formulated in Section II-B
+and summarized in Table I, Table IV(b) conducts a parameter-
+matched 2 × 2 factorial ablation over posterior-conditioned
+inertial inference (Switch A, testing H1) and in-network
+analytical propagation with its propagated pose proposal
+(Switch B, testing H2) on KITTI drives 0033 and 0034. In
+A1, the preceding navigation posterior conditions the learned
+IMU head; in A0, a 12-D context is instead generated from the
+current 256-D IMU feature alone, with head width adjusted
+to preserve parameter count. In B1, the state advances via
+physical inertial propagation, supplying both the predicted
+state and the propagated pose proposal to the final pose head;
+
+
+PREPRINT
+13
+in B0, a 101 →64 →18 MLP jointly replaces physical state
+propagation and that propagated pose proposal with learned
+residual state and pose increments before the shared correction
+heads, with state-head width adjusted accordingly. All four
+variants retain the 12-D navigation state, temporal GRU, learned
+integration branch, and velocity/gravity feedback.
+Jointly enabling both pathways (A1B1, full PhysVIO)
+achieves the best ATE and RPEt among the four pathway
+configurations in Table IV(b) on both drives by a wide margin,
+confirming both H1 and H2. Disabling posterior-conditioned
+inertial inference while keeping analytical propagation intact
+(A0B1, analogous to open-loop decoupling of the learned net-
+work from the explicit state) degrades ATE from 6.55/31.02 m
+to 64.00/167.21 m—so restoring Switch A reduces ATE by
+89.8% (0033) and 81.4% (0034), confirming H1. Likewise,
+jointly replacing analytical state propagation and its propagated
+pose proposal with a parameter-matched MLP (A1B0) degrades
+ATE to 56.61/159.41 m—so restoring Switch B reduces ATE
+by 88.4% (0033) and 80.5% (0034), confirming H2—while
+A1B1 also attains the lowest local RPEt (0.0681/0.0745 m).
+Replacing both pathways (A0B0) pushes ATE to 61.98 m and
+247.76 m.
+The factorial design also reveals strong coupling between
+the two pathways. Under current-window conditioning (A0),
+restoring physical propagation and its pose proposal (A0B1 vs.
+A0B0) lowers ATE on 0034 (247.76 to 167.21 m) but slightly
+increases it on 0033 (61.98 to 64.00 m). Neither physical
+propagation (with its pose proposal) nor state-conditioned
+inertial inference alone recovers full-model accuracy, because
+the two pathways interact through the fused pose, temporal
+context, and navigation pose-correction head. Because B0
+jointly replaces physical state prediction and the propagated
+pose-proposal input, Table IV(b) attributes the B1 gain to this
+coupled physical-propagation pathway rather than separately
+isolating state transport from the pose-proposal input.
+F. Physical consistency of intermediate navigation states
+Because Switch A and Switch B operate in closed loop, a
+natural concern is whether the network achieves low final ATE
+by allowing internal physical states to drift while compensating
+across unconstrained output heads. Table V and Fig. 4 directly
+audit all four components of st across KITTI drives 0033
+(1.70 km) and 0034 (5.05 km) while evaluating closed-loop
+innovation gating (Section III-E) and the anchored naviga-
+tion configuration (Section III-D). Without either mechanism,
+internal navigation attitude drifts to 66.6◦/120.7◦and veloc-
+ity incurs 4.42–5.50 m/s error with bias saturation. Adding
+closed-loop innovation gating alone (+ closed-loop gating,
+w/o anchoring) repairs velocity (1.95/1.59 m/s) and gravity
+direction (3.91◦/3.46◦), but unconstrained rotation branches
+still let final orientation drift to 8.89◦/27.09◦and degrade ATE
+to 40.33/139.72 m. Combining gating with raw-gyro rotation
+anchoring (PhysVIO full, which also tightens the per-axis gyro-
+bias cap from 5.0 to 2.0 mrad/s) locks global attitude close
+to raw gyroscope integration (1.06◦vs. 1.30◦on 0033; 3.92◦
+vs. 3.73◦on 0034) and keeps internal navR at 1.09◦/6.19◦
+while preserving velocity (2.33/1.80 m/s) and gravity direction
+(3.98◦/3.50◦; magnitude 9.81 m/s2 is enforced architecturally
+by Pg), yielding the lowest ATE (6.55/31.02 m); notably,
+maxk |bg,k| stays at 33%–40% of its tighter cap versus 77%–
+88% without anchoring, indicating that the estimated biases
+remain well within the imposed bounds rather than persistently
+saturating at the clipping limits.
+Decomposing attitude and velocity-vector errors over dis-
+tance further clarifies these metrics: on the 5.05 km drive
+0034, PhysVIO bounds heading (yaw) RMS to 0.77◦(flat
+at 0.73◦–0.81◦across all five 1 km bins, versus 1.41◦growing
+to 2.04◦for raw gyroscope integration), whereas the 3.92◦total
+attitude RMS is dominated by pitch (3.12◦) and roll (2.25◦)
+tracking the raw gyroscope (2.80◦/2.04◦). Similarly, lateral
+and vertical body-frame velocity RMSEs remain 0.10–0.16 m/s,
+forward velocity RMSE is 2.33/1.78 m/s (overall 3D RMSE
+2.33/1.80 m/s), and segment-wise RMSE on 0034 shows no
+monotonic growth across halves (1.95 vs. 1.63 m/s). Estimated
+biases remain smoothly unsaturated (max |bg| ≤0.81 mrad/s,
+33–40% of the cap; mean ∥ba∥= 0.035–0.043 m/s2); however,
+non-saturation alone does not establish ground-truth online bias
+calibration: injecting synthetic constant (+0.5/ + 1.0 mrad/s)
+or ramp yaw-gyro offsets on 0033 without retraining shifts bg
+by < 10−3 mrad/s while ATE rises smoothly from 6.55 to
+13.34/24.67 m (10.96 m ramp). Full-model replay (Table VI(b))
+also verifies active, nonzero SO(3) updates on > 98.7% of
+frames at both refinement stages, staying strictly within 7.0%–
+8.2% and 5.1%–6.9% of the analytical bounds of Eqs. (14)
+and (18).
+G. Relative translation weighting
+We next examine the second limitation highlighted in
+Section I—visual dominance and weak inertial participation
+in conventional neural VIO—by inspecting how PhysVIO’s
+precision-weighted translation fusion (Eq. (12)) balances the
+two modalities across sensing regimes. Table VII summarizes
+the learned relative translation weights wvis
+t,j /(wvis
+t,j + wimu
+t,j + ϵ)
+(and complementary inertial weights) of the final PhysVIO
+model, which mix normalized visual and inertial translations
+prior to temporal and navigation refinement. On daylight
+KITTI drive 0034, the closed-loop anchored estimator assigns a
+balanced 60% visual and 40% inertial share, closely matching
+daylight EuRoC (54%/46%) and VIVID++ evening RGB
+(62%/38%). On VIVID++, the RGB visual share drops sharply
+from 62% in the evening to 19% at night as visual contrast
+degrades, shifting reliance onto the inertial branch. By contrast,
+thermal imagery maintains stable visual weighting across
+evening (40%) and night (48%), consistent with its stronger
+night-time trajectory accuracy. On M2DGR street_10, the
+estimator assigns 23% (RGB) and 15% (thermal) weight to
+vision and 77%/85% to the inertial branch. These statistics
+show that the adaptive weighting stage modulates sensor trust
+in response to modality and scene conditions before feeding
+the fused estimate into the recurrent state updates.
+H. Controlled IMU and visual degradation robustness
+While Table VII demonstrates active inertial participation
+under natural illumination shifts, a stronger test of genuine
+
+
+PREPRINT
+14
+TABLE V
+INTERNAL PHYSICAL-STATE FIDELITY AUDIT EVALUATING CLOSED-LOOP INNOVATION GATING AND THE ANCHORED NAVIGATION CONFIGURATION ON
+KITTI.
+Drive
+Model Variant
+ATE (m)
+Att. RMS (◦)
+navR (◦)
+navV (m/s)
+navG (◦)
+imuG (◦)
+maxk |bg,k| / ¯ba
+0033
+Raw gyro reference
+—
+1.30
+—
+—
+—
+—
+—
+w/o gating & gyro anchoring
+9.73
+—
+66.60
+5.50
+8.42
+—
+saturated
++ closed-loop gating (w/o anchoring)
+40.33
+8.89
+5.49
+1.95
+3.91
+4.11
+3.87 mrad/s / 0.036 m/s2
+PhysVIO (full: + gating + anchoring)
+6.55
+1.06
+1.09
+2.33
+3.98
+4.21
+0.66 mrad/s / 0.035 m/s2
+0034
+Raw gyro reference
+—
+3.73
+—
+—
+—
+—
+—
+w/o gating & gyro anchoring
+31.98
+—
+120.70
+4.42
+6.28
+—
+saturated
++ closed-loop gating (w/o anchoring)
+139.72
+27.09
+17.91
+1.59
+3.46
+3.58
+4.38 mrad/s / 0.041 m/s2
+PhysVIO (full: + gating + anchoring)
+31.02
+3.92
+6.19
+1.80
+3.50
+3.64
+0.81 mrad/s / 0.043 m/s2
+Att. RMS: full-sequence global attitude RMS; maxk |bg,k|: peak per-axis gyro-bias magnitude (cap 2.0 mrad/s full, 5.0 mrad/s w/o anchoring); ¯ba: mean accel-bias norm.
+Bold marks the best learned variant.
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+Speed (m/s)
+a  KITTI 0033 (1,583 frames, 1.70 km) — Body velocity vt
+Ground truth |v|
+PhysVIO |vt|
+0
+5
+10
+15
+b  KITTI 0034 (4,652 frames, 5.05 km) — Body velocity vt
+Ground truth |v|
+PhysVIO |vt|
+0
+2
+4
+6
+8
+10
+Angle error (°)
+c  Gravity component gt (direction error)
+imuG (RMS 4.21°)
+navG (RMS 3.98°)
+5° reference
+0
+2
+4
+6
+8
+d  Gravity component gt (direction error)
+imuG (RMS 3.64°)
+navG (RMS 3.50°)
+5° reference
+0
+200
+400
+600
+800
+1000
+1200
+1400
+1600
+Frame index
+0.0
+0.5
+1.0
+1.5
+2.0
+‖bg‖ (mrad/s)
+e  Inertial biases bg, t & ba, t (unsaturated)
+Gyro bias ‖bg‖ (mean 0.69 mrad/s)
+Accel bias ‖ba‖ (mean 0.035 m/s2)
+bg, max cap (2.0 mrad/s)
+0
+1000
+2000
+3000
+4000
+Frame index
+0.0
+0.5
+1.0
+1.5
+2.0
+f  Inertial biases bg, t & ba, t (unsaturated)
+Gyro bias ‖bg‖ (mean 0.71 mrad/s)
+Accel bias ‖ba‖ (mean 0.043 m/s2)
+bg, max cap (2.0 mrad/s)
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+0.00
+0.02
+0.04
+0.06
+0.08
+0.10
+‖ba‖ (m/s2)
+Fig. 4. Physical fidelity audit of st = [vt; gt; bg,t; ba,t] on KITTI 0033 (left) and 0034 (right). (a, b) Body speed ∥vt∥tracks ground truth across 5 km
+without monotonic drift. (c, d) Gravity direction error stays within 3.5◦–4.2◦RMS (magnitude 9.81 m/s2 enforced by Pg). (e, f) Gyroscope bias ∥bg,t∥2
+(maxk |bg,k| ≤0.81 mrad/s vs. 2.0 mrad/s cap) and accelerometer bias ∥ba,t∥2 evolve smoothly without saturation.
+sensor coupling is how the fixed estimator behaves when
+either modality is deliberately corrupted without retraining.
+Table VIII evaluates the fixed PhysVIO estimator alongside
+causal online ORB-SLAM3 (loop closure disabled) on KITTI
+drive 0033 under escalating IMU white noise and severe visual
+degradation. Under IMU noise, PhysVIO degrades smoothly
+and monotonically from a clean ATE of 6.55 m to 7.02 m
+(heavy), 7.73 m (very heavy), and 10.80 m (∆ATE +4.24 m)
+at the extreme setting (σa = 0.50 m/s2, σω = 0.0250 rad/s),
+with nearly invariant RPEt (0.0681 →0.0680 m) and mild
+RPEr growth (0.0965◦→0.1203◦); by contrast, ORB-SLAM3
+degrades from 14.84 m (99.9% coverage, 1,592/1,593 frames)
+to 72.68 m partial ATE (RPEt reaching 0.4172 m) even over its
+96.2% valid-pose subset (1,532/1,593 frames) at the extreme
+noise level, whereas PhysVIO maintains 100% tracking across
+all 1,583 valid synchronized IMU–image intervals (excluding
+10 boundary frames without full IMU-window coverage; ORB-
+SLAM3 runs on all 1,593 raw image intervals) at 10.80 m
+ATE. Under visual degradation, ORB-SLAM3 loses feature
+tracking under Gaussian blur (σ = 3.0; 25.9% valid coverage,
+226.4 m partial ATE) and fails at the first periodic camera
+blackout (frame 50). Conversely, PhysVIO maintains 100%
+continuous tracking with unchanged rotational RPE (0.0965◦)
+across blur (23.91 m ATE) and periodic 0.5 s / 1.0 s full-
+frame blackouts (19.90 m and 36.89 m ATE), demonstrating
+the resilience of explicit inertial state recurrence and raw-
+gyro rotation anchoring when visual cues momentarily vanish.
+Notably, the complementary behavior between parts (a) and (b)
+follows directly from physics: under zero-mean i.i.d. IMU white
+noise with clean daylight imagery, double-integrating even
+σa = 0.50 m/s2 over a 0.1 s interval induces sub-millimetre
+single-step displacement noise (≈0.9 mm) that is negligible
+relative to the visually anchored 6.8 cm translation baseline—so
+RPEt remains flat while gyro random walk drives RPEr and
+long-horizon ATE—whereas under visual degradation with
+clean IMU, gyro anchoring keeps RPEr invariant while RPEt
+rises as translation relies on inertial propagation.
+
+
+PREPRINT
+15
+TABLE VI
+INTERNAL STAGE-BY-STAGE DIAGNOSTICS OF THE COMPLETE PHYSVIO MODEL ON HELD-OUT KITTI DRIVES 0033 AND 0034: (A) INDEPENDENTLY
+ACCUMULATED BRANCH OUTPUTS AND SUCCESSIVE POSE UPDATES FROM A SINGLE FORWARD PASS; (B) STAGE-TO-STAGE BOUNDED SO(3) ROTATION
+CHANGES θ = ∥Log(R⊤
+ARB)∥(◦) CONFIRMING ACTIVE REFINEMENT STRICTLY WITHIN EQS. (14) AND (18).
+(a) Branch Outputs and Successive Pose Updates (Single Forward Pass)
+Output stage
+Drive 0033 (val)
+Drive 0034 (test)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ξphys
+t
+(Path A physics integration)
+374.0
+1.07
+0.0965
+631.1
+1.08
+0.1171
+ξvis
+t
+(visual branch)
+71.2
+0.0904
+0.1289
+451.2
+0.0939
+0.1369
+ξimu
+t
+(Path B learned IMU)
+989.8
+0.275
+0.6933
+2901.6
+0.226
+0.6532
+ξf
+t (precision-weighted fusion)
+13.8
+0.0761
+0.0965
+30.3
+0.0740
+0.1171
+ξr
+t (bounded temporal refinement)
+11.2
+0.0700
+0.0965
+31.8
+0.0727
+0.1171
+ˆξt (final navigation-corrected output)
+6.6
+0.0681
+0.0965
+31.0
+0.0745
+0.1171
+(b) Stage-to-Stage Bounded SO(3) Rotation Refinement Verification (◦)
+Drive / Stage pair
+Mean (◦)
+RMS (◦)
+Median (◦)
+P95 (◦)
+Max (◦)
+Active (> 10−6 rad)
+0033: Rimu
+t
+→Rr
+t (Eq. (14), cap 0.0180◦)
+0.000664
+0.000718
+0.000697
+0.001039
+0.001262
+99.2%
+0033: Rr
+t →ˆ
+Rt (Eq. (18), cap 0.0397◦)
+0.001218
+0.001297
+0.001384
+0.001749
+0.002020
+100.0%
+0034: Rimu
+t
+→Rr
+t (Eq. (14), cap 0.0183◦)
+0.000665
+0.000728
+0.000709
+0.001093
+0.001500
+98.7%
+0034: Rr
+t →ˆ
+Rt (Eq. (18), cap 0.0397◦)
+0.001317
+0.001379
+0.001352
+0.001981
+0.002758
+100.0%
+In (b), Rimu
+t
+= Rf
+t up to FP32 roundoff (≤9.3 × 10−7 ◦); caps follow Ωmax max ∆T and
+√
+3 lθ.
+TABLE VII
+ADAPTIVE VISUAL–INERTIAL TRANSLATION WEIGHTING ACROSS
+DAYLIGHT, NIGHT-TIME, AND THERMAL REGIMES.
+Dataset
+Input
+Sequence
+Visual (%)
+IMU (%)
+KITTI
+RGB
+0034
+60
+40
+EuRoC
+RGB
+MH 02/01 easy
+54
+46
+VIVID++
+thermal
+campus evening
+40
+60
+thermal
+campus night
+48
+52
+RGB
+campus evening
+62
+38
+RGB
+campus night
+19
+81
+M2DGR
+thermal
+street 10
+15
+85
+RGB
+street 10
+23
+77
+I. Held-out road-sequence evaluation on CS-VIO
+Moving beyond controlled synthetic perturbations to un-
+curated real-world driving, we collected the CS-VIO dataset
+on public city streets in Changsha, China, using a vehicle-
+mounted FLIR BFS-U3-13Y3C-C camera, MS2020 YJ-10
+IMU, and NovAtel CPT7 GNSS/INS reference (Fig. 5). Unlike
+curated benchmarks, CS-VIO captures dense multi-lane traffic,
+moving vehicles and pedestrians, stop-and-go intersections,
+abrupt speed changes, a tight hairpin U-turn, and strong
+illumination transitions—breaking static-scene rigidity and
+amplifying scale/yaw drift. Three local sequences (64,086
+images over ≈20.05 km; 32,041 stride-2 intervals) form the
+training split, while the strictly disjoint held-out CS-VIO-01
+test segment spans 9,000 images over 2.316 km and 449.96 s
+(4,500 sampled poses).
+Under the same unified protocol used across public bench-
+marks, all supervised learned methods start from the shared
+initial pose and are evaluated directly in the fixed geographic
+frame without post-hoc alignment or scaling. Self-supervised
+BotVIO is trained on CS-VIO under its native unsupervised
+objective (from official pretrained weights, without pose
+supervision) and evaluated with 7-DoF Sim(3) alignment (∗
+in Table IX). We report 3D, horizontal, and vertical position
+RMSE, endpoint error, and mean adjacent-pose RPEt / RPEr
+(◦) at ≈0.1 s intervals.
+As summarized in Table IX, the high-dynamic urban street
+environment exposes severe failure modes in competing learned
+baselines: stateless or latent-memory models (VINet, INF-
+VIO, VIFT, DeepVIO) accumulate 105–358 m of 3D drift
+as dynamic foreground traffic corrupts visual motion cues and
+errors compound over intersections and turns, while native
+self-supervised BotVIO suffers from photometric-consistency
+violations induced by moving vehicles and pedestrians, yielding
+88.50 m 3D RMSE even after 7-DoF Sim(3) scale and pose
+alignment. The strongest competing baseline on CS-VIO-01 is
+WormVIO at 50.75 m 3D RMSE (47.42 m horizontal, 18.08 m
+vertical, 71.18 m endpoint error). By contrast, PhysVIO’s ex-
+plicit closed-loop navigation dynamics, adaptive visual–inertial
+weighting, and raw-gyroscope rotation anchoring decouple
+inertial state evolution from dynamic visual clutter, achieving
+the best performance across every metric: 9.41 m 3D RMSE,
+9.15 m horizontal RMSE, 2.21 m vertical RMSE, 34.84 m
+endpoint error, 0.0219 m RPEt, and 0.02607◦RPEr—cutting
+3D RMSE by 81.5% relative to WormVIO and by 89.4%
+relative to Sim(3)-aligned self-supervised BotVIO. Figure 5(b)
+visually contrasts PhysVIO (Ours) against WormVIO along the
+2.316 km urban route and in the zoomed hairpin U-turn inset,
+where PhysVIO achieves a 2.93 m median 3D ATE—17.5×
+lower than WormVIO’s 51.41 m.
+We also evaluated VINS-Fusion and ORB-SLAM3 in
+monocular–inertial mode with loop closure disabled over all
+4,500 sampled frames. Both classical estimators struggled
+with the dynamic street traffic and variable urban motion,
+experiencing delayed initialization (first valid poses at 22.90 s
+and 25.49 s) and incomplete tracking coverage (94.9% and
+90.6% valid timestamps), with VINS-Fusion diverging late
+in the sequence and ORB-SLAM3 losing tracking before the
+end. Because neither produced an initial pose at the common
+reference frame and post-hoc alignment is disallowed, full-
+sequence absolute errors are reported as N/A, while their
+adjacent valid-pair RPEs are listed for reference.
+J. Model size, throughput, and lightweight edge deployment
+Finally, Section I argued that offloading SO(3) transport and
+inertial integration to explicit physical recurrence should reduce
+neural capacity requirements and enable practical onboard
+deployment. Table X verifies this systems-level advantage
+by comparing active parameter counts and steady-state FP32
+
+
+PREPRINT
+16
+TABLE VIII
+ROBUSTNESS TO CONTROLLED IMU WHITE NOISE, VISUAL BLUR, AND PERIODIC CAMERA BLACKOUTS ON KITTI 0033 WITHOUT RETRAINING.
+PhysVIO (Ours, 100% coverage)
+ORB-SLAM3 (causal online)
+Perturbation
+Level / Setting
+ATE (m)
+RPEt (m)
+RPEr (◦)
+ATE (m)
+RPEt (m)
+RPEr (◦)
+(a) Controlled IMU white-noise degradation (σa in m/s2, σω in rad/s)
+Clean
+(0, 0)
+6.55
+0.0681
+0.0965
+14.84
+0.1687
+0.1432
+Light
+(0.02, 0.0010)
+6.58
+0.0681
+0.0965
+18.36
+0.2500
+0.1547
+Medium
+(0.05, 0.0025)
+6.75
+0.0681
+0.0965
+15.43
+0.2020
+0.1547
+Heavy
+(0.10, 0.0050)
+7.02
+0.0681
+0.0965
+20.04
+0.2293
+0.1547
+Very heavy
+(0.20, 0.0100)
+7.73
+0.0680
+0.1031
+17.42
+0.2421
+0.1604
+Extreme
+(0.50, 0.0250)
+10.80
+0.0680
+0.1203
+72.68∗
+0.4172∗
+0.4698∗
+(b) Controlled visual degradation and periodic camera blackout
+Gaussian blur
+σ = 3.0 (all frames)
+23.91
+0.0913
+0.0965
+Fail†
+—
+—
+Short blackout (0.5 s)
+5 black frames / 100
+19.90
+0.1148
+0.0965
+Fail‡
+—
+—
+Long blackout (1.0 s)
+10 black frames / 100
+36.89
+0.1613
+0.0965
+Fail‡
+—
+—
+PhysVIO runs on all 1,583 valid synchronized IMU–image intervals (excluding 10 boundary frames without full IMU-window coverage); ORB-SLAM3 runs on all 1,593 raw image
+intervals. ∗Partial coverage (96.2%, 1,532/1,593). †Tracking loss (25.9%, 412/1,593; 226.4 m partial ATE). ‡Tracking loss at first blackout (frame 50, 3.1%).
+TABLE IX
+REAL-WORLD DYNAMIC URBAN DRIVING GENERALIZATION AND 3D ATE DISTRIBUTION ON THE SELF-COLLECTED CS-VIO-01 ROAD SEQUENCE
+(2.316 KM).
+Method
+Position RMSE (m)
+3D ATE Dist. (m)
+Endpoint (m)
+RPEt (m)
+RPEr (◦)
+3D
+Horiz.
+Vert.
+Median
+P95
+Classical VIO (native valid-pair diagnostics)
+VINS-Fusion
+N/A
+N/A
+N/A
+N/A
+N/A
+N/A
+51.0551†
+0.66266†
+ORB-SLAM3
+N/A
+N/A
+N/A
+N/A
+N/A
+N/A
+2.1620†
+0.17519†
+Learning-based VIO (common full sequence)
+PhysVIO (Ours)
+9.41
+9.15
+2.21
+2.93
+27.89
+34.84
+0.0219
+0.02607
+WormVIO
+50.75
+47.42
+18.08
+51.41
+70.26
+71.18
+0.0637
+0.06393
+BotVIO (self-sup.)∗
+88.50
+85.21
+23.90
+79.73
+146.68
+142.52
+0.7932
+0.21693
+DeepVIO
+105.10
+94.56
+45.87
+71.49
+250.87
+313.91
+0.0282
+0.06365
+VINet
+301.47
+297.16
+50.78
+254.33
+578.19
+665.71
+0.2268
+0.08051
+VIFT
+352.96
+247.27
+251.86
+354.03
+485.41
+409.74
+0.1712
+0.18980
+INF-VIO
+357.95
+313.61
+172.58
+271.29
+763.87
+955.20
+0.3615
+0.48681
+∗Self-supervised BotVIO uses 7-DoF Sim(3) alignment. †Classical RPEs cover valid adjacent pairs only; N/A denotes delayed initialization. Bold marks the best complete learned
+result.
+(a) Vehicle-mounted acquisition platform
+(b) Fixed-reference CS-VIO-01 trajectory
+Ground truth
+PhysVIO (Ours)
+WormVIO (2nd best)
+Zoomed U-turn detail
+Fig. 5. CS-VIO platform and held-out CS-VIO-01 route. (a) Vehicle rig (FLIR camera, MS2020 YJ-10 IMU, NovAtel CPT7 GNSS/INS). (b) Unaligned
+trajectories of PhysVIO (orange), WormVIO (magenta), and CPT7 ground truth (dashed cyan) over 2.316 km; the inset magnifies the hairpin U-turn (≈2.4 m
+vs. ≈57 m lateral drift). Full metrics in Table IX. Satellite imagery: Esri, Vantor, Earthstar Geographics, and the GIS User Community.
+throughput across both a desktop workstation and a power-
+constrained embedded computer (protocol in Section IV-B).
+PhysVIO uses 6,172,309 active parameters (6.17 M; 24.69 MB
+in FP32)—the smallest footprint among all compared learned
+VIO baselines. On an RTX 3090, standard PyTorch execution
+averages 19.52 ms/update (P95: 20.77 ms; 51.23 updates/s),
+while CUDA Graph capture cuts latency to 2.66 ms (P95:
+2.84 ms; 376.05 updates/s, 7.34× speedup). On an embedded
+NVIDIA Jetson AGX Orin operating in 30 W low-power
+mode (MODE_30W), CUDA Graph reduces PhysVIO latency
+from 68.06 ms to 16.80 ms (P95: 17.12 ms; 59.52 updates/s,
+4.05× speedup) in pure FP32 without quantization or prun-
+ing—outperforming recurrent/transformer baselines (BotVIO,
+DeepVIO, VIFT, WormVIO at 33.78–36.18 updates/s with
+
+
+PREPRINT
+17
+TABLE X
+MODEL PARAMETER FOOTPRINT AND FP32 REAL-TIME INFERENCE SPEED ON DESKTOP (RTX 3090) AND EMBEDDED EDGE (30 W JETSON AGX ORIN)
+PLATFORMS.
+RTX 3090 (FP32)
+Jetson AGX Orin (30 W, FP32)
+Method
+Input (H×W)
+Parameters
+Params (M)
+FPS
+Mean (ms)
+P95 (ms)
+FPS
+PhysVIO (Ours, before Graph)
+192×640
+6,172,309
+6.17
+51.23
+68.06
+68.36
+14.69
+PhysVIO (Ours, CUDA Graph)
+192×640
+6,172,309
+6.17
+376.05
+16.80
+17.12
+59.52
+BotVIO (self-sup.)
+192×640
+7,241,108
+7.24
+109.83
+28.97
+29.39
+34.52
+DeepVIO
+360×720
+7,745,920
+7.75
+255.28
+28.85
+29.35
+34.66
+VINet
+192×640
+14,793,942
+14.79
+494.36
+11.92
+12.14
+83.89
+INF-VIO
+192×640
+15,499,862
+15.50
+467.64
+12.40
+12.71
+80.64
+VIFT
+256×512
+35,663,814
+35.66
+184.06
+29.60
+30.63
+33.78
+WormVIO
+256×512
+48,396,112
+48.40
+298.16
+27.64
+27.87
+36.18
+1.17×–7.84× more parameters) by 1.65×–1.76×. Local single-
+pair convolutional baselines VINet and INF-VIO (profiled
+without recurrent state carryover) run at 83.89 and 80.64
+updates/s but require 2.4×–2.5× more parameters and incur
+substantially higher trajectory drift.
+V. DISCUSSION
+Elevating velocity, gravity, and inertial biases to explicit
+recurrent variables gives motion history a concrete physical
+role in both inertial inference and state evolution. Rather
+than forcing an opaque hidden vector to reconstruct SO(3)
+transport and integration from pose supervision alone, PhysVIO
+couples midpoint physical propagation with closed-loop ve-
+locity/gravity innovation gates and raw-gyroscope rotation
+anchoring. Separating raw gyroscope preintegration (Rimu
+t
+) and
+Path A feedback (ut, qt) from st enforces a clean timescale
+separation: anchoring orientation to raw gyro measurements
+suppresses multi-branch rotation cancellation and long-horizon
+yaw drift, while bg tracks slow inter-interval drift and isolated
+Path A feedback shields st from transient integration noise.
+The ablations and internal audits confirm that these mecha-
+nisms act synergistically. Explicit navigation recurrence cuts
+KITTI ATE by 42.7–62.7% over latent and 49.9–51.0% over
+latent aux (Table IV(a)), even though latent aux achieves
+lower single-step RPE—underscoring that long-horizon drift is
+governed by temporal error correlation rather than single-step
+regression error alone. Disabling either posterior-conditioned
+inertial inference (H1) or analytical propagation (H2) increases
+ATE by over 80% (Table IV(b)), while internal state audits
+(Table V, Fig. 4) confirm that gating bounds velocity (1.80–
+2.33 m/s) and gravity (3.50◦–3.98◦RMS) while raw-gyro
+anchoring keeps yaw RMS within 0.77◦–0.83◦across 5 km.
+Because bg is regularized without ground-truth bias supervision
+or synthetic step-bias augmentation, its non-saturation reflects
+stable bounded evolution rather than online calibration of large
+unmodeled step biases—an important direction for future work.
+Finally, PhysVIO provides a compact, constant-memory
+streaming interface (6.17 M parameters; 2.66 ms on RTX 3090
+and 16.80 ms on 30 W Jetson AGX Orin in FP32). While
+end-to-end robotic deployment additionally incurs sensor I/O,
+preprocessing, and host-to-device transfer overhead outside
+our network-only timing scope, the small compute footprint
+and consistent accuracy across driving, aerial, RGB/thermal,
+noise-degraded, and dynamic urban (CS-VIO) regimes make
+explicit physics-coupled recurrence well suited for onboard
+navigation. Note that BotVIO [12] differs in training objective,
+motion modules, and Sim(3) evaluation protocol; the reported
+numbers characterize each complete system under its respective
+protocol.
+VI. CONCLUSION
+We introduced PhysVIO, a compact recurrent visual–inertial
+odometry estimator that embeds explicit 12-D navigation
+dynamics directly inside every recurrent transition. Controlled
+KITTI ablations confirm that explicit physical state recur-
+rence—jointly combining posterior-conditioned inertial infer-
+ence and analytical midpoint propagation—substantially lowers
+long-horizon drift over parameter-matched latent-memory al-
+ternatives. Across ground-driving, aerial, RGB/thermal, degra-
+dation stress-test, and dynamic urban (CS-VIO) benchmarks,
+PhysVIO delivers state-of-the-art accuracy and real-time em-
+bedded FP32 throughput (376.05 updates/s on RTX 3090; 59.52
+updates/s on 30 W Jetson AGX Orin), establishing physics-
+coupled explicit recurrence as a principled foundation for
+learned VIO.
+DATA AND CODE AVAILABILITY
+Upon acceptance, we will publicly release the training,
+inference, and evaluation code, model configurations, trained
+weights, and our self-collected CS-VIO urban driving dataset to
+support full reproducibility. Public benchmark datasets remain
+available through their original providers under the applicable
+terms of use.
+0pt plus .5pt 0pt
+REFERENCES
+[1] C. Cadena, L. Carlone, H. Carrillo, Y. Latif, D. Scaramuzza, J. Neira,
+I. Reid, and J. J. Leonard, “Past, present, and future of simulta-
+neous localization and mapping: Toward the robust-perception age,”
+IEEE Trans. Robot., vol. 32, no. 6, pp. 1309–1332, 2016, doi:
+10.1109/tro.2016.2624754.
+[2] C. Forster, Z. Zhang, M. Gassner, M. Werlberger, and D. Scaramuzza,
+“SVO: Semidirect visual odometry for monocular and multicamera
+systems,” IEEE Trans. Robot., vol. 33, no. 2, pp. 249–265, 2017, doi:
+10.1109/tro.2016.2623335.
+[3] K. Sun, K. Mohta, B. Pfrommer, M. Watterson, S. Liu, Y. Mulgaonkar,
+C. J. Taylor, and V. Kumar, “Robust stereo visual inertial odometry for
+fast autonomous flight,” IEEE Robot. Autom. Lett., vol. 3, no. 2, pp.
+965–972, 2018, doi: 10.1109/lra.2018.2793349.
+[4] A. I. Mourikis and S. I. Roumeliotis, “A multi-state constraint Kalman
+filter for vision-aided inertial navigation,” in Proc. IEEE Int. Conf. Robot.
+Autom. (ICRA), 2007, pp. 3565–3572, doi: 10.1109/ROBOT.2007.364024.
+[5] S. Leutenegger, S. Lynen, M. Bosse, R. Siegwart, and P. Furgale,
+“Keyframe-based visual–inertial odometry using nonlinear optimiza-
+tion,” Int. J. Robot. Res., vol. 34, no. 3, pp. 314–334, 2015, doi:
+10.1177/0278364914554813.
+[6] T. Qin, P. Li, and S. Shen, “VINS-Mono: A robust and versatile monocular
+visual-inertial state estimator,” IEEE Trans. Robot., vol. 34, no. 4, pp.
+1004–1020, 2018, doi: 10.1109/tro.2018.2853729.
+
+
+PREPRINT
+18
+[7] C. Campos, R. Elvira, J. J. G. Rodriguez, J. M. M. Montiel, and J. D.
+Tardos, “ORB-SLAM3: An accurate open-source library for visual, visual-
+inertial, and multimap SLAM,” IEEE Trans. Robot., vol. 37, no. 6, pp.
+1874–1890, 2021, doi: 10.1109/tro.2021.3075644.
+[8] R. Clark, S. Wang, H. Wen, A. Markham, and N. Trigoni, “VINet:
+Visual-inertial odometry as a sequence-to-sequence learning prob-
+lem,” in Proc. AAAI Conf. Artif. Intell., 2017, pp. 3995–4001, doi:
+10.1609/aaai.v31i1.11215.
+[9] C. Chen, S. Rosa, Y. Miao, C. X. Lu, W. Wu, A. Markham, and N. Trigoni,
+“Selective sensor fusion for neural visual-inertial odometry,” in Proc.
+IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR), 2019, pp.
+10 542–10 551, doi: 10.1109/CVPR.2019.01079.
+[10] Y. Almalio˘glu, M. Turan, M. R. U. Saputra, P. P. B. de Gusm˜ao,
+A. Markham, and N. Trigoni, “SelfVIO: Self-supervised deep monocular
+visual–inertial odometry and depth estimation,” Neural Netw., vol. 150,
+pp. 119–136, 2022, doi: 10.1016/j.neunet.2022.03.005.
+[11] S. Wang, R. Clark, H. Wen, and N. Trigoni, “DeepVO: Towards end-to-
+end visual odometry with deep recurrent convolutional neural networks,”
+in Proc. IEEE Int. Conf. Robot. Autom. (ICRA), 2017, pp. 2043–2050,
+doi: 10.1109/ICRA.2017.7989236.
+[12] W. Wei, Y. Zhou, Y. Hu, Z. Li, S. Wang, X. Liu, and J. Li,
+“BotVIO: A lightweight transformer-based visual–inertial odometry for
+robotics,” IEEE Trans. Robot., vol. 41, pp. 3760–3778, 2025, doi:
+10.1109/TRO.2025.3577054.
+[13] C. Forster, L. Carlone, F. Dellaert, and D. Scaramuzza, “On-manifold
+preintegration for real-time visual–inertial odometry,” IEEE Trans. Robot.,
+vol. 33, no. 1, pp. 1–21, 2017, doi: 10.1109/tro.2016.2597321.
+[14] C. Chen, X. Lu, A. Markham, and N. Trigoni, “IONet: Learning to
+cure the curse of drift in inertial odometry,” in Proceedings of the AAAI
+Conference on Artificial Intelligence (AAAI), 2018, pp. 6468–6475, doi:
+10.48550/arXiv.1802.02209.
+[15] Y. B. Kurt, A. Akman, and A. A. Alatan, “Causal transformer for fusion
+and pose estimation in deep visual inertial odometry,” arXiv preprint
+arXiv:2409.08769, 2024, doi: 10.48550/arXiv.2409.08769.
+[16] J. Zheng, J. Zhao, M. Zhao, F. Zhang, X. Cheng, B. Lu, and H. Liu,
+“WormVIO: Deep visual-inertial odometry via hierarchical instinct-
+bias sensor fusion,” Inf. Fusion, vol. 137, 2027, art. no. 104614, doi:
+10.1016/j.inffus.2026.104614.
+[17] M. Yang, Y. Chen, and H.-S. Kim, “Efficient deep visual and inertial
+odometry with adaptive visual modality selection,” in Proceedings of the
+European Conference on Computer Vision (ECCV), 2022, pp. 233–250,
+doi: 10.48550/arXiv.2205.06187.
+[18] W. Liu, D. Caruso, E. Ilg, J. Dong, A. I. Mourikis, K. Daniilidis, V. Kumar,
+and J. Engel, “TLIO: Tight learned inertial odometry,” IEEE Robot. Autom.
+Lett., vol. 5, no. 4, pp. 5653–5660, 2020, doi: 10.1109/lra.2020.3007421.
+[19] R. Buchanan, V. Agrawal, M. Camurri, F. Dellaert, and M. Fallon,
+“Deep IMU bias inference for robust visual–inertial odometry with factor
+graphs,” IEEE Robot. Autom. Lett., vol. 8, no. 1, pp. 41–48, 2023, doi:
+10.1109/LRA.2022.3222956.
+[20] L. Han, Y. Lin, G. Du, and S. Lian, “DeepVIO: Self-supervised deep
+learning of monocular visual inertial odometry using 3D geometric
+constraints,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS),
+2019, pp. 6906–6913, doi: 10.1109/iros40897.2019.8968467.
+[21] V. Usenko, N. Demmel, D. Schubert, J. Stueckler, and D. Cre-
+mers, “Visual-inertial mapping with non-linear factor recovery,”
+IEEE Robot. Autom. Lett., vol. 5, no. 2, pp. 422–429, 2020, doi:
+10.1109/LRA.2019.2961227.
+[22] P. Geneva, K. Eckenhoff, W. Lee, Y. Yang, and G. Huang, “Open-
+VINS: A research platform for visual-inertial estimation,” in Proc.
+IEEE Int. Conf. Robot. Autom. (ICRA), 2020, pp. 4666–4672, doi:
+10.1109/icra40945.2020.9196524.
+[23] L. von Stumberg and D. Cremers, “DM-VIO: Delayed marginalization
+visual–inertial odometry,” IEEE Robot. Autom. Lett., vol. 7, no. 2, pp.
+1408–1415, 2022, doi: 10.1109/LRA.2021.3140129.
+[24] Z. Huai and G. Huang, “Robocentric visual-inertial odometry,” in Proc.
+IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS), 2018, pp. 6319–6326,
+doi: 10.1109/iros.2018.8593643.
+[25] P. van Goor and R. Mahony, “EqVIO: An equivariant filter for visual-
+inertial odometry,” IEEE Trans. Robot., vol. 39, no. 5, pp. 3567–3585,
+2023, doi: 10.1109/tro.2023.3289587.
+[26] Z. Huai and G. Huang, “A consistent parallel estimation framework for
+visual–inertial SLAM,” IEEE Trans. Robot., vol. 40, pp. 3734–3755,
+2024, doi: 10.1109/TRO.2024.3433868.
+[27] D. Zou, Y. Wu, L. Pei, H. Ling, and W. Yu, “StructVIO: Visual-
+inertial odometry with structural regularity of man-made environ-
+ments,” IEEE Trans. Robot., vol. 35, no. 4, pp. 999–1013, 2019, doi:
+10.1109/tro.2019.2915140.
+[28] W.
+Huang,
+H.
+Liu,
+and
+W.
+Wan,
+“An
+online
+initialization
+and
+self-calibration
+method
+for
+stereo
+visual-inertial
+odometry,”
+IEEE Trans. Robot., vol. 36, no. 4, pp. 1153–1170, 2020, doi:
+10.1109/tro.2019.2959161.
+[29] J. Huai, Y. Lin, Y. Zhuang, C. K. Toth, and D. Chen, “Observability
+analysis and keyframe-based filtering for visual inertial odometry with
+full self-calibration,” IEEE Trans. Robot., vol. 38, no. 5, pp. 3219–3237,
+2022, doi: 10.1109/tro.2022.3172474.
+[30] Y. Yang, P. Geneva, X. Zuo, and G. Huang, “Online self-calibration
+for visual-inertial navigation: Models, analysis, and degeneracy,”
+IEEE Trans. Robot., vol. 39, no. 5, pp. 3479–3498, 2023, doi:
+10.1109/tro.2023.3275878.
+[31] M. Brossard, S. Bonnabel, and A. Barrau, “Denoising IMU gyro-
+scopes with deep learning for open-loop attitude estimation,” IEEE
+Robot. Autom. Lett., vol. 5, no. 3, pp. 4796–4803, 2020, doi:
+10.1109/LRA.2020.3003256.
+[32] G. Cioffi, L. Bauersfeld, E. Kaufmann, and D. Scaramuzza, “Learned in-
+ertial odometry for autonomous drone racing,” IEEE Robot. Autom. Lett.,
+vol. 8, no. 5, pp. 2684–2691, 2023, doi: 10.1109/LRA.2023.3252342.
+[33] Y. Qiu, C. Xu, Y. Chen, S. Zhao, J. Geng, and S. Scherer, “AirIO:
+Learning inertial odometry with enhanced IMU feature observability,”
+IEEE Robot. Autom. Lett., vol. 10, no. 9, pp. 9368–9375, 2025, doi:
+10.1109/LRA.2025.3581130.
+[34] A. Samadzadeh and A. Nickabadi, “SRVIO: Super robust visual inertial
+odometry for dynamic environments and challenging loop-closure
+conditions,” IEEE Trans. Robot., vol. 39, no. 4, pp. 2878–2891, 2023,
+doi: 10.1109/tro.2023.3268591.
+[35] X. Lu, Y. Zhou, J. Mai, K. Dai, Y. Xu, and S. Shen, “Event-based
+visual–inertial state estimation for high-speed maneuvers,” IEEE Trans.
+Robot., vol. 41, pp. 4439–4458, 2025, doi: 10.1109/TRO.2025.3584544.
+[36] D. Wisth, M. Camurri, and M. Fallon, “VILENS: Visual, inertial, lidar,
+and leg odometry for all-terrain legged robots,” IEEE Trans. Robot.,
+vol. 39, no. 1, pp. 309–326, 2023, doi: 10.1109/tro.2022.3193788.
+[37] M. R. U. Saputra, P. P. B. de Gusmao, C. X. Lu, Y. Almalioglu,
+S. Rosa, C. Chen, J. Wahlstrom, W. Wang, A. Markham, and N. Trigoni,
+“DeepTIO: A deep thermal-inertial odometry with visual hallucination,”
+IEEE Robot. Autom. Lett., vol. 5, no. 2, pp. 1672–1679, 2020, doi:
+10.1109/lra.2020.2969170.
+[38] J. Lee, T. Ando, M. Shinozaki, T. Kitajima, Q. An, and A. Yamashita,
+“Self-TIO: Thermal–inertial odometry via self-supervised 16-bit feature
+extractor and tracker,” IEEE Robot. Autom. Lett., vol. 10, no. 2, pp.
+1003–1010, 2025, doi: 10.1109/LRA.2024.3518303.
+[39] A. Kendall and Y. Gal, “What uncertainties do we need in Bayesian
+deep learning for computer vision?” in Proc. Adv. Neural Inf. Process.
+Syst. (NeurIPS), 2017, pp. 5574–5584, doi: 10.48550/arXiv.1703.04977.
+[40] A. Kendall, Y. Gal, and R. Cipolla, “Multi-task learning using uncertainty
+to weigh losses for scene geometry and semantics,” in Proc. IEEE/CVF
+Conf. Comput. Vis. Pattern Recognit. (CVPR), 2018, pp. 7482–7491, doi:
+10.1109/CVPR.2018.00781.
+[41] T. D. Barfoot and P. T. Furgale, “Associating uncertainty with three-
+dimensional poses for use in estimation problems,” IEEE Trans. Robot.,
+vol. 30, no. 3, pp. 679–693, 2014, doi: 10.1109/tro.2014.2298059.
+[42] N. Zhang, F. Nex, G. Vosselman, and N. Kerle, “Lite-Mono: A lightweight
+CNN and transformer architecture for self-supervised monocular depth
+estimation,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit.
+(CVPR), 2023, pp. 18 537–18 546, doi: 10.1109/CVPR52729.2023.01778.
+[43] A. Geiger, P. Lenz, and R. Urtasun, “Are we ready for autonomous
+driving? The KITTI vision benchmark suite,” in Proc. IEEE Conf.
+Comput. Vis. Pattern Recognit. (CVPR), 2012, pp. 3354–3361, doi:
+10.1109/CVPR.2012.6248074.
+[44] M. Burri, J. Nikolic, P. Gohl, T. Schneider, J. Rehder, S. Omari,
+M. W. Achtelik, and R. Siegwart, “The EuRoC micro aerial vehicle
+datasets,” Int. J. Robot. Res., vol. 35, no. 10, pp. 1157–1163, 2016, doi:
+10.1177/0278364915620033.
+[45] A. J. Lee, Y. Cho, Y.-s. Shin, A. Kim, and H. Myung, “ViViD++: Vision
+for visibility dataset,” IEEE Robot. Autom. Lett., vol. 7, no. 3, pp. 6282–
+6289, 2022, doi: 10.1109/lra.2022.3168335.
+[46] J. Yin, A. Li, T. Li, W. Yu, and D. Zou, “M2DGR: A multi-sensor and
+multi-scenario SLAM dataset for ground robots,” IEEE Robot. Autom.
+Lett., vol. 7, no. 2, pp. 2266–2273, 2022, doi: 10.1109/lra.2021.3138527.
+[47] S. Zhang, J. Zhang, and D. Tao, “Information-theoretic odometry learning,”
+Int. J. Comput. Vis., vol. 130, no. 11, pp. 2553–2570, 2022, doi:
+10.1007/s11263-022-01659-9.
+[48] T. Qin, J. Pan, S. Cao, and S. Shen, “A general optimization-based
+framework for local odometry estimation with multiple sensors,” arXiv
+preprint arXiv:1901.03638, 2019, doi: 10.48550/arXiv.1901.03638.

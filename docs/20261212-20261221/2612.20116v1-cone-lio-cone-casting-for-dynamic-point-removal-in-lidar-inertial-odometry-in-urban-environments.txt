@@ -1,0 +1,1368 @@
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED NOVEMBER, 2026
+1
+Cone-LIO: Cone Casting for Dynamic Point
+Removal in LiDAR-Inertial Odometry in Urban
+Environments
+Yunfei Wan1, Jianheng Liu1, Chunran Zheng1, Jiarong Lin2 and Fu Zhang1
+Abstract—In this paper, we propose Cone-LIO, a LiDAR-
+Inertial Odometry (LIO) that is robust in dynamic urban environ-
+ments, where conventional systems based on the static-environment
+assumption often fail. We detect and remove dynamic points before
+pose estimation to stabilize the system. A point is dynamic if it lies
+in a voxel previously observed as free, and a voxel’s “free” status is
+determined by emitted LiDAR beams: if a LiDAR beam penetrates
+a voxel, we regard the voxel as free. We exploit the physical proper-
+ties of LiDAR beams (e.g., divergence angle), casting LiDAR beam
+cones (i.e., Cone Casting) to identify more free voxels than Ray
+Casting, thus detecting and deleting more dynamic points, enabling
+more robust pose estimation. To run Cone Casting in real-time,
+we propose a novel Splatting-Casting-Splatting method. It first
+splats LiDAR elliptical hits to a virtual image plane to obtain cone
+footprints, then casts rays into the map, marks traversed coarse
+voxels and finally splats fine voxels in the coarse voxels to the same
+virtual image plane. Voxels that project inside the cone footprints
+and lie in front of the hit are regarded as free in the current LiDAR
+scan. We further propose Cone Inflation (i.e., inflating the LiDAR
+hit region) to protect static points from being falsely removed as
+dynamic, by exploiting information from the cone’s geometry and
+the Voxel Map. Extensive experiments on three urban datasets with
+four LiDAR types show that Cone-LIO is among the most accurate
+of the compared LIO methods while running in real time. The code
+will be open-sourced at https://github.com/hku-mars/Cone-LIO.
+Index Terms—SLAM, Localization, Mapping
+I. INTRODUCTION
+O
+DOMETRY, the front end of simultaneous localization
+and mapping (SLAM) in robotics, provides the poses
+the rest of SLAM builds on. Recently, multi-modal sensor-
+fusion-based odometry is gaining attention. LiDAR-Inertial
+and LiDAR-Inertial-Visual odometry have been pushed toward
+complex scenes [1], [2] and UAV platforms [3]. State-of-the-
+art systems such as FAST-LIO2 [4] and FAST-LIVO2 [5]
+register every frame against a map under the static-world
+assumption, while the real world is dynamic. In dynamic
+environments, they indiscriminately incorporate information
+(e.g., LiDAR points or image patches) of dynamic objects into
+Manuscript received: July, 29, 2026; Revised October, 28, 2026; Accepted
+November, 21, 2026. This paper was recommended for publication by Editor
+Ayoung Kim upon evaluation of the Associate Editor and Reviewers comments.
+(Corresponding authors: Jiarong Lin; Fu Zhang.)
+1The authors are with the Mechatronics and Robotic Systems (MaRS)
+Laboratory, Department of Mechanical Engineering, The University of
+Hong Kong, Hong Kong SAR, China. alexwan@connect.hku.hk;
+jianheng@connect.hku.hk; zhengcr@connect.hku.hk;
+fuzhang@hku.hk
+2Jiarong Lin is with the Institute of Unmanned Systems, Beihang University,
+Beijing, China (e-mail: zivlin@buaa.edu.cn).
+Digital Object Identifier (DOI): see top of this page.
+Fig. 1.
+Cone-LIO on the “MongKok 1” sequence of HK-MEMS. (a) The
+environment. It is for visualization only. (b) Dynamic points detected and
+removed at the time of (a), in red. (c), (d) After traversing hundreds of meters
+in this extreme dynamic environment, Cone-LIO returns to its starting point
+(yellow circle) with a 4.6 cm start-to-end error.
+the map, contaminating incoming pose estimation, resulting in
+sub-optimal pose accuracy.
+To mitigate dynamic objects’ interference, image-domain
+methods use detection networks [6], epipolar geometry [7] or re-
+projection depth error [8], and LiDAR-domain methods use neu-
+ral networks [9], the occlusion principle [10] or Ray Casting.
+In the LiDAR domain, however, numerous dynamic object
+removal methods regard LiDAR beams as ideal rays, whereas
+real beams are cones. The ray approximation is acceptable at
+near range, but at longer distances cones cover significantly
+more space than rays, so ray-based methods overlook extensive
+free regions and remove too few dynamic points.
+In this work, we propose Cone-LIO, a LiDAR-Inertial
+Odometry built on the LiDAR-Inertial pipeline of FAST-LIVO2
+that robustly operates in dynamic environments. We regard
+LiDAR beams as cones and cast them to discover more free
+space missed by Ray Casting, thus identifying more dynamic
+points. Since measurement noise and pose error can cause static
+regions to be wrongly marked as free, we further propose Cone
+Inflation. In summary, our contributions are:
+1) An efficient Cone Casting method that brings cone-based
+free-space reasoning, previously used offline for change
+arXiv:2612.20116v1  [cs.RO]  12 Dec 2026
+
+
+2
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED NOVEMBER, 2026
+detection, into online odometry. It models LiDAR beams
+as cones to identify more free regions than Ray Casting,
+while maintaining real-time performance.
+2) A Cone Inflation method to protect static points from
+being falsely deleted as dynamic by inflating LiDAR hit
+areas based on the map’s and the cone’s geometry clues.
+3) A LiDAR-Inertial Odometry (LIO) system that is compat-
+ible with different types of LiDARs and operates robustly
+in dynamic urban environments, with accuracy among
+the state-of-the-art LIO methods.
+Since FAST-LIVO2 also fuses visual information, we further
+carry our removal to its visual pipeline as an extension
+(Sec. V-D). However, it brings no consistent accuracy gain,
+and is not among our contributions.
+II. RELATED WORK
+A. Learning-based Methods
+In the LiDAR domain, networks detect dynamic objects
+with learned bounding boxes, e.g., via VoxelNet [11], or
+segment moving points: MF-MOS [12] combines motion from
+residual maps with semantics from range images, CV-MOS
+[13] adds a bird’s-eye-view branch, StreamMOS [14] adds
+short- and long-term memory for time-consistent predictions,
+MapMOS [9] fuses the per-point predictions of a spatio-
+temporal Convolutional Neural Network (CNN) into volumetric
+beliefs against an accumulated local map, and MambaMOS
+[15] replaces its 4D CNN with a state space model. These
+methods require extensive data and training, and their inference
+time is a concern for online odometry; model-based methods
+are more efficient and training-free.
+B. Model-based Methods
+Dynamic-LIO [16] assumes dynamic objects are above the
+ground: it segments the ground, then finds dynamic points
+among the rest by point-label consistency and neighbor counts.
+STATIC-LIO [17] also segments the terrain first, then labels
+a non-ground point as dynamic when the share of its nearest
+neighbors that come from the current scan, rather than from a
+sliding-window static submap, exceeds a threshold. BTSA
+[18] calculates 4D (3D space + time) normals for points
+and couples dynamic point detection with pose estimation
+inside their novel dynamic-aware Iterative Closest Point (ICP).
+Fang et al. [19] segment objects in a curved-voxel occupancy
+descriptor and track their occupancy between consecutive scans
+to remove moving objects. Their descriptor is sensor-centered
+and compared between consecutive scans, whereas Occupancy
+Map is world-fixed and accumulates free and occupied evidence
+per voxel over all scans. Another category builds on the
+visibility principle, comparing the current scan against history:
+[20] compares the current scan with historical reference scans
+by error metrics, and RF-LIO [21] compares multi-resolution
+depth images of the submap and the scan. M-Detector [10]
+labels a point dynamic if it passes any of three occlusion tests
+(perpendicular, away and approaching motion). CC-MLS [22]
+couples a visibility-based moving-object removal module with
+LiDAR-inertial odometry in two passes, the second of which
+runs on the static points only.
+Casting-based methods cast rays from the sensor to the
+LiDAR points, regard the traversed region as free, and label
+incoming points in free regions as dynamic. DUFOMap [23]
+adopts this principle for dynamic point removal and Dynablox
+[24] applies it online and incrementally, while [25], [26] and
+[27] apply the same free-space reasoning to identify changes
+between scans. Notably, these three methods also regard LiDAR
+beams as cones instead of rays. Both [26] and [27] use a soft
+occupancy field to model a cone while [27] further proposes a
+bounding prism to clip the cone volume. [25] projects the cone
+on an equirectangular depth map, then uses a circular region on
+the map to approximate the cone’s footprint, regardless of the
+distortion between the equator and poles on that map. However,
+all three only compare pairs of scans offline. In contrast, we
+make cone-based free-space reasoning efficient enough for
+online use and incorporate the occupancy information into
+a persistent map, enabling dynamic point identification in an
+odometry system. Moreover, our method projects LiDAR cones
+onto a planar virtual image to obtain each footprint as an exact
+ellipse (unlike the approximation in [25]) with per-pixel depth,
+where cone’s emit direction and surface incidence only repa-
+rameterize the ellipse rather than distorting it. Built on the same
+casting principle, our Cone Casting recognizes substantially
+more free regions than Ray Casting (e.g., DUFOMap).
+III. PRELIMINARIES
+Fig. 2. Coverage Distance and Coverage Percentage. (a) At the Coverage
+Distance d, the beam’s conical span equals the voxel edge length r; red: voxels
+covered by Cone Casting but missed by Ray Casting. (b) A more general case.
+TABLE I
+RAY CASTING UNDER-SAMPLES THE VOXELS SWEPT BY CONE CASTING
+ACROSS COMMON LIDARS
+LiDAR Model
+Beam Divergence (◦)
+Coverage Distance (m)
+Coverage Percentage
+Livox AVIA
+0.03◦(H) × 0.28◦(V )
+20.462
+30.733%
+Velodyne HDL-32E
+0.18◦(H) × 0.07◦(V )
+31.830
+32.743%
+Ouster OS2-128
+0.09◦(H) × 0.09◦(V )
+63.661
+42.839%
+Beam Divergence: the divergence angle of a LiDAR beam. The horizontal (H) and vertical (V) divergence
+angles may differ for anisotropic LiDAR beams.
+Coverage Distance: the distance at which the beam’s lateral diameter reaches one voxel edge length r.
+Here, r is 0.1 m, the casting distance (beam length) is 100 m.
+To show why LiDAR beams must be modeled as cones rather
+than rays, we take the beam divergence angles of common
+LiDARs from their datasheets and compute two measures.
+The Coverage Distance is the distance at which the beam’s
+lateral diameter reaches one voxel edge length r (Fig. 2(a)).
+For an anisotropic beam, we use the larger divergence angle to
+calculate the distance. The Coverage Percentage is the number
+of voxels traversed by Ray Casting divided by the number of
+voxels covered by Cone Casting. For Ray Casting, we use the
+3D Digital Differential Analyzer (3D-DDA) [28] algorithm. For
+Cone Casting, we use an offline Monte-Carlo based method:
+in each trial, we uniformly sample the LiDAR position and
+
+
+WAN et al.: CONE-LIO: CONE CASTING FOR DYNAMIC POINT REMOVAL IN LIO IN URBAN ENVIRONMENTS
+3
+beam direction and count the voxels traversed by the ray; for
+the cone, we examine every voxel in its axis-aligned bounding
+box (AABB) and regard it as covered if it intersects the cone,
+i.e., once any point sampled in it with a step s (s ≪r) falls
+inside the cone. This intersection test is too heavy for online
+use; our online method (Sec. IV-A) tests voxel centers instead,
+trading some coverage for real-time performance. The Coverage
+Percentage depends on r: it approaches 100% when r is much
+larger than the beam’s conical span and falls toward zero as r
+approaches zero. Table I uses r = 0.1 m, the resolution of our
+Occupancy Map.
+Table I shows that Ray Casting misses a non-negligible share
+of the voxels even for the smallest beam divergence (Ouster
+OS2-128), so modeling beams as cones is crucial.
+IV. SPLATTING-CASTING-SPLATTING FOR REAL-TIME
+CONE CASTING
+A. Overview
+Approximating a cone by Ray Casting along several direc-
+tions within it leaves angular gaps between the rays, which
+miss voxels the cone intersects. We instead test the voxels in
+space. Testing one voxel center against one cone is analytic and
+fast, but a scan has thousands of cones and millions of voxels,
+and comparing every voxel with every cone has a prohibitive
+O(n × m) complexity (for n voxels and m cones), which is
+infeasible online.
+Fig. 3. The proposed Splatting-Casting-Splatting Cone Casting. A LiDAR
+beam cone hits a surface in the “Hit Disk”, which is first splatted to a virtual
+image plane as a footprint. Since the Hit Disk may be tilted, the depth of
+each footprint pixel can be different and is saved. Then a ray cast along the
+cone’s center axis marks the coarse voxels it intersects, and all the fine voxels
+in coarse voxels are splatted to the image plane. A fine voxel whose footprint
+overlaps or lies in the Hit Disk’s footprint, with a depth smaller than the
+pixel’s, is free in the current scan.
+To speed this up, we use the occlusion relationship between
+the LiDAR hits and voxels (Fig. 3). A cone hitting a plane
+leaves an elliptical footprint, the “Hit Disk”, and the free voxels
+in the cone lie between the Hit Disk and the LiDAR origin.
+Splatted onto a virtual image plane whose camera center is the
+LiDAR origin, a free voxel’s footprint therefore lies within or
+overlaps a Hit Disk’s footprint. We call the set of all Hit Disk
+footprints on the virtual image plane (for one LiDAR scan) the
+Footprint Map. Therefore, the computational complexity of one
+voxel’s in-cone test is reduced from O(m) (for m cones) to
+O(1), because we only need a single look-up into the Footprint
+Map at the voxel’s projected footprint to test whether it lies
+within or overlaps the Hit Disks’ footprint. We sacrifice some
+accuracy by projecting only each voxel’s center, which keeps
+the test real-time. To further improve efficiency, we adopt a
+coarse-to-fine strategy that quickly rules out voxels in invalid
+regions, so that most of the splatted voxels lie inside cones.
+B. First Splatting for Footprint Map Generation
+We regard a Hit Disk as an ellipse in LiDAR space and
+splat it via the pinhole camera model to a virtual image plane
+to obtain its footprint. If the virtual camera’s center is not on
+the ellipse’s plane, the projected footprint does not degenerate
+to a line; it is a nondegenerate conic. Moreover, in the real
+world the Hit Disk is always in front of the LiDAR origin, so
+this conic is an ellipse rather than a hyperbola or parabola. For
+a 360-degree LiDAR, we replace the single image plane with
+a cubemap, i.e., six square virtual image planes forming the
+faces of a cube. Each face is a pinhole image plane, so every
+footprint remains an exact ellipse on the plane via camera
+projection; a panoramic (e.g., equirectangular) image would
+distort the footprints, increasingly toward its poles.
+We obtain the projected ellipse’s parameters by solving the
+camera projection equation, then traverse the pixels around
+its center and add to the Footprint Map those that satisfy the
+ellipse’s equation. Since Hit Disks are generally tilted with
+respect to the viewing ray, each pixel in a footprint has a
+different depth; we therefore also compute and store a depth
+value for each pixel in the Footprint Map. Where footprints
+overlap, e.g., at a depth discontinuity, the pixel keeps the largest
+depth, which preserves the free space swept by the farther beam.
+The voxels hit on the nearer surface are still recorded and are
+not marked free in that scan.
+C. Casting for Coarse Voxel Selection
+Even with the O(1) lookup, splatting every voxel in the
+scan’s AABB is costly, and only few of them lie inside the
+sparse cones: for a 360-degree LiDAR with 50 m hits in every
+direction and a 10 m high AABB, the Occupancy Map’s 0.1 m
+resolution gives 108 voxels. We therefore first perform Ray
+Casting via 3D-DDA on coarse voxels, marking the traversed
+ones. Since a cone is wider than its axis, at each 3D-DDA
+step, we also mark neighboring coarse voxels according to
+the cone’s cross-sectional radius at that depth. Then we splat
+only the fine voxels within the marked coarse voxels, which
+significantly reduces the number of voxels to splat.
+D. Second Splatting for In-cone Test
+We splat each fine voxel’s center onto the virtual image
+plane. The voxel is free if its pixel falls within a footprint and
+its depth is smaller than the footprint depth stored at that pixel.
+However, a cone thinner than a voxel holds almost no voxel
+center, especially when the voxel is near the LiDAR origin.
+So this test finds little below the Coverage Distance. There we
+mark free space by Ray Casting (3D-DDA) along the beam
+axis instead, and apply the center test beyond that distance. On
+the beams of Table I, this test marks 23.8%, 47.0% and 36.6%
+(AVIA, HDL-32E, OS2-128) of the voxels that the offline Cone
+Casting covers and Ray Casting misses. The share is lowest for
+the AVIA, whose beam is thinner than a voxel along one axis
+over the whole range (0.03◦gives a 5.2 cm width at 100 m).
+
+
+4
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED NOVEMBER, 2026
+V. PROPOSED CONE-LIO
+Fig. 4. System overview of Cone-LIO. The proposed modules are highlighted
+in red. The camera branch is the visual extension of Sec. V-D, active only in
+LIVO mode.
+A. System Overview
+As illustrated in Fig. 4, Cone-LIO is built upon the LiDAR-
+Inertial pipeline of FAST-LIVO2. We maintain its original
+architecture and reuse the Error-state Iterated Kalman Filter
+(ESIKF), the Voxel Map and the LiDAR Update. To support
+our Cone Casting, we introduce an Occupancy Map into our
+system. For every incoming LiDAR scan, the Dynamic LiDAR
+Point Filter looks up the Occupancy Map, removes the points
+in free voxels, and feeds the remaining points into the ESIKF
+for the LiDAR Update. In the meantime, the Occupancy Map is
+updated from the complete LiDAR scan, before dynamic-point
+removal, via the Cone Casting method in Section IV.
+B. Map Structure
+The Occupancy Map, kept beside FAST-LIVO2’s Voxel Map,
+follows the standard formulation (e.g., [29], [30], [23]): each
+voxel n holds a log-odds occupancy value L(n). This value is
+updated by incoming LiDAR scans: the free voxels identified
+by Cone Casting are incremented by lfree (i.e., free logit), while
+hit voxels by lhit (i.e., hit logit). The final logit of each voxel
+in the Occupancy Map is:
+L(n) = nhit · lhit + nfree · lfree
+(1)
+where nhit and nfree are the number of times the voxel is
+marked as hit and free, respectively. nfree is not counted per
+cone: overlapping cones in one scan mark a voxel as free
+only once. Then, a clamping strategy is applied to L(n) to
+prevent over-confidence, and the occupancy state of each voxel
+is decided by the thresholds:
+L’(n) = min(max(L(n), τmin), τmax)
+(2)
+occ(n) =
+⎧
+⎨
+⎩
+free
+if L’(n) ≤τfree
+occupied
+if L’(n) ≥τocc
+unknown
+otherwise
+(3)
+where τmin and τmax are the minimum and maximum bounds,
+and τfree and τocc are the free and occupied thresholds.
+We use the complete, unfiltered scan on purpose to update
+free and occupied evidence, since each beam’s cone and hit
+are valid measurements whether or not the point is dynamic.
+Under our occupancy settings (hit/miss probabilities of 0.8/0.25
+and occupied/free thresholds of 0.8/0.2), a voxel with saturated
+free-space evidence (i.e., at the clamped free occupancy log-
+odds) requires nine consecutive hit observations to become
+occupied. Since moving pedestrians typically occupy a given
+voxel only briefly, such sustained hits are unlikely, reducing
+the risk of falsely marking free space as occupied.
+Fig. 5a. The perspective view of a LiDAR cone hitting a plane. P is the hit
+point, C is the center of the Hit Disk. Ideally, we assume it is an ellipse. N
+and F are the major vertices of the ellipse. M is one of the minor vertices.
+The inflated region is in red, which is determined by the cone’s divergence
+angle α, grazing angle θ and the distance ∥OP∥between the hit and the
+LiDAR.
+Fig. 5b. The side view of a LiDAR cone hitting a plane. The back-off distance
+dback is determined by the grazing angle θ, the cone’s divergence angle α
+and the extruding distance e.
+C. Cone Inflation
+In Ray Casting methods, previous work (e.g., [23]) inflates
+the hit regions along the ray direction, providing a conservative
+strategy to prevent voxels from being overly marked as free due
+to measurement noise and pose errors. This protection matters
+more in online odometry: if static voxels are incorrectly marked
+as free, subsequent LiDAR points falling within them may be
+removed as dynamic points, leaving fewer reliable constraints
+for the ESIKF and degrading subsequent pose estimates. When
+these inaccurate poses are used for casting in later frames, more
+voxels may be incorrectly marked as free, further destabilizing
+the system. We extend this strategy to Cone Casting and couple
+it with the map structure for more accurate inflation. We inflate
+the cone’s volume along the Hit Disk’s normal, reusing the
+normals the Voxel Map already maintains; the inflated region
+is red in Fig. 5a. For anisotropic LiDAR cones, we only use
+the larger divergence angle to provide a conservative inflation
+and simplify the calculation.
+We calculate the AABB of this inflation volume, then traverse
+the voxels in this AABB to check if they intersect the volume.
+If so, we mark them as hit and update their logit. The AABB
+is extruded from the hit surface in its normal direction by a
+distance e, encompassing the elliptical Hit Disk. It also covers
+the back-off area, as shown in Fig. 5b. So its size is
+(2a + dback) × 2b × e,
+(4)
+where a and b are the semi-major and semi-minor axes of the
+Hit Disk.
+We take the LiDAR position as the origin O, with θ the
+grazing angle between the beam axis OP and the surface,
+α the beam’s half divergence angle, and Q the foot of the
+perpendicular from O to the surface. The major axis NF lies
+in the plane of Hit Disk, the cone’s near and far edges meet
+the surface at angles θ + α and θ −α, respectively:
+a = ∥QF∥−∥QN∥
+2
+= (
+∥OQ∥
+tan (θ −α) −
+∥OQ∥
+tan (θ + α)) · 1
+2
+(5)
+For b = ∥CM∥, note that the hit point P is not the center
+of the ellipse unless θ = 90◦; the center is the midpoint C of
+NF. Let u be the unit vector from O to P. The minor vertex
+M lies on the cone, so OM · u = ∥OM∥cos α; and CM
+is perpendicular to both u and OC, so OM · u = OC · u
+
+
+WAN et al.: CONE-LIO: CONE CASTING FOR DYNAMIC POINT REMOVAL IN LIO IN URBAN ENVIRONMENTS
+5
+and ∥OM∥2 = ∥OC∥2 + b2. Combining these with OC =
+(ON + OF)/2 gives
+b =
+√︁
+∥ON∥· ∥OF∥· sin α.
+(6)
+At the height e, the near edge ON lies a distance dback before
+N:
+dback =
+e
+tan(θ + α).
+(7)
+Near grazing incidence, a grows without bound as θ →α and
+dback becomes large as well. We therefore inflate the hit by a
+sphere of radius ∥OP∥tan α + e instead when sin θ < 0.02
+or the Voxel Map has no normal at the hit.
+D. Extension to Visual Fusion
+FAST-LIVO2 also fuses camera information through its
+Visual Update (LIVO mode). We carry the removal cues over
+to the visual pipeline to mitigate dynamic interference. We
+detect humans, a common class of potentially dynamic objects,
+with an off-the-shelf detector (e.g., YOLO [31]) and track and
+stabilize their bounding boxes across frames with a Kalman
+Filter-based tracker (e.g., SORT [32]). We do not remove
+vehicles by class, because parked vehicles are common, static
+and provide valid constraints; moving vehicles are left to Cone
+Casting, which is class-agnostic. The LiDAR points projected
+into each box are clustered by spatial proximity, seeded from
+the point nearest the box center, which separates the object’s
+points from the background in the box; the cluster is removed
+before pose estimation.
+For Visual Map Point (VMP) filtering: (1) an existing VMP
+is neither extracted nor updated from the Voxel Map when its
+image patch overlaps any bounding box; (2) no new VMP is
+created when it lies in a free voxel of the Occupancy Map.
+VI. EXPERIMENTS
+Our method is evaluated on three datasets with different
+LiDAR types and platforms, summarized in Table II.
+TABLE II
+COMPARISON OF LIDAR TYPES, HARDWARE SETTINGS AND
+ENVIRONMENTS IN TESTED DATASETS.
+Dataset
+LiDAR
+Hardware Setting
+Environment
+Description
+Sequence
+Duration(s)
+Time
+Interval(s)
+UrbanNav
+Velodyne HDL-32E
+Mounted on Car
+Urban Canyon
+Busy Traffic
+Dense Pedestrians
+Medium
+255
+145 - 400
+Harsh 1
+390
+570 - 960
+Harsh 2
+1293
+1020 - 2313
+Deep 1
+473
+408 - 881
+Deep 2
+470
+920 - 1390
+HeLiPR
+Livox AVIA
+Ouster2-128
+Mounted on Car
+Highway
+Busy Traffic
+Sparse Pedestrians
+RiverSide05
+765
+90 - 855
+KAIST05
+1012
+235 - 1247
+Bridge02
+2497
+64 - 2561
+HK-MEMS
+Ouster1-32
+Handheld
+Sidewalk
+Busy Traffic
+Extreme Pedestrians
+MongKok 1
+384
+0 - 384
+MongKok 2
+554
+0 - 554
+HungHom 1
+346
+0 - 346
+HungHom 2
+151
+0 - 151
+A. Dataset Description
+UrbanNav [1] is a car-borne dataset for localization in
+urban canyons. We use its three most dynamically challenging
+sequences (“Medium”, “Harsh”, “Deep”), which traverse busy
+traffic (e.g., side-by-side driving or oncoming vehicles) and
+crowded pedestrians. Since the dynamic disturbances are
+unevenly distributed, we select the most challenging segments
+within the sequences. Table III also reports the three complete
+sequences.
+TABLE III
+TRANSLATIONAL ERRORS (METERS) OF THE COMPARED METHODS
+Seq.
+LIO-
+SAM
+FAST-
+LIO2
+FAST-LIVO2 Dynamic-
+LIO
+BTSA
+Fang
+et al.
+STATIC-
+LIO
+CC-
+MLS
+Ours
+LIO
+LIVO
+LIO
+LIVO
+UrbanNav
+Med
+2.668
+2.272
+2.203
+2.205
+2.907
+3.543
+1.880
+1.964
+1.867
+1.980
+1.748
+H1
+2.267
+3.183
+1.981
+1.906
+2.928
+2.425
+2.030
+1.521
+2.036
+1.859
+1.616
+H2
+×
+2.878
+2.735
+2.207
+1.854
+3.407
+2.114
+2.752
+1.828
+2.093
+2.067
+D1
+2.728
+3.064
+4.209
+4.302
+4.464
+4.914
+3.239
+1.013
+3.230
+3.452
+3.261
+D2
+2.009
+1.995
+1.757
+1.793
+3.153
+2.147
+2.289
+3.305
+2.807
+1.408
+1.797
+Complete sequences:
+Med
+7.163 10.168 6.414
+5.871
+×
+6.156
+7.042
+5.268
+7.137
+4.475 10.825
+H
+3.491
+7.910
+3.279
+3.415
+4.042
+2.984
+2.791
+5.242
+4.498
+2.424
+5.165
+D
+10.236 7.441
+6.303 20.331
+7.302
+6.028
+7.103
+10.315
+7.622
+6.059
+7.939
+HeLiPR
+R5(A)
+-
+64.243 36.781
+-
+×
+×
+13.256 10.369 17.508 18.810
+-
+R5(O)
+×
+4.932
+4.606
+-
+×
+7.821
+5.440
+4.527
+5.180
+4.259
+-
+K5(A)
+-
+3.821
+3.616
+-
+×
+13.732 4.050
+3.494
+3.112
+2.909
+-
+K5(O)
+×
+1.946
+1.554
+-
+×
+2.070
+1.540
+1.644
+1.460
+1.533
+-
+B2(A)
+-
+65.124 31.303
+-
+×
+43.263 68.239 13.203 33.159 29.121
+-
+B2(O)
+×
+10.701 13.801
+-
+×
+21.576 11.350 10.775 11.106 12.233
+-
+HK-MEMS
+HH1
+4.009
+0.298
+0.289
+-
+0.294
+0.354
+0.256
+0.258
+0.276
+0.291
+-
+HH2
+×
+3.202
+3.148
+-
+3.219
+3.212
+3.146
+3.145
+3.145
+3.145
+-
+Start-to-end error (m):
+MK1
+10.862 3.229
+0.273
+-
+×
+0.118
+2.348
+0.855
+1.783
+0.046
+-
+MK2
+×
+6.121
+3.381
+-
+×
+5.985
+3.175
+2.407
+0.710
+2.812
+-
+1 “×”: total failure; “-”: not compatible. Bold, underline: best, second-best per row; ties share
+the mark.
+2 Med: Medium; Hi, Di, HHi, MKi: Harsh i, Deep i, HungHom i, MongKok i; R5, K5, B2:
+RiverSide05, KAIST05, Bridge02; (A), (O): AVIA, Ouster. MK1 and MK2 use start-to-end
+error; others report the ATE RMSE via evo [35]. “Complete sequences”: the whole Medium,
+Harsh and Deep sequences.
+3 CC-MLS runs in its two-pass mode, with its backend disabled.
+HeLiPR [2] is also car-borne, with an Ouster OS2-128
+and a Livox AVIA LiDAR, in long-distance, busy driving
+with fewer pedestrians but more aggressive vehicles than
+UrbanNav. We evaluate its most dynamically challenging
+sequences (“Bridge02”, “KAIST05”, “RiverSide05”), each from
+the initial stationary period for IMU initialization. “Bridge02”
+and “RiverSide05” repeat laps around the same route, but we
+only use the first lap, because for all tested methods the first-
+lap drift already causes map layering (vertical map offset on
+revisit), corrupting subsequent pose estimation.
+HK-MEMS [33] is a handheld platform whose camera ex-
+trinsics are inaccurate, as its authors confirmed to us, so images
+are only for visualization. It also provides a RoboSense M1
+LiDAR, which among the baselines only FAST-LIO2 supports,
+so we use its Ouster OS1-32. We exclude its driving sequences
+(covered by UrbanNav and HeLiPR) and “HungHom 3”, whose
+only ground truths are routes on satellite maps, too coarse for
+evaluation; the remaining walking sequences have GPS ground
+truth or, as each returns to its start, a start-to-end error. In
+“MongKok 1” and “MongKok 2” the collector pushes through
+crowds in shopping areas where moving forward is sometimes
+impossible, whereas “HungHom 1” and “HungHom 2” are
+mild, with sparse pedestrians. Sequence “MongKok 3” is
+omitted because all methods, including ours, fail at the same
+location: the entrance tunnel from the ground to the subway,
+where tunnel degeneracy combines with pedestrian occlusion.
+For the camera ablation (Table V) we add M3DGR [34]
+Dynamic03 and Dynamic04.
+B. Benchmark Experiments
+Since our core contribution, the Cone Casting, operates in
+the LiDAR domain, we benchmark primarily against state-of-
+the-art LIO methods (including LIO mode of baseline FAST-
+LIVO2). The visual extension is evaluated only on UrbanNav
+and M3DGR; HeLiPR has no camera, and HK-MEMS’s camera
+extrinsics are inaccurate. The benchmarking methods are: LIO-
+
+
+6
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED NOVEMBER, 2026
+TABLE IV
+ABLATION OF THE DYNAMIC POINT REMOVAL MODULE IN LIO MODE
+(NOTATION AS IN TABLE III)
+Seq.
+MapMOS
+Ray Casting
+w/o Cone Infl.
+Cone Casting (Ours)
+UrbanNav
+Med
+2.296
+2.047
+1.824
+1.980
+H1
+1.910
+1.883
+2.017
+1.859
+H2
+2.198
+1.868
+1.834
+2.093
+D1
+4.218
+3.572
+3.031
+3.452
+D2
+1.708
+1.402
+1.057
+1.408
+HeLiPR
+R5(A)
+20.228
+×
+×
+18.810
+R5(O)
+4.956
+10.432
+12.832
+4.259
+K5(A)
+3.497
+3.526
+14.696
+2.909
+K5(O)
+2.025
+4.741
+7.700
+1.533
+B2(A)
+38.147
+28.774
+×
+29.121
+B2(O)
+14.947
+12.323
+10.575
+12.233
+HK-MEMS
+HH1
+0.289
+0.298
+0.352
+0.291
+HH2
+3.145
+3.148
+3.152
+3.145
+Start-to-end error (m):
+MK1
+0.239
+0.364
+0.394
+0.046
+MK2
+3.534
+3.486
+1.689
+2.812
+SAM [36]; FAST-LIO2 [4]; FAST-LIVO2; Dynamic-LIO [16],
+BTSA [18], Fang et al. [19], STATIC-LIO [17], and CC-
+MLS [22]. For LIO-SAM, its loop-closure module is removed.
+Parameters that can be shared across the methods (e.g., IMU
+covariance, bias) are kept consistent and remain unchanged
+across all sequences within each dataset.
+The settings of our own modules are: virtual image resolution:
+4096 × 4096 pixels per cubemap face; Occupancy Map voxel
+r = 0.1 m and coarse block 0.8 m; lidar cone angle α is
+extracted from each datasheet and rounded up: 0.2◦× 0.08◦
+(HDL-32E), 0.1◦× 0.1◦(OS2-128), 0.03◦× 0.28◦(AVIA)
+and 0.2◦×0.2◦(OS1-32); hit/miss probabilities 0.7/0.3 (HDL-
+32E), 0.8/0.3 (OS2-128, AVIA) and 0.8/0.25 (OS1-32), whose
+log-odds are lhit and lfree; τocc and τfree at probabilities 0.8
+and 0.2; τmax/τmin = +3.5/ −10.6; e = 0.1 m; the detector
+YOLO11x [31] on the person class only, confidence 0.4, NMS
+IoU 0.45. Table III reports the root mean squared error (RMSE)
+of the absolute trajectory error (ATE).
+C. Experiment Results
+Our method is the best or second best on 12 of 18 sequences.
+In the most extreme case “MongKok 1”, our method returns
+to the starting point with a start-to-end error of 0.046 m, while
+the second best reaches 0.118 m, more than twice ours.
+Against FAST-LIVO2 in the same LIO mode, our method
+is more accurate on 17 of the 18 sequences (the exception
+“HungHom 1”: 0.291 against 0.289 m), which suggests that
+the gain comes from the dynamic point removal. The only ex-
+ceptions are “HungHom 1” and “HungHom 2”: the difference
+in RMSE across all methods is small, because the dynamic
+disturbances there are sparse and the collector mostly walks in
+a straight line. There, the static-world assumption still largely
+holds, so the baseline methods perform well and any kind of
+dynamic removal brings limited benefit.
+D. Ablation Study
+We evaluate four configurations, all four share an identical
+LIO pipeline and the only difference is in the dynamic point
+removal module: “Ray Casting”: Ray Casting-based dynamic
+point removal; “w/o Cone Infl.”: Cone Casting-based dynamic
+point removal but without Cone Inflation; “Cone Casting”:
+TABLE V
+ABLATION OF THE CAMERA AND THE DETECTOR (ATE RMSE, M)
+Mode
+Cone
+Casting
+Detector
+UrbanNav
+M3DGR [34]
+Med
+H1
+H2
+D1
+D2
+Dyn03
+Dyn04
+LIO
+2.288
+1.883
+2.484
+3.881
+1.657
+0.253
+0.437
+✓
+2.091
+1.912
+2.419
+3.643
+1.328
+0.240
+0.210
+LIVO
+2.362
+1.897
+7.026
+5.577
+2.371
+0.263
+0.589
+✓
+2.350
+103.192
+2.485
+5.611
+1.569
+0.234
+0.357
+✓
+2.128
+2.071
+3.298
+3.663
+1.341
+0.235
+0.390
+✓
+✓
+1.914
+2.410
+3.671
+3.474
+1.397
+0.231
+0.394
+1 Our system with its modules switched. Cone Casting: the occupancy map and its
+LiDAR and map-point filters; detector: YOLO and SORT masks, which also remove
+the LiDAR clusters they seed. Bold, underline: best, second-best.
+Cone Casting-based dynamic point removal and Cone Inflation;
+“MapMOS”: MapMOS as the removal module. MapMOS
+represents the learning-based methods because it is LiDAR-
+type agnostic, unlike [12], [13], [14], and registers scans with
+its internal KISS-ICP [37], whereas [12], [13], [14], [15] need
+ground-truth poses, which would leak ground truth into the
+odometry evaluation. It runs far from real time (∼2 Hz) and
+serves only as a reference for dynamic point removal.
+Fig. 6 compares the removal qualitatively. According to
+the quantitative results in Table IV, the Ray Casting method
+produces comparable results in some moderately dynamic
+sequences (e.g., “Harsh 2” and “Deep 2”), but in highly
+dynamic sequences (e.g., “MongKok 1”, “MongKok 2”, and
+the HeLiPR sequences), its performance degrades because it
+fails to remove enough dynamic points. On “MongKok 1” both
+partial variants are even worse than FAST-LIVO2 while the full
+method reaches the lowest error: Ray Casting leaves pedestrian
+points in the scan, and “w/o Cone Infl.” decimates pedestrian,
+ground and wall points (Fig. 6); in a crowd that already hides
+Fig. 6. Qualitative comparison of dynamic point removal. Removed points
+are in red. In “MongKok 1”, “Cone Casting” removes more pedestrian points
+than “Ray Casting” and “MapMOS” (yellow box) and, unlike “w/o Cone
+Infl.”, keeps the static ground and walls (red & yellow box). In “Harsh 1” and
+“Bridge02”: “Ray Casting” and “MapMOS” fail to remove enough points on
+the vehicles, leaving ghost trails. “MapMOS” also produces false removals
+in “Bridge02” (green box), and “w/o Cone Infl.” removes nearly all ground
+and wall points (red boxes); “Cone Casting” keeps the static points while
+removing the dynamic ones.
+
+
+WAN et al.: CONE-LIO: CONE CASTING FOR DYNAMIC POINT REMOVAL IN LIO IN URBAN ENVIRONMENTS
+7
+much of the static scene, such incomplete or indiscriminate
+removal can cost more than it gains.
+The “w/o Cone Infl.” achieves the lowest error in some
+sequences (e.g., “Deep 2”, “MongKok 2”), but severely de-
+grades in others (e.g., some sequences in HeLiPR). This
+suggests that aggressive filtering helps when the geometry
+is rich, but hurts when the geometry is sparse. Sequences
+that benefit are medium-to-low-speed moving scenarios in
+urban canyons, where buildings provide abundant geometric
+features, so enough noiseless points may survive the aggressive
+filtering. On HeLiPR, by contrast, fast highway driving in open,
+geometrically sparse surroundings leaves the system reliant
+on few constraints, so the aggressive deletion makes it fail or
+degrade on five of the six sequences. Therefore, Cone Inflation
+trades some peak accuracy for robustness, keeping the system
+stable on every sequence in Table IV.
+In terms of the visual extension, according to Table III and
+Table V, bringing the visual part does not introduce consistent
+improvement. On the complete UrbanNav sequences, LIVO
+mode is less accurate than LIO mode. It is also less repeatable:
+over ten runs of rows 2 and 6 of Table V, the standard deviation
+is at most 0.13 m in LIO mode and 4.74 m in LIVO mode. We
+therefore claim no accuracy gain from the visual extension;
+the claims of this paper stay in the LIO’s scope, where Cone
+Casting and Cone Inflation take effect.
+E. Point-level Evaluation
+Table VI measures the removal apart from odometry on
+the DynamicMap benchmark [38], with ground-truth poses for
+every method, against Removert [39], ERASOR [40], OctoMap,
+DUFOMap, Dynablox, MapMOS and the removal modules of
+Fang et al. [19], STATIC-LIO [17], and CC-MLS [22]. We
+follow the metrics in [38], using Static Accuracy (SA), Dynamic
+Accuracy (DA) and Associated Accuracy (AA) to measure the
+removal quality. In both online and offline methods, Ours has
+the best or second best AA on every sequence, not counting
+MapMOS on KITTI 00 and 05, which are in its training set.
+Fig. 7(a) separates our components: without Cone Inflation,
+Cone Casting removes the most dynamic points but also more
+static ones, making the AA lower; with it, AA is the highest
+of the three arms on every sequence; (b)–(d) vary the beam
+angle, e and the voxel size one at a time.
+Fig. 8 tests the coupling between pose and map by adding
+Gaussian noise to every estimated pose before Cone Casting
+carves the Occupancy Map. Although this noise is independent
+from scan to scan, unlike the odometry’s own error, it is
+a reasonable setting for testing the robustness of the whole
+system to pose error. At the point level, the noise mainly costs
+static points: the share of static points wrongly removed grows
+monotonically with increasing noise σt (translation) and σr
+(rotation), while dynamic points are still removed. In odometry,
+the error barely changes up to 5 cm, but starts to deteriorate at
+10 cm, and all methods fail at 20 cm. The pose error the system
+tolerates is therefore set by the estimator, not by the carving, but
+the instability of the “w/o Cone Infl.” can be revealed as its ATE
+grows faster than the others at 10 cm. The inflation distance e is
+a fixed constant, letting it grow with the noise (dashed) removes
+fewer static points at large noise, but also fewer dynamic ones.
+TABLE VI
+DYNAMIC POINT REMOVAL ON THE DYNAMICMAP BENCHMARK [38] (%)
+Method
+KITTI 00
+KITTI 05
+Argoverse 2
+Semi-indoor
+SA↑DA↑AA↑SA↑DA↑AA↑SA↑DA↑AA↑SA↑DA↑AA↑
+Offline
+Removert
+99.44 41.53 64.26 99.42 22.28 47.06 98.97 31.16 55.53 99.87 17.28 41.54
+ERASOR
+66.71 98.54 81.07 69.40 99.06 82.92 77.49 99.18 87.67 80.03 79.64 79.83
+OctoMap
+68.05 99.69 82.37 66.28 99.24 81.10 69.04 97.50 82.04 78.99 89.96 84.30
+DUFOMap
+97.96 98.72 98.34 97.30 96.80 97.05 96.67 88.90 92.70 99.64 83.00 90.94
+Fang et al.
+99.94 77.40 87.95 99.95 32.93 57.37 99.98 27.29 52.24 99.99 3.20 17.88
+Ours
+96.92 97.79 97.36 97.71 98.67 98.19 84.21 97.35 90.54 91.44 86.15 88.76
+Online
+DUFOMap
+98.38 91.42 94.84 97.74 70.55 83.04 98.88 72.34 84.58 99.98 31.58 56.19
+Dynablox
+96.76 90.68 93.67 97.80 88.68 93.13 97.85 90.52 94.11 97.64 40.10 62.57
+CC-MLS
+99.56 15.27 38.99 99.53 11.49 33.82 99.81 13.82 37.15 99.94 1.78 13.33
+STATIC-LIO 84.26 76.22 80.14 78.42 59.04 68.05 87.75 76.94 82.17 98.20 32.61 56.59
+MapMOS†
+99.99 91.05 95.42 99.91 93.78 96.79 99.96 86.46 92.96 99.99 17.82 42.22
+Ours
+96.24 94.48 95.35 94.92 87.41 91.09 95.72 95.00 95.36 95.91 49.21 68.70
+1 Bold, underline: best, second-best AA within each block.
+2 All methods receive the benchmark’s scans in order, each with its ground-truth pose;
+where a method needs timestamps, we generate them at the scan rate.
+3 Online: methods label each scan as it arrives, without later scans. Offline: methods
+may use all scans before labeling. Ours offline labels each scan after the final map is
+accumulated.
+4 Removert, ERASOR, OctoMap, DUFOMap and Dynablox use the benchmark’s configura-
+tions. Fang et al. is its released offline removal module. STATIC-LIO and CC-MLS are
+their removal modules alone. These three use their authors’ parameters, one set for all
+sensors, no baseline was tuned by us.
+† MapMOS uses its released weights in its “Volumetric Belief, No Delay” mode. KITTI 00
+and 05 are in its training set, so it is not ranked there.
+Ray
+Casting
+w/o
+infl.
+w/o
+normals
+Ours
+(a) Variant
+60
+70
+80
+90
+100
+Online AA (%)
+0.5 0.8 1
+1.4
+1.8
+2.2
+(b) α (×)
+0.05 0.1 0.15 0.2
+(c) e (m)
+0.1
+0.2
+0.3
+(d) Voxel (m)
+KITTI 00 (HDL-64E)
+KITTI 05 (HDL-64E)
+Argoverse 2 (VLP-32C)
+Semi-indoor (VLP-16)
+Fig. 7. Point-level ablation (a) and sensitivity (b)–(d) on the DynamicMap
+benchmark [38]. α: the multiple of the lidar beam divergence angle (e.g., 1.0:
+the angle from datasheet); e: the inflation distance along the ray; voxel: the
+Occupancy Map voxel size.
+0
+2
+5
+10 20 40
+σt (cm)
+0
+20
+40
+60
+80
+(a) Static false removal (%)
+0
+2
+5
+10 20 40
+σt (cm)
+60
+70
+80
+90
+100
+(b) Dynamic recall (%)
+0
+2
+5
+10
+20
+40
+σt (cm)
+1
+2
+3
+failed
+(c) ATE, Deep_2 (m)
+Ours
+Ours, e = 0.15 m + σt
+w/o Cone Infl.
+Ray Casting
+FAST-LIVO2
+Fig. 8.
+Gaussian noise on every estimated pose at five levels, each a pair
+(σt, σr) = (2 cm, 0.05◦), (5 cm, 0.1◦), (10 cm, 0.2◦), (20 cm, 0.4◦), (40 cm,
+0.8◦); the axes show σt, and σr grows with it. (a)–(b) On the four sequences
+of Table VI: the share of static points wrongly removed (a) and of dynamic
+points removed (b), counted over all scans of a sequence and averaged over
+the four sequences. (c) ATE on UrbanNav Deep 2 in LIO mode.
+F. Runtime Analysis
+Fig. 9 breaks down the per-frame cost of our system on a
+Ryzen 9 5900XT CPU and an RTX 4090 GPU, averaged per
+dataset: 53.3 ms on UrbanNav in LIVO mode (21.0 ms in LIO
+mode), 8.9 ms on HK-MEMS, 34.7 ms on HeLiPR AVIA and
+81.2 ms on HeLiPR OS2-128. Cone Casting runs on the GPU
+concurrently with LIO threads on the CPU.
+VII. CONCLUSION
+This paper proposes Cone-LIO, an LIO system that operates
+robustly in dynamic urban environments. Its Splatting-Casting-
+
+
+8
+IEEE ROBOTICS AND AUTOMATION LETTERS. PREPRINT VERSION. ACCEPTED NOVEMBER, 2026
+Fig. 9.
+Average per-frame runtime of our system in LIO mode, and on
+UrbanNav in LIVO mode. Cone Casting integrates the previous scan until the
+current scan is ready for Dynamic Point Removal. Its red number is the job’s
+whole time per scan in its own thread; its bar is aligned with the main thread
+but not drawn to scale. The job runs between scans, so only the wait adds to
+the frame. The detector runs in its own thread.
+Splatting Cone Casting identifies more dynamic points than
+Ray Casting while maintaining real-time performance, and
+its Cone Inflation prevents the over-deletion of static points
+under noise and pose errors, keeping the system stable. The
+quantitative results show that our method is among the most
+accurate of the compared methods and applies to different
+LiDAR types and platforms in urban environments.
+A limitation of Cone Casting is penetrable structure such as
+vegetation. A beam’s cone can be partly blocked by leaves and
+still return a measurement from the background, which our
+Hit Disk cannot represent. Falsely identified free space in such
+scenarios may lead to over-deletion of static foliage points.
+Xiao et al. [27] handle such scenarios with a point-to-triangle
+distance check, and an equivalent complement to Cone Casting
+is left for future work.
+Moreover, the ablation suggests that aggressive filtering also
+removes static but noisy points, yielding cleaner constraints
+and better accuracy, while deleting valid static points risks
+collapse; investigating this systematically may further improve
+odometry in dynamic environments.
+REFERENCES
+[1] L.-T. Hsu et al., “Hong kong urbannav: An open-source multisensory dataset
+for benchmarking urban navigation algorithms,” NAVIGATION, J. Inst. Navig.,
+vol. 70, no. 4, 2023.
+[2] M. Jung et al., “Helipr: Heterogeneous lidar dataset for inter-lidar place
+recognition under spatiotemporal variations,” Int. J. Robot. Res., vol. 43, no. 12,
+p. 1867–1883, Oct. 2024.
+[3] J. Li et al., “AEOS: Active Environment-aware Optimal Scanning Control for
+UAV LiDAR-Inertial Odometry in Complex Scenes,” ISPRS J. Photogramm.
+Remote Sens., vol. 232, pp. 476–491, 2026.
+[4] W. Xu et al., “Fast-lio2: Fast direct lidar-inertial odometry,” IEEE Trans. Robot.,
+vol. 38, no. 4, pp. 2053–2073, 2022.
+[5] C. Zheng et al., “Fast-livo2: Fast, direct lidar–inertial–visual odometry,” IEEE
+Trans. Robot., vol. 41, pp. 326–346, 2025.
+[6] J. Liu et al., “Rgb-d inertial odometry for a resource-restricted robot in dynamic
+environments,” IEEE Robot. Autom. Lett., vol. 7, no. 4, pp. 9573–9580, 2022.
+[7] C. Yu et al., “Ds-slam: A semantic visual slam towards dynamic environments,”
+in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS), 2018, p. 1168–1174.
+[8] B. Bescos et al., “Dynaslam: Tracking, mapping, and inpainting in dynamic
+scenes,” IEEE Robot. Autom. Lett., vol. 3, no. 4, pp. 4076–4083, 2018.
+[9] B. Mersch et al., “Building Volumetric Beliefs for Dynamic Environments
+Exploiting Map-Based Moving Object Segmentation,” IEEE Robot. Autom.
+Lett., vol. 8, no. 8, pp. 5180–5187, 2023.
+[10] H. Wu et al., “Moving event detection from lidar point streams,” Nat. Commun.,
+vol. 15, no. 1, p. 345, Jan 2024.
+[11] S. K. NT, C. H. Singh, and P. Rajalakshmi, “Lidar based real time fast object
+detection and tracking on uav using voxelnet,” in Proc. Int. Conf. Robot. Autom.
+Sci. (ICRAS), 2025, pp. 1–6.
+[12] J. Cheng et al., “Mf-mos: A motion-focused model for moving object
+segmentation,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA), 2024, pp. 12 499–
+12 505.
+[13] X. Tang et al., “Cv-mos: A cross-view model for motion segmentation,” IEEE
+Trans. Instrum. Meas., vol. 73, pp. 1–10, 2024.
+[14] Z. Li et al., “Streammos: Streaming moving object segmentation with multi-
+view perception and dual-span memory,” IEEE Robot. Autom. Lett., vol. 10,
+no. 2, pp. 1146–1153, 2025.
+[15] K. Zeng et al., “Mambamos: Lidar-based 3d moving object segmentation with
+motion-aware state space model,” in Proc. ACM Int. Conf. Multimedia (MM),
+2024.
+[16] Z. Yuan et al., “Lidar-inertial odometry in dynamic driving scenarios using
+label consistency detection,” arXiv preprint arXiv:2407.03590, 2024.
+[17] X. Duan et al., “STATIC-LIO: A sliding window and terrain-assisted dynamic
+points removal LiDAR Inertial Odometry,” Inf. Fusion, vol. 121, p. 103132,
+2025.
+[18] Z. Chen et al., “Breaking the static assumption: A dynamic-aware lio framework
+via spatio-temporal normal analysis,” IEEE Robot. Autom. Lett., vol. 10, no. 12,
+pp. 12 636–12 643, 2025.
+[19] Y. Fang et al., “Segmented Curved-Voxel Occupancy Descriptor for Dynamic-
+Aware LiDAR Odometry and Mapping,” IEEE Trans. Geosci. Remote Sens.,
+vol. 62, pp. 1–16, 2024.
+[20] D. Yoon, T. Tang, and T. Barfoot, “Mapless online detection of dynamic objects
+in 3d lidar,” in Proc. Conf. Comput. Robot Vis. (CRV), 2019, pp. 113–120.
+[21] C. Qian et al., “Rf-lio: Removal-first tightly-coupled lidar inertial odometry
+in high dynamic environments,” Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst.
+(IROS), pp. 4421–4428, 2021.
+[22] S. Wang et al., “Clean and consistent MLS point clouds from the start: Moving-
+object removal coupled with LIDAR-inertial odometry for urban scenes,” ISPRS
+J. Photogramm. Remote Sens., vol. 238, pp. 775–793, 2026.
+[23] D. Duberg et al., “DUFOMap: Efficient dynamic awareness mapping,” IEEE
+Robot. Autom. Lett., vol. 9, no. 6, pp. 1–8, 2024.
+[24] L. Schmid et al., “Dynablox: Real-time detection of diverse dynamic objects
+in complex environments,” IEEE Robot. Autom. Lett., vol. 8, no. 10, pp. 6259–
+6266, 2023.
+[25] J. P. Underwood et al., “Explicit 3d change detection using ray-tracing in
+spherical coordinates,” in Proc. IEEE Int. Conf. Robot. Autom. (ICRA), 2013,
+pp. 4735–4741.
+[26] W. Xiao, B. Vallet, and N. Paparoditis, “Change detection in 3d point clouds
+acquired by a mobile mapping system,” ISPRS Ann. Photogramm. Remote Sens.
+Spatial Inf. Sci., vol. II-5/W2, pp. 331–336, 10 2013.
+[27] W. Xiao et al., “Street environment change detection from mobile laser scanning
+point clouds,” ISPRS J. Photogramm. Remote Sens., vol. 107, pp. 38–49, 2015,
+multitemporal remote sensing data analysis.
+[28] J. Amanatides and A. Woo, “A fast voxel traversal algorithm for ray tracing,”
+Proc. Eurographics, vol. 87, 08 1987.
+[29] A. Hornung et al., “OctoMap: An efficient probabilistic 3D mapping framework
+based on octrees,” Auton. Robots, 2013.
+[30] D. Duberg and P. Jensfelt, “UFOMap: An efficient probabilistic 3D mapping
+framework that embraces the unknown,” IEEE Robot. Autom. Lett., vol. 5, no. 4,
+pp. 6411–6418, 2020.
+[31] G. Jocher and J. Qiu, “Ultralytics yolo11,” https://github.com/ultralytics/
+ultralytics, 2024.
+[32] A. Bewley et al., “Simple online and realtime tracking,” in Proc. IEEE Int. Conf.
+Image Process. (ICIP), 2016, pp. 3464–3468.
+[33] J. Ruan and D. Zhang, “Hk-mems, a multi-sensor data set with mems lidar on
+degenerate and dynamic urban scenarios,” J. Field Robot., vol. 43, no. 3, pp.
+2159–2182, 2026.
+[34] D. Zhang et al., “Towards robust sensor-fusion ground SLAM: A comprehensive
+benchmark and a resilient framework,” in Proc. IEEE/RSJ Int. Conf. Intell.
+Robots Syst. (IROS), 2025, pp. 8894–8901.
+[35] M. Grupp, “evo: Python package for the evaluation of odometry and slam.”
+https://github.com/MichaelGrupp/evo, 2017.
+[36] T. Shan et al., “Lio-sam: Tightly-coupled lidar inertial odometry via smoothing
+and mapping,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS), 2020,
+pp. 5135–5142.
+[37] I. Vizzo et al., “KISS-ICP: In Defense of Point-to-Point ICP – Simple, Accurate,
+and Robust Registration If Done the Right Way,” IEEE Robot. Autom. Lett.,
+vol. 8, no. 2, pp. 1029–1036, 2023.
+[38] Q. Zhang et al., “A dynamic points removal benchmark in point cloud maps,”
+in Proc. IEEE Int. Conf. Intell. Transp. Syst. (ITSC), 2023, pp. 608–614.
+[39] G. Kim and A. Kim, “Remove, then revert: Static point cloud map construction
+using multiresolution range images,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots
+Syst. (IROS), 2020, pp. 10 758–10 765.
+[40] H. Lim, S. Hwang, and H. Myung, “ERASOR: Egocentric ratio of pseudo
+occupancy-based dynamic object removal for static 3D point cloud map
+building,” IEEE Robot. Autom. Lett., vol. 6, no. 2, pp. 2272–2279, 2021.

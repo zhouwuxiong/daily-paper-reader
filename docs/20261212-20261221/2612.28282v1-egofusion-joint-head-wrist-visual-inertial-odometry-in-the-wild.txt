@@ -1,0 +1,1086 @@
+EgoFusion: Joint Head–Wrist Visual-Inertial Odometry in the Wild
+Jiahao Ai1, Kai Shi1, Hairong Qu1, Hongyu Ma1, Yongsong Yang1,
+Zhikang Su1, Ziran Yin2, Junfeng Xiong3, Shiqi Zhao1, and Peng Yin1,∗
+Abstract— Fusing head and wrist views for 3-D hand recon-
+struction and object pose estimation requires spatially and tem-
+porally aligned camera trajectories. However, the devices use
+separate coordinate frames and clocks, and their pose estimates
+drift independently. To address these challenges, we present
+EgoFusion, a joint visual–inertial odometry (VIO) system that
+aligns a head-mounted rig and two wrist cameras without
+prebuilt maps, external markers, or prescribed calibration
+motions. By matching the wrist and elbow motion predicted by
+wrist VIO to that observed by the head cameras, EgoFusion
+jointly estimates all three trajectories and both clock offsets.
+When neither joint is visible, relative drift can accumulate. We
+therefore use offline back-substitution to propagate corrections
+from later observations to earlier poses. Across 15 motion
+capture sequences, root mean square errors were 5.70 cm
+in head–wrist translation and 3.63° in rotation. The mean
+absolute clock offset error was 3.56 ms. EgoFusion aligned all
+three trajectories in 23 in-the-wild recordings spanning nearly
+2 hours of everyday manipulation.
+Index Terms— Localization, Sensor Fusion, visual–inertial
+odometry, egocentric perception.
+I. INTRODUCTION
+Egocentric recordings of human manipulation provide
+demonstrations for robot learning [1], [2]. Head-mounted
+cameras capture the workspace from the demonstrator’s
+perspective. However, the hands can become occluded or
+leave the cameras’ field of view [3], [4]. Even when visible,
+they may occupy too few pixels to resolve fine finger
+movements [5]. To address these limitations, recent wearable
+systems incorporate wrist-mounted cameras to capture hand–
+object interactions at close range [6], [7].
+Combining head and wrist views can aid 3-D hand re-
+construction [8]. Multiview observations can also improve
+object pose estimation [9]. To fuse these views, however,
+we need the pose of each wrist camera relative to the head
+camera at each exposure. Because the head and wrists move
+independently, a fixed extrinsic calibration cannot capture the
+changes in relative pose.
+Visual–inertial odometry (VIO) can estimate the motion
+of each device [10]. When each device runs its own VIO
+estimator, the trajectories are expressed in different coordi-
+nate frames and drift independently [11], [12]. The devices
+also use separate clocks, so identical timestamps can refer to
+different physical instants [8]. The trajectories must therefore
+be aligned in both space and time.
+1City University of Hong Kong.
+2The Hong Kong University of Science and Technology (Guangzhou).
+3CyberOrigin.
+jiahaoai2-c@my.cityu.edu.hk
+pengyin@cityu.edu.hk
+∗Peng Yin is the corresponding author.
+A calibration fixture can establish an initial alignment [13]
+but cannot correct subsequent drift. Other systems use visual
+markers and a shared trigger [14] or localize both wrist
+cameras in a shared map [15]. Collaborative simultaneous
+localization and mapping (SLAM) systems match static
+scene features across devices [11], [16]. Large differences
+in viewpoint and scale hinder head–wrist matching, and
+moving hands and objects obscure static features. Even reli-
+able matches cannot directly constrain clock offsets because
+observations of a static landmark need not be simultaneous.
+We exploit forearm kinematics to constrain both relative
+camera poses and clock offsets. The wrist and elbow remain
+approximately fixed relative to a camera secured to the
+forearm. Wrist VIO can therefore predict the motion of both
+joints. A clock offset can alter the predicted bearing of a
+moving joint at a given head camera exposure. Comparing
+predicted and observed bearings allows us to estimate resid-
+ual clock offsets and limit relative drift. Elbow observations
+still constrain the relative pose when the wrist is occluded.
+When neither joint is visible, however, relative drift can
+accumulate. Affected poses may leave the sliding window
+before either joint reappears. To refine these poses offline, we
+store the affine relation between marginalized and retained
+state increments. Back-substitution then propagates correc-
+tions from later observations to earlier poses.
+We integrate both techniques into EgoFusion (Fig. 1). Our
+contributions are threefold.
+• We develop a joint VIO system for spatial and temporal
+alignment of a head-mounted rig and two wrist cameras.
+It recovers six-degree-of-freedom (6-DoF) trajectories
+without prebuilt maps, external markers, or prescribed
+calibration motions.
+• We derive cross-device constraints from wrist and elbow
+bearings to jointly estimate device poses, residual clock
+offsets, and joint positions in the wrist camera frames.
+• We use offline back-substitution to correct drift in poses
+marginalized while both joints are out of view.
+In 15 motion capture sequences, EgoFusion achieved root
+mean square errors of 5.70 cm in head–wrist translation
+and 3.63◦in rotation. The mean absolute clock offset error
+was 3.56 ms. Across 23 in-the-wild recordings spanning
+nearly 2 hours of everyday manipulation, wrist position
+coverage rose from 75.10% with head camera detections
+alone to 96.78% with EgoFusion. These results show that
+EgoFusion achieves centimeter-level relative positioning and
+millisecond-level synchronization in controlled tests while
+maintaining robust wrist tracking in the wild.
+arXiv:2612.28282v1  [cs.RO]  17 Dec 2026
+
+
+Wearable setup
+Initialization
+Sliding-window fusion
+Back-substitution
+Head
+Wrists
+Left
+wrist
+Right
+wrist
+Head view
+Head VIO
+World-frame
+wrist points
+Wrist VIO
+Match and
+refine
+Alignment
+Previous
+Current
+Head
+Wrist
+Wrist and elbow factors
+Out of view
+Refine poses and offsets
+Clock offset and lever arms
+Out of view
+Before
+After
+Wrist motion
+ˆpW
+iw = TW CH ˆpCH
+iw
+Rz(ψi), ti
+pW
+ij (t) = TW Ci(si(t)) ℓij
+¯∆i + δi, ℓiw, ℓie
+δm = a + Bδs
+Fig. 1.
+Wrist and elbow observations (triangles and circles) couple the three VIO estimators. Here, CH denotes the head camera frame, t indexes head
+exposures, and δm and δs denote the marginalized and retained state increments in (12).
+II. RELATED WORK
+A. Head–Wrist Capture Systems and Datasets
+Combining complementary head and wrist views in 3-D
+requires a common time reference and coordinate frame.
+For software synchronization, EgoTouch [6] samples the
+latest images and tactile measurements at 30 Hz. CoMaR [17]
+timestamps all streams with one clock.
+Independent recordings can be synchronized using acous-
+tic or visual cues. MultiEgoView [18] uses a handclap,
+KIWI [15] uses ambient sound, and EgoWristReal [8] uses
+a time-coded QR sequence.
+For hardware synchronization, HiFi-UMI [14] uses a
+shared trigger. Nymeria [19], [20] distributes a timing signal
+to Project Aria glasses and two miniAria wristbands.
+For spatial alignment, CoMaR [17] tracks the head and
+wrists with three Vive trackers. KIWI [15] localizes both
+wrist cameras in a shared map built from rear-facing images.
+External tracking requires instrumented spaces, and reliable
+synchronization cues may be unavailable in the wild.
+B. Multi-Device Localization and Joint VIO
+Multi-agent SLAM systems often merge local maps to
+recover trajectories in a common frame. CCM-SLAM [21]
+and COVINS [16] identify overlapping regions through place
+recognition. COVINS-G [11] estimates relative poses from
+2-D feature matches across agents. Nymeria [19] links head
+and wrist maps through loop closures and refines them jointly
+via visual–inertial bundle adjustment.
+Static landmarks constrain spatial alignment, whereas ob-
+servations of a moving robot can also constrain clock offsets.
+Wen et al. [22] combine inter-robot bearings and local
+odometry to estimate the clock offset and transformation
+between odometry frames. CT-RIO [23] fuses bearings, ultra-
+wideband ranges, and inertial measurements to estimate
+relative trajectories and clock offsets in continuous time.
+Kinematics can link devices on an articulated body. Dual-
+VIO [24] uses arm kinematics to couple VIO estimators on a
+mobile manipulator’s base and end effector. Each maintains
+a separate sliding window. EgoWrist [8] treats the wrist
+joint as approximately fixed in the wrist camera frame.
+Given synchronized videos, it refines hand motion and wrist
+camera translations while holding the head trajectory and
+wrist camera rotations fixed.
+EgoFusion uses forearm kinematics to relate wrist camera
+motion to wrist and elbow bearings in the head cameras. We
+jointly estimate all three trajectories and both residual clock
+offsets in a single sliding window.
+III. METHOD
+A. System Overview and Problem Formulation
+EgoFusion combines a head rig and two hand-facing
+monocular wrist cameras (Fig. 1). The rig uses its forward-
+facing stereo pair for odometry and its downward-facing pair
+for wrist and elbow observations. Each device has an inertial
+measurement unit (IMU) and its own clock. We precalibrate
+the intrinsics and extrinsics within each device.
+Given the image and IMU streams, our goal is to recover
+the 6-DoF trajectories of all three devices in a gravity-
+aligned world frame W defined by the head rig. Let TAB ∈
+SE(3) map coordinates from B to A. For each device
+d ∈{H, L, R} (head, left wrist, right wrist), Bd denotes
+its IMU frame and TW Bd(·) its trajectory.
+
+
+Let t denote the time of a head camera exposure on the
+head IMU clock. The corresponding time on the IMU clock
+of wrist i ∈{L, R} is
+si(t) = t + ¯∆i + δi,
+(1)
+where ¯∆i is the nominal offset from the Network Time
+Protocol (NTP) and δi the residual offset to be estimated.
+The pose of wrist camera Ci relative to head camera Hk is
+THkCi(t) = THkBH T −1
+W BH(t) TW Bi
+(︁
+si(t)
+)︁
+TBiCi,
+(2)
+where THkBH and TBiCi are the calibrated extrinsics.
+Local VIO based on VINS-Fusion [25] estimates each
+device’s metric trajectory. We align each wrist trajectory
+with W using wrist observations, then jointly refine all three
+trajectories and both inter-device clock offsets.
+B. Cross-Device Geometric Constraints
+To constrain the relative pose in (2), we compare predicted
+and observed bearings to the wrist and elbow.
+1) Forearm Kinematics: Each wrist camera is secured to
+the forearm. We model the wrist (j = w) and elbow (j = e)
+positions in Ci as approximately constant and estimate these
+lever arms ℓij ∈R3 jointly with the trajectories. At wrist
+IMU time s, the predicted position of joint j in W is
+pW
+ij (s) = TW Ci(s) ⊙ℓij,
+(3)
+where TW Ci(s) = TW Bi(s)TBiCi and T ⊙x = Rx + t for
+T = (R, t). A rotation about a stationary wrist can displace
+the elbow. Elbow observations thus provide an additional
+constraint on forearm orientation and can link the devices
+even when the wrist is occluded.
+2) Spatial and Temporal Constraints: We interpolate the
+head and wrist poses at t and si(t), respectively. From (2),
+the predicted joint position and unit bearing in Hk are
+qijk = THkCi(t) ⊙ℓij,
+ˆbijk =
+qijk
+∥qijk∥.
+(4)
+For fixed trajectories and lever arms, the sensitivity of ˆbijk
+to δi is
+∂ˆbijk
+∂δi
+=
+I −ˆbijkˆb⊤
+ijk
+∥qijk∥
+RHkW (t) ˙pW
+ij
+(︁
+si(t)
+)︁
+,
+(5)
+where ˙pW
+ij is the joint velocity in W and RHkW rotates
+it into Hk. Only the velocity component perpendicular to
+the viewing ray contributes to this derivative. For a single
+joint moving at constant velocity in W, a clock offset is
+indistinguishable from a constant translation of the wrist
+trajectory. Changes in speed or direction help resolve this
+ambiguity.
+3) Wrist and Elbow Observation Factors: We project the
+3-D wrist position estimated by ESTHER [26] into both
+images of the observing stereo pair. EgoReal [27] provides
+2-D elbow keypoints. Each observation yields a unit bearing
+bijk. We define the weighted angular residual as
+rijk(t) =
+1
+σjk
+Logbijk
+(︂
+ˆbijk
+)︂
+,
+(6)
+where σjk is the angular noise scale and Logbijk maps the
+predicted bearing to the tangent plane of the unit sphere
+at bijk. Since both wrist bearings derive from one stereo
+estimate, we scale their stacked residual by 1/
+√
+2.
+C. Head–Wrist Initialization
+We initialize each wrist independently. Both the local wrist
+VIO frame Vi and W are metric and gravity-aligned, so only
+yaw ψi and translation ti remain unknown.
+Let Ti denote the set of head exposure times with valid
+stereo observations of wrist i over a short interval. We
+express the observed positions ˆpW
+iw(t) in W using the head
+poses. We predict wrist positions in Vi via (3) with a nominal
+lever arm ℓiw. Given ¯∆i, we solve
+min
+ψi, ti
+∑︂
+t∈Ti
+ρinit
+(︁
+∥ei(t)∥2
+2
+)︁
+,
+ei(t) = Rz(ψi) pVi
+iw(t + ¯∆i) + ti −ˆpW
+iw(t),
+(7)
+where Rz denotes a rotation about the vertical axis and ρinit
+is the loss on the squared position error. Only horizontal wrist
+motion constrains yaw in this fit. We refine the alignment
+using the wrist bearing residuals in (6) and transform the
+wrist states into W. We then initialize ℓie from the aligned
+wrist poses and stereo elbow observations.
+D. Joint Visual–Inertial Optimization
+We jointly optimize the head and wrist states in one sliding
+window. The IMU state of device d at frame n is
+xdn =
+(︁
+TW Bd,n, vdn, ba
+dn, bg
+dn
+)︁
+,
+(8)
+where vdn is the velocity in W, and ba
+dn and bg
+dn are the
+accelerometer and gyroscope biases, respectively.
+The active state of each device and the joint state are
+Xd =
+(︁
+{xdn}n, {λdf}f, τd
+)︁
+,
+X =
+(︁
+{Xd}d∈{H,L,R}, {δi, ℓiw, ℓie}i∈{L,R}
+)︁
+.
+(9)
+Here, λdf denotes the inverse depth of feature f on device
+d, and τd is the camera–IMU clock offset within that
+device [28].
+We augment the keyframe-based VIO objective [10], [12]
+with the wrist and elbow factors and solve
+min
+X
+Eprior +
+∑︂
+d∈{H,L,R}
+(︁
+Ed
+vis + Ed
+imu
+)︁
++
+∑︂
+(i,j,t)∈O
+ρ
+(︁
+∥rij(t)∥2
+2
+)︁
+.
+(10)
+Eprior encodes calibration uncertainty and information from
+marginalization. The prior on the total offset in (1) is centered
+at ¯∆i. The terms Ed
+vis and Ed
+imu penalize reprojection and
+IMU preintegration errors [29]. For each accepted obser-
+vation (i, j, t) ∈O, we stack the residuals in (6) across
+available head cameras into rij(t) and apply the Huber loss
+ρ to its squared norm.
+Each device tracks its own scene features. Wrist and elbow
+factors couple the head pose at t to the wrist pose at si(t).
+When neither joint is observed, relative drift can accumulate,
+and affected poses may leave the window before observations
+resume.
+
+
+E. Backward Trajectory Refinement
+To propagate corrections beyond the active window, we
+retain the affine relation between increments of marginalized
+and retained states [30], [31].
+Let xm denote the states to be marginalized and xr the
+retained states coupled to them. We linearize the factors
+involving xm at (¯xm, ¯xr). Given ∆xr, we solve
+min
+∆xm⃦⃦
+e + Jm∆xm + Jr∆xr⃦⃦
+2
+2,
+(11)
+where e stacks the weighted residuals and Jm and Jr are
+the corresponding Jacobians. In scaled local coordinates, the
+pseudoinverse J†
+m gives the minimum-norm update
+∆xm = a + B∆xr,
+a = −J†
+me,
+B = −J†
+mJr.
+(12)
+We store a, B, and both linearization points at each marginal-
+ization step.
+Starting from the optimized final window, we apply (12)
+offline in reverse order of elimination to recover
+x⋆
+m = ¯xm ⊞
+[︁
+a + B(x⋆
+r ⊟¯xr)
+]︁
+.
+(13)
+Here, ⊟computes a local increment from the stored lin-
+earization point, and ⊞applies it to a state. Each recovered
+state can serve as a retained state in an earlier window.
+Thus, observations of either joint can correct drift across
+gaps longer than the window without relinearizing eliminated
+factors.
+IV. MOTION CAPTURE EVALUATION
+A. Experimental Setup and Evaluation Protocol
+We evaluated spatial and temporal alignment between the
+head and wrist cameras on 15 five-minute sequences of
+everyday object manipulation (75 min total).
+Sensors. The head cameras (onsemi AR0234CS) and wrist
+cameras (SmartSens SC233HGS) recorded 1920 × 1200-
+pixel images at 30 Hz. Each device carried a 300 Hz TDK
+ICM-42688-P IMU.
+Motion capture. A 120 Hz Vicon system (nominal area
+153.6 m2) tracked camera poses via reflective markers and
+provided skeletal wrist positions. We obtained reference
+clock offsets by aligning each IMU stream with its Vicon
+trajectory.
+Baselines. We evaluated VINS-Fusion [25] and ORB-
+SLAM3 [32] independently on each device. COVINS-G [11]
+used VINS-Fusion front ends. We supplied VINS-Fusion
+and COVINS-G with mean Vicon lever arms per wrist
+and sequence. EgoFusion estimated them jointly with the
+trajectories. ESTHER [26] stereo detections served as both
+a wrist position baseline and input to EgoFusion.
+Coverage. Device coverage is the fraction of all head
+camera exposures with a valid pose, regardless of Vicon
+availability. We counted each wrist separately. Head–wrist
+coverage requires both poses in a common frame at the same
+exposure.
+Accuracy. We evaluated the following errors against Vicon.
+-0.5
+-0.25
+0
+-1
+-0.5
+0
+1
+1.25
+1.5
+Y (m)
+Z (m)
+X (m)
+Head
+Left wrist
+Right wrist
+EgoFusion
+Motion capture
+Fig. 2.
+Trajectories during pronounced motion of the head and both wrists.
+• Relative pose. We computed translation and rotation
+root mean square errors (RMSEs) for (2) at head camera
+exposures, retaining divergent estimates.
+• Timing. We computed the mean absolute error (MAE)
+of ¯∆i + δi in (1) over all 30 wrist trajectories.
+• Device motion. We computed the root mean square of
+the translational relative pose error (RPE) [33], [34]
+over 1.00 ± 0.02 s intervals.
+• Wrist position. We measured 3-D joint error in the head
+camera frame, excluding tracks with peak errors above
+10 m.
+We used the longest continuous ORB-SLAM3 track per
+device and sequence and evaluated COVINS-G RPE at op-
+timized keyframes. We excluded device tracks that failed to
+recover from jumps or from drift exceeding 10 m for at least
+1 s. We scored EgoFusion wrist camera poses from 70 ms
+after initialization, using forward estimates where refinement
+was unavailable.
+B. Head–Wrist Alignment
+Cross-device association. COVINS-G achieved 35.40%
+wrist camera coverage but only 0.96% head–wrist coverage.
+All 16 wrist trajectories with peak position errors above
+10 m after optimization already exceeded this threshold in
+the VINS-Fusion input. With only one accepted head–wrist
+loop closure across 15 sequences, COVINS-G had little
+information from the head rig to correct this drift.
+Wrist and elbow observations enabled EgoFusion to align
+all 30 wrist trajectories with the head, yielding 94.04% head–
+wrist coverage (Table I).
+Relative camera pose. On matched exposures for the
+one pair COVINS-G connected, EgoFusion and COVINS-
+G differed by only 0.01◦in rotation RMSE but achieved
+translation RMSEs of 6.71 and 75.37 cm, respectively.
+
+
+TABLE I
+RESULTS ON 15 MOTION CAPTURE SEQUENCES.
+Head motion
+Wrist tracking
+Head–wrist relative pose
+Method
+Head cov. ↑
+RPE1s ↓
+Wrist cov. ↑
+RPE1s ↓
+Head–wrist cov. ↑
+Wrist pos. RMSE ↓
+Cam. rot. RMSE ↓
+ESTHER
+—
+—
+—
+—
+62.12
+5.97
+—
+VINS-Fusion†
+80.66
+1.54
+39.62
+17.49
+27.34
+178.75
+71.22
+ORB-SLAM3
+72.45
+1.59
+8.59
+16.78
+—
+—
+—
+COVINS-G
+51.84
+5.23
+35.40
+20.75
+0.96
+72.64
+3.25
+EgoFusion w/o elbows
+99.86
+2.77
+81.64
+13.71
+81.64
+9.01
+3.54
+EgoFusion w/o back-sub.
+91.67
+1.11
+74.39
+11.89
+74.39
+11.55
+5.16
+EgoFusion (full)
+99.86
+1.63
+94.04
+12.03
+94.04
+5.56
+3.56
+Coverage (%), distances (cm), angles (◦). The ESTHER entry reports wrist detection coverage. Both RMSEs require a valid ESTHER detection.
+COVINS-G connected only one of 30 head–wrist pairs.
+†We aligned each VINS-Fusion trajectory separately to Vicon in postprocessing.
+Without post hoc alignment, EgoFusion achieved relative
+translation and rotation RMSEs of 3.97 cm and 3.56◦on
+valid ESTHER detections. Including missed detections in-
+creased these errors to 5.70 cm and 3.63◦, respectively.
+In Fig. 2, both wrist trajectories closely follow the Vicon
+references at the four marked instants. For visualization, we
+aligned all three trajectories using only the initial head pose.
+Temporal alignment. By matching wrist and elbow motion
+predicted by wrist VIO to that observed by the head cameras,
+EgoFusion achieved a clock offset MAE of 3.56 ms, about
+one tenth of a frame interval at 30 Hz.
+C. Device Motion and Wrist Position Estimation
+1) Device Motion:
+EgoFusion achieved 99.86% head
+camera coverage with an RPE of 1.63 cm. Wrist camera
+coverage reached 94.04%, more than twice that of the best
+baseline, VINS-Fusion (39.62%). EgoFusion also achieved
+lower wrist RPE than each baseline on shared exposure pairs.
+2) Wrist Position Estimation: ESTHER provided detec-
+tions for 62.12% of wrist–exposure pairs. When ESTHER
+missed a wrist, EgoFusion could still estimate its position
+via (4). On valid detections, wrist position RMSE was
+5.56 cm for EgoFusion and 5.97 cm for ESTHER. RMSE
+exceeded 70 cm for both VINS-Fusion and COVINS-G.
+D. Ablation and Sensitivity Studies
+We also compared each variant with the full system on
+shared samples, including frames without wrist detections.
+1) Elbow Constraints: With refinement enabled, elbow
+constraints increased head–wrist coverage from 81.64% to
+94.04% and reduced wrist position RMSE from 9.01 to
+5.56 cm (Table I). Rotation RMSE changed little. Frames
+without wrist detections accounted for 93% of the reduction
+in squared wrist position error on shared samples. Elbow
+bearings thus help limit relative drift when the wrist goes
+undetected.
+2) Backward Trajectory Refinement: Refinement raised
+head–wrist coverage from 74.39% to 94.04% as more tracks
+passed the validity checks (Table I). On shared samples,
+frames without wrist detections accounted for 94% of the
+reduction in squared wrist position error.
+0–0.25
+0.25–0.5
+0.5–1
+1–2
+2–5
+5–10
+≥10
+Wrist observation gap length (s)
+0
+50
+100
+150
+RMSE (cm)
+−2
+0
+1
+x (m)
+0
+2
+4
+y (m)
+50
+55
+60
+65
+70
+75
+Time in recording (s)
+0
+1
+2
+z (m)
+(a) Wrist-point error by gap duration
+(b) Wrist position error
+Forward
+Back-substituted
+Wrist observation gap
+Fig. 3.
+(a) Wrist position RMSE versus time since the last accepted
+wrist observation. (b) Right wrist position errors in the head camera frame.
+Shading marks gaps in wrist observations.
+In Fig. 3(a), forward wrist RMSE exceeded 1 m after 10 s
+without an accepted wrist observation. Refined RMSE stayed
+below 20 cm in all seven bins.
+During the first 11 s gap in Fig. 3(b), the forward estimate
+drifted over 4 m along the y-axis. Refinement reduced the
+error to nearly zero throughout the gap.
+Back-substitution also reduced drift when neither joint
+was observed. For poses marginalized before either joint
+reappeared, head–wrist translation RMSE fell from 101.62
+to 13.66 cm. We held timing, calibration, and interpolation
+nodes fixed.
+
+
+Final offset MAE (ms)
+Refined wrist RMSE (cm)
+0
+0
+2
+2
+4
+4
+6
+6
+2.53
+5.29
+−20
+2.74
+5.42
+0
+3.20
+5.43
++20
+Initial clock offset perturbation (ms)
+Fig. 4. Clock offset sensitivity. Wrist RMSE excludes one additional outlier.
+3) Sensitivity to Initial Clock Offsets: We shifted both
+NTP offsets and prior centers by 0 or ±20 ms. Both wrists
+initialized in 14/15 sequences at −20 ms and in all 15 at the
+other two settings.
+Of the 28 tracks in the 14 common sequences, one
+exceeded the 10 m forward error threshold in all settings.
+For the other 27, pooled wrist RMSE was 12.43, 7.33, and
+7.34 cm at −20, 0, and +20 ms, respectively. One track
+accounted for most of the increase at −20 ms. Without it,
+RMSE ranged from 5.29 to 5.43 cm (Fig. 4).
+Across all 28 tracks, timing MAE fell from 21.70 to
+2.53 ms at −20 ms and from 18.30 to 3.20 ms at +20 ms. At
+0 ms, it rose from 1.85 to 2.74 ms. EgoFusion thus recovered
+millisecond-level synchronization under both perturbations.
+V. IN-THE-WILD EVALUATION
+To evaluate robustness in the wild, we recorded workers
+performing routine tasks in supermarkets, warehouses, and
+factories. The 23 recordings span nearly 2 hours and include
+stock picking, packing, and shelf stocking (Fig. 5). We used
+the same camera configuration as in Section IV.
+A. Evaluation Metrics
+Without ground-truth poses, we assessed tracking conti-
+nuity and screened for implausible displacements.
+Continuous coverage. We divide the duration of each de-
+vice’s longest uninterrupted metric trajectory by the record-
+ing duration. Time before initialization counts as uncovered.
+Each EgoFusion wrist track starts when that wrist joins the
+estimator. Tracking loss, missing frames, gaps exceeding 1.5
+nominal frame intervals, and coordinate frame resets break
+continuity. We report the median across all 23 recordings,
+assigning zero coverage to those without metric output.
+Excessive displacement rate. Given the limited extent of
+these indoor tasks, we flag displacements over 100 m from
+the first valid position in the same coordinate frame. For
+each device, we report the fraction of recordings with metric
+output that exceed this threshold.
+Initialization time. We measure the time from the first head
+camera exposure until both wrists join the estimator.
+In-hand manipulation
+25.1%
+Stock picking & sorting 17.2%
+Packing & wrapping
+15.2%
+Shelf stocking & display 13.2%
+Vehicles, parts & tools
+10.4%
+Cleaning & upkeep
+5.0%
+Object-free movement
+4.0%
+Carrying loads
+3.5%
+Others
+6.4%
+Fig. 5.
+Estimated share of recording time by activity.
+Wrist position coverage. We report the fraction of all
+wrist–exposure pairs with a 3-D wrist position in the head
+camera frame, counting both wrists at every head exposure,
+including those before initialization.
+B. Quantitative Results
+With EgoFusion, median continuous coverage reached
+99.64% for the head camera, 95.42% for the left wrist, and
+94.76% for the right (Table II). No device exceeded the
+100 m threshold in any recording, before or after refinement.
+Median wrist coverage exceeded 98% for VINS-Fusion
+and the COVINS-G front end. For each wrist, both methods
+exceeded 100 m in over half of the evaluable recordings.
+ORB-SLAM3 showed no such wrist displacements, but its
+median wrist coverage was below 1%. Only EgoFusion
+sustained high coverage across all three devices without
+exceeding the displacement threshold.
+None of the 19 available COVINS-G graphs connected all
+three devices. EgoFusion aligned both wrists with the head
+in all 23 recordings. Initializing both wrists took 11.29 s on
+average (median 6.68 s).
+The aligned trajectories let EgoFusion estimate wrist posi-
+tions between detections. Wrist position coverage rose from
+75.10% with ESTHER to 96.78% after refinement, a gain of
+21.68 percentage points.
+C. Qualitative Results
+Wrist VIO sustained tracking outside the head cameras’
+field of view (Fig. 6(a), separate run) and through occlusion
+(Fig. 6(b)). When the wrist reappeared, its projected position
+closely matched the detection.
+In Fig. 6(c), the projected wrist position changed little
+despite a peak angular speed of 890.6◦/s measured by
+the right wrist IMU. During wiping (Fig. 6(d)), the wrist
+reversed direction about 4 times per second and reached an
+estimated peak speed of 0.83 m/s. The projected positions
+closely followed the detections through these reversals.
+In Fig. 6(e), EgoFusion tracked the wearer’s wrist even as
+ESTHER switched to another person’s wrist.
+Together, these examples illustrate EgoFusion’s robustness
+to rapid wrist motion, temporary loss of visibility, and
+incorrect wrist associations.
+
+
+TABLE II
+IN-THE-WILD TRACKING RESULTS (%).
+Continuous coverage ↑
+Excessive displacement rate ↓
+Wrist position coverage ↑
+Method
+Head
+Left wrist
+Right wrist
+Head
+Left wrist
+Right wrist
+Left wrist
+Right wrist
+Pooled
+ESTHER
+—
+—
+—
+—
+—
+—
+73.38
+76.82
+75.10
+VINS-Fusion
+99.64
+98.41
+98.30
+21.74
+60.87
+56.52
+—
+—
+—
+ORB-SLAM3
+22.54
+0.40
+0.08
+4.35
+0.00
+0.00
+—
+—
+—
+COVINS-G
+99.64
+98.41
+98.30
+21.05
+63.16
+68.42
+—
+—
+—
+EgoFusion
+99.64
+95.42
+94.76
+0.00
+0.00
+0.00
+97.16
+96.39
+96.78
+(a)  Leaving the field of view
+(b)  Wrist occlusion
+(c)  Rapid wrist rotation
+(d)  Rapid wrist translation
+(e)  Wrist assigned to another person
+Wrist camera axes: X Y Z
+Predicted wrist
+ESTHER wrist
+Toward viewer
+Away from viewer
+Fig. 6.
+Wrist tracking in the wild. Off-image markers indicate direction only.
+VI. CONCLUSION AND LIMITATIONS
+To address the challenge of spatial and temporal alignment
+between independently moving head and wrist cameras, we
+proposed EgoFusion, a joint visual–inertial odometry system.
+In the wild, EgoFusion recovers synchronized 6-DoF poses
+for all three devices in a common frame without prebuilt
+maps, external markers, or prescribed calibration motions.
+Wrist and elbow bearings couple the three VIO estimators
+through forearm kinematics, constraining relative poses and
+inter-device clock offsets. Offline back-substitution uses later
+observations of either joint to correct poses marginalized
+while both were out of view.
+In motion capture experiments, head–wrist translation and
+rotation RMSEs were 5.70 cm and 3.63◦, respectively, and
+clock offset MAE was 3.56 ms. EgoFusion aligned all three
+trajectories in 23 recordings spanning nearly 2 hours of
+everyday manipulation. It estimated wrist positions in the
+head camera frame for 96.78% of wrist–exposure pairs.
+EgoFusion assumes stable camera mounts and requires
+sufficient wrist motion in view of the head cameras for
+initialization. Because refinement relies on later observations,
+it is limited to offline processing. In future work, we aim to
+use the aligned trajectories as a foundation for three-view
+hand reconstruction and object pose estimation in the wild.
+
+
+REFERENCES
+[1] S. Kareer, D. Patel, R. Punamiya, P. Mathur, S. Cheng, C. Wang,
+J. Hoffman, and D. Xu, “EgoMimic: Scaling imitation learning via
+egocentric video,” in IEEE International Conference on Robotics and
+Automation, 2025, pp. 13 226–13 233.
+[2] R. Hoque, P. Huang, D. J. Yoon, M. Sivapurapu, and J. Zhang,
+“EgoDex: Learning dexterous manipulation from large-scale egocen-
+tric video,” in International Conference on Learning Representations,
+2026.
+[3] J. Zhang, J. Deng, C. Ma, and R. A. Potamias, “HaWoR: World-space
+hand motion reconstruction from egocentric videos,” in IEEE/CVF
+Conference on Computer Vision and Pattern Recognition, 2025, pp.
+1805–1815.
+[4] T. Ohkawa, K. He, F. Sener, T. Hodan, L. Tran, and C. Keskin,
+“AssemblyHands: Towards egocentric activity understanding via 3D
+hand pose estimation,” in IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, 2023, pp. 12 999–13 008.
+[5] G. Baulig, T. Gulde, and C. Curio, “Adapting egocentric visual hand
+pose estimation towards a robot-controlled exoskeleton,” in Computer
+Vision – ECCV 2018 Workshops, 2019, pp. 241–256.
+[6] J. Zhou, Z. Gao, F. Hong, Z. Liu, G. Zhang, W. Dai, R. Zhen,
+C. Lyu, H. Wu, Y. Mao, X. Wang, Y. Jiang, W. Ding, and S. Yang,
+“TouchAnything: A dataset and framework for bimanual tactile
+estimation from egocentric video,” arXiv:2605.13083, 2026. [Online].
+Available: https://arxiv.org/abs/2605.13083
+[7] D. Li, H. Wang, Q. Yang, Z. Zhu, H. Fang, Z. Zeng et al.,
+“TouchScale: 500 hours of human vision and touch for visual-
+tactile
+learning,”
+arXiv:2610.10288,
+2026.
+[Online].
+Available:
+https://arxiv.org/abs/2610.10288
+[8] N.
+Suzuki,
+T.
+Ohkawa,
+S.
+Ikehata,
+Y.
+Sato,
+and
+S.
+Kurita,
+“EgoWrist: Reconstructing world-space hand interaction from head
+and wrist videos,” arXiv:2612.22525, 2026. [Online]. Available:
+https://arxiv.org/abs/2612.22525
+[9] P. Banerjee, S. Shkodrani, P. Moulon, S. Hampali, S. Han, F. Zhang,
+L. Zhang, J. Fountain, E. Miller, S. Basol, R. Newcombe, R. Wang,
+J. J. Engel, and T. Hodan, “HOT3D: Hand and object tracking in
+3D from egocentric multi-view videos,” in IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2025, pp. 7061–7071.
+[10] S. Leutenegger, S. Lynen, M. Bosse, R. Siegwart, and P. Furgale,
+“Keyframe-based visual–inertial odometry using nonlinear optimiza-
+tion,” The International Journal of Robotics Research, vol. 34, no. 3,
+pp. 314–334, 2015.
+[11] M. Patel, M. Karrer, P. B¨anninger, and M. Chli, “COVINS-G: A
+generic back-end for collaborative visual-inertial SLAM,” in IEEE
+International Conference on Robotics and Automation, 2023, pp.
+2076–2082.
+[12] T. Qin, P. Li, and S. Shen, “VINS-Mono: A robust and versa-
+tile monocular visual-inertial state estimator,” IEEE Transactions on
+Robotics, vol. 34, no. 4, pp. 1004–1020, 2018.
+[13] C. Wang, H. Shi, W. Wang, R. Zhang, L. Fei-Fei, and C. K. Liu,
+“DexCap: Scalable and portable mocap data collection system for
+dexterous manipulation,” in Robotics: Science and Systems, 2024.
+[14] Simple AI, Y. Wei, J. Ma, J. Wang, W. Zhou, Y. Zuo, K. Rui
+et al., “HiFi-UMI: Learning deployable manipulation policies from
+high-fidelity UMI data alone,” arXiv:2607.25895, 2026. [Online].
+Available: https://arxiv.org/abs/2607.25895
+[15] B. C. Yang, W. Wang, S. Li, K. Yan, S. Wilkinson, Z. Wang,
+Y. F. Yeung, and L. Sun, “Kinematic interface for the wild:
+Modular bimanual loco-manipulation capture from 360◦cameras
+alone,” arXiv:2609.22809, 2026. [Online]. Available: https://arxiv.org/
+abs/2609.22809
+[16] P. Schmuck, T. Ziegler, M. Karrer, J. Perraudin, and M. Chli,
+“COVINS: Visual-inertial SLAM for centralized collaboration,” in
+IEEE International Symposium on Mixed and Augmented Reality
+Adjunct, 2021, pp. 171–176.
+[17] J. Zuo, T. Long, Y. Cai, S. Pan, J. Chen, J. Li, B. Huang,
+J. Liao, M. Shi, Z. Zhai, W. Chen, W. Wang, C. Li, S. Wu,
+and W. Wang, “CoMaR: Collecting contact map representation for
+cross-embodiment dexterous manipulation,” arXiv:2612.22294, 2026.
+[Online]. Available: https://arxiv.org/abs/2612.22294
+[18] D. Hollidt, P. Streli, J. Jiang, Y. Haghighi, C. Qian, X. Liu, and
+C. Holz, “EgoSim: An egocentric multi-view simulator and real dataset
+for body-worn cameras during motion and activity,” in Advances in
+Neural Information Processing Systems, vol. 37, 2024, pp. 106 607–
+106 627.
+[19] L. Ma, Y. Ye, F. Hong, V. Guzov, Y. Jiang, R. Postyeni, L. Pesqueira,
+A. Gamino, V. Baiyya, H. J. Kim, K. Bailey, D. Soriano Fosas, C. K.
+Liu, Z. Liu, J. Engel, R. De Nardi, and R. Newcombe, “Nymeria: A
+massive collection of multimodal egocentric daily motion in the wild,”
+in European Conference on Computer Vision, 2024, pp. 445–465.
+[20] D. DeTone, F. Bogo, E.-T. Le, D. Frost, J. Straub, Y. Siddiqui, Y. Ye,
+J. Engel, R. Newcombe, and L. Ma, “NymeriaPlus: Enriching Nymeria
+dataset with additional annotations and data,” arXiv:2603.18496, 2026.
+[Online]. Available: https://arxiv.org/abs/2603.18496
+[21] P. Schmuck and M. Chli, “CCM-SLAM: Robust and efficient central-
+ized collaborative monocular simultaneous localization and mapping
+for robotic teams,” Journal of Field Robotics, vol. 36, no. 4, pp. 763–
+781, 2019.
+[22] X. Wen, Y. Wang, X. Zheng, K. Wang, C. Xu, and F. Gao, “Si-
+multaneous time synchronization and mutual localization for multi-
+robot system,” in IEEE International Conference on Robotics and
+Automation, 2024, pp. 2603–2609.
+[23] J. Lu, Z. Li, T. Han, M. Xu, J. Lv, C. Xu, and Y. Cao, “Parallel
+reference-centric continuous-time relative localization with augmented
+clamped non-uniform B-splines,” arXiv:2602.22006, 2026. [Online].
+Available: https://arxiv.org/abs/2602.22006
+[24] J. Xu and S. Jeon, “A new tightly-coupled Dual-VIO for a mobile
+manipulator with dynamic locomotion,” IEEE/ASME Transactions on
+Mechatronics, vol. 29, no. 4, pp. 2929–2937, 2024.
+[25] HKUST Aerial Robotics Group, “VINS-Fusion: An optimization-
+based multi-sensor state estimator,” Software repository. [Online].
+Available: https://github.com/HKUST-Aerial-Robotics/VINS-Fusion
+[26] H.
+Ma,
+H.
+Qu,
+S.
+Zhao,
+Y.
+Yang,
+and
+P.
+Yin,
+“ESTHER:
+Egocentric stereo hand estimation and reconstruction in the wild,”
+arXiv:2609.34817, 2026. [Online]. Available: https://arxiv.org/abs/
+2609.34817
+[27] H.
+Qu,
+H.
+Ma,
+S.
+Zhao,
+K.
+Shi,
+H.
+Zhang,
+and
+P.
+Yin,
+“EgoReal:
+Scaling
+egocentric
+3D
+human
+pose
+estimation
+in
+the
+wild,”
+arXiv:2612.26540,
+2026.
+[Online].
+Available:
+https:
+//arxiv.org/abs/2612.26540
+[28] T. Qin and S. Shen, “Online temporal calibration for monocular visual-
+inertial systems,” in IEEE/RSJ International Conference on Intelligent
+Robots and Systems, 2018, pp. 3662–3669.
+[29] C. Forster, L. Carlone, F. Dellaert, and D. Scaramuzza, “On-manifold
+preintegration for real-time visual–inertial odometry,” IEEE Transac-
+tions on Robotics, vol. 33, no. 1, pp. 1–21, 2017.
+[30] F. Dellaert and M. Kaess, “Factor graphs for robot perception,”
+Foundations and Trends in Robotics, vol. 6, no. 1–2, pp. 1–139, 2017.
+[31] M. Kaess, H. Johannsson, R. Roberts, V. Ila, J. J. Leonard, and
+F. Dellaert, “iSAM2: Incremental smoothing and mapping using the
+Bayes tree,” International Journal of Robotics Research, vol. 31, no. 2,
+pp. 216–235, 2012.
+[32] C. Campos, R. Elvira, J. J. G´omez Rodr´ıguez, J. M. M. Montiel,
+and J. D. Tard´os, “ORB-SLAM3: An accurate open-source library for
+visual, visual–inertial, and multimap SLAM,” IEEE Transactions on
+Robotics, vol. 37, no. 6, pp. 1874–1890, 2021.
+[33] J. Sturm, N. Engelhard, F. Endres, W. Burgard, and D. Cremers, “A
+benchmark for the evaluation of RGB-D SLAM systems,” in IEEE/RSJ
+International Conference on Intelligent Robots and Systems, 2012, pp.
+573–580.
+[34] Z. Zhang and D. Scaramuzza, “A tutorial on quantitative trajectory
+evaluation for visual(-inertial) odometry,” in IEEE/RSJ International
+Conference on Intelligent Robots and Systems, 2018, pp. 7244–7251.

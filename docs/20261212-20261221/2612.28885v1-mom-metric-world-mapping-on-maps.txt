@@ -1,0 +1,2928 @@
+MoM: Metric World Mapping on Maps
+Hengyi Wang1⋆
+Leonard Bruns2
+Axel Barroso-Laguna2
+Alan Savio Paul2
+Shuai Chen2
+Tommaso Cavallari2
+Victor Adrian Prisacariu2,3
+Eric Brachmann2
+1University College London
+2Niantic Spatial
+3University of Oxford
+https://nianticspatial.github.io/mom
+Figure 1. Overview. MoM achieves large-scale, gravity-aligned, metric-scale, and geo-referenced dense 3D mapping and localization by
+grounding the reconstruction onto 2D standard-definition maps. Here we show that, given initial coordinates, 28 independent mapping
+sessions (color-coded) naturally sit on the 2D maps and form a coherent metric-scale 3D city model without cross-sequence alignment.
+Abstract
+Large-scale localization and mapping with monocular
+SLAM inherently suffers from accumulated drift and scale
+ambiguity without loop closures, while localization against
+pre-built 3D maps is prohibitively expensive to scale. In
+this paper, we introduce MoM, a framework that leverages
+standard-definition 2D street maps as a universal geomet-
+ric and metric prior to ground 3D reconstruction. At its
+core, it is a multi-view transformer that jointly predicts
+gravity-aligned metric 3D geometry and 3-DoF map local-
+ization volumes from images and 2D map tiles. To train our
+model at scale, we develop a pseudo ground-truth pipeline
+that fuses neural map matching with SfM poses to correct
+GPS noise. For large-scale online mapping, we formulate a
+submap-based pose graph optimization with a max-mixture
+model to dynamically resolve perceptual ambiguities in map
+localization. Experiments demonstrate that MoM achieves
+state-of-the-art large-scale metric tracking and reconstruc-
+tion, eliminating horizontal drift without loop closures.
+⋆Work done during an internship at Niantic Spatial.
+1. Introduction
+In 1865, London introduced what is still the world’s most
+demanding navigation test: “The Knowledge”. To pass the
+exam and become a licensed London black cab driver, one
+must memorize over 20,000 streets and landmarks within
+six miles of Charing Cross on the map, learning to localize
+and navigate the city without relying on any modern navi-
+gation devices. Human drivers achieve this by combining
+their own sense of ego-motion with an abstract 2D street
+map held in memory, matching what they see against the
+layout to know exactly where they are.
+Modern autonomous systems typically rely on GNSS for
+navigation and global localization. In urban areas, satel-
+lite signals are frequently degraded by severe blockage and
+multi-path reflections. Navigation without a reliable GNSS
+exposes a dilemma in existing solutions.
+On one hand,
+visual SLAM can accurately estimate local camera ego-
+motion, but inherently suffers from accumulated drift and
+scale ambiguity in the absence of loop closures. On the
+other hand, visual localization estimates poses by match-
+1
+arXiv:2612.28885v1  [cs.CV]  17 Dec 2026
+
+
+ing query images against a pre-built map, such as sparse
+point clouds.
+While effective, building and maintaining
+such high-definition 3D maps at city scale is notoriously ex-
+pensive, leaving the vast majority of the world uncovered.
+Yet a London cab driver never needed a 3D model of the
+city. They can learn from standard-definition 2D maps and
+pair them with their own sense of motion. Today, free and
+open platforms such as OpenStreetMap provide this exact
+2D road map with global coverage. In this paper, we show
+that a single camera can navigate the same way. We present
+MoM, a framework that grounds monocular visual odom-
+etry and dense 3D reconstruction onto standard-definition
+2D maps. Given only an initial starting position, our sys-
+tem achieves large-scale, geo-referenced tracking and met-
+ric mapping across kilometer-scale city environments, with-
+out requiring prior 3D maps. Because map localization pro-
+vides global references independent of camera ego-motion
+estimation from visual odometry, our system naturally elim-
+inates horizontal drift without loop closures.
+To build this system, we first develop a multi-view trans-
+former that unifies feed-forward 3D reconstruction [74, 78,
+83] and 2D map-based localization [61, 71]. Given multi-
+view images and 2D map tiles, our model jointly predicts
+6-DoF camera poses, depth, gravity, metric scale, and 3-
+DoF map localization volumes. Training such a model at
+scale requires abundant geo-referenced data. While crowd-
+sourced platforms such as Mapillary [47] provide rich real-
+world videos, consumer-grade GPS tags are heavily cor-
+rupted by multipath errors and systematic offsets. To ad-
+dress this, we design an automated pseudo-ground-truth
+generation pipeline that combines accurate relative poses
+from SfM with map localization to produce accurate geo-
+referenced trajectories for training our model.
+In real-world scenarios, 2D map localization often suf-
+fers from ambiguity due to perceptual aliasing and occlu-
+sions. This can lead to uninformative distributions or con-
+fidently wrong predictions, resulting in catastrophic track-
+ing failures for large-scale mapping. To address this, we
+formulate large-scale tracking and mapping using submap-
+based pose graph optimization. Within each submap, we
+fuse multi-frame map localization volumes using predicted
+gravity-aligned metric relative poses, and model the map
+constraints using a max-mixture formulation with a null
+hypothesis [52]. This allows our pose graph optimization
+to reject map localization when it is uninformative, or se-
+lect alternative candidate peaks depending on their agree-
+ment with relative poses between submaps. In this way,
+our system achieves robust large-scale geo-referenced cam-
+era tracking and metric 3D mapping across kilometer-scale
+trajectories while preventing horizontal drift. We further
+show that our system can easily be extended to other sen-
+sors, including stereo cameras, IMU, and GPS. Experimen-
+tal results on various benchmarks show that MoM achieves
+state-of-the-art results in metric geometry estimation, map
+localization, and large-scale mapping across diverse camera
+trajectories. We summarize our contributions:
+• We propose a feed-forward model for gravity-aligned
+metric-scale 3D reconstruction and map localization.
+• We develop a geo-referenced pseudo-ground truth gener-
+ation pipeline to replace noisy GPS-derived ground truth
+for training our model at scale.
+• We build a pipeline to extend our feed-forward model to
+perform large-scale online metric mapping. We further
+show our pipeline can incorporate more modalities, in-
+cluding stereo cameras, IMU, and GPS.
+2. Related Work
+2.1. 3D Geometric Foundation Models
+Recently, DUSt3R [83] introduced feed-forward 3D re-
+construction by regressing dense pointmaps directly from
+uncalibrated image pairs.
+This formulation has inspired
+a series of 3D foundation models that reconstruct scenes
+from multiple images online [13, 16, 27, 39, 74, 80] or of-
+fline [12, 25, 30, 36, 40, 78, 79, 84, 88]. Other works adapt
+this formulation to monocular depth estimation [33, 81, 89],
+dynamic scenes [31, 32, 80], or multi-modal inputs [29, 34,
+45]. Because these models typically predict geometry up
+to an unknown scale, recent methods try to recover metric
+scale by regressing metric pointmaps [34, 37, 80] or met-
+ric scale factors [75, 82, 86]. However, due to the inherent
+ambiguity of this task, their metric-scale predictions often
+suffer from temporal inconsistency, leading to scale drift for
+large-scale mapping. In this work, we resolve this ambigu-
+ity by grounding reconstruction onto 2D maps, which pro-
+vide a metric prior for robust large-scale metric mapping.
+2.2. Visual Localization
+Visual localization aims to localize query images given a
+map representation. Traditional methods leverage sparse
+3D point clouds to estimate accurate 6-DoF poses via 2D-
+3D correspondences [53, 60]. To reduce the large mem-
+ory footprint of point clouds, many works explore com-
+pressed map representations, such as meshes [54, 55], point
+cloud compression [15, 63, 95], implicit representations [5–
+9, 11, 17, 67, 73], or posed images [3, 20, 56, 94]. While ef-
+fective, these approaches still require pre-building the map
+via Structure-from-Motion [64], which is expensive and dif-
+ficult to scale globally. To avoid building 3D maps, another
+line of work uses satellite imagery to estimate 3-DoF poses
+under a planar world assumption [28, 62, 65, 66, 96]. How-
+ever, high-resolution satellite images are expensive to cap-
+ture and often not freely accessible. An alternative line of
+work instead turns to standard-definition (SD) road maps,
+such as OpenStreetMap (OSM), which are free and glob-
+ally available [38, 61, 71]. Inspired by this line of work,
+2
+
+
+Images
+Pose, gravity,
+metric scale
+Depth
+Geometry Decoder
+metric scale
++ gravity
+Maps
+Map probability
+Neural map
+Map Decoder
+Figure 2. Overview of Our Model. Given multi-view images and corresponding 2D map tiles, our feed-forward model unifies 3D
+reconstruction and map localization. We build upon a frozen multi-view transformer [79] and introduce a trainable map branch that
+exchanges visual and map cues via cross-attention. The network jointly predicts gravity-aligned 6-DoF camera poses, metric scale factor,
+depth, and 3-DoF map localization probability volumes, which can be further refined by a neural map matcher.
+we ground our feed-forward model on OSMs for large-scale
+geo-referenced metric 3D tracking and mapping.
+2.3. Visual Odometry and SLAM
+Visual odometry and SLAM aim to perform real-time track-
+ing of 6-DoF camera ego-motion. Classic visual SLAM
+relies on feature matching [18, 49, 70] or optimizing pho-
+tometric consistency across raw pixels [22, 24].
+Recent
+approaches explore neural representations [1, 48, 69, 77,
+90, 97], integrate 3D foundation models [46, 50, 76], or
+pure feed-forward approaches [13, 16, 74, 75]. However,
+because all these methods rely purely on ego-motion es-
+timation, they inevitably suffer from accumulated drift in
+the absence of loop closures. To eliminate drift, some ap-
+proaches [43, 44] incorporate external 3D prior maps that
+are expensive to build and maintain. Alternatively, leverag-
+ing 2D road maps was explored over a decade ago [10, 23].
+However, these early methods relied on snapping trajecto-
+ries onto road centerlines, which restricted them to vehicles
+and required long driving paths to resolve geometric am-
+biguities. In this work, we revisit this decade-old concept
+through modern 3D geometric foundation models, ground-
+ing tracking and dense mapping directly on 2D map tiles for
+arbitrary trajectories without centerline constraints.
+3. Problem Formulation
+Given a monocular video stream I = {It}T
+t=0, a pub-
+licly available 2D standard-definition (SD) street map M
+(e.g., OpenStreetMap or GoogleMap), and an initial posi-
+tion prior pinit ∈R2 from either a GPS reading or a user
+map click, our goal is to perform large-scale geo-referenced
+6-DoF camera tracking and dense metric 3D reconstruction:
+{︁
+(TW
+t , Dt)
+}︁T
+t=0 = f
+(︁
+I⃓⃓
+M, pinit
+)︁
+,
+(1)
+where camera parameters TW
+t
+∈R9 [79] and the depth
+Dt ∈RH×W are both in metric scale, expressed in the
+global East-North-Up (ENU) world frame W.
+4. Map-based Localization and Reconstruction
+To achieve this goal, we first design a base model that can
+perform localization and reconstruction given images and
+the SD map. In contrast to previous methods that perform
+single-image localization using ground-truth intrinsics and
+gravity [61, 71], we leverage a transformer-based model gθ
+to jointly perform map localization and 3D reconstruction
+from multi-view images and their corresponding map tiles:
+{︁
+(TS
+j , Dj, gS
+j , sj, Vj)
+}︁N−1
+j=0 = gθ
+(︁
+{(Ij, Mj)}N−1
+j=0
+)︁
+, (2)
+where Mj ∈RHm×Wm is a 2D map tile. For each frame, gθ
+predicts the camera parameters TS
+j , depth Dj, and gravity
+gS
+j ∈S2 in the local coordinate frame S, alongside the log
+metric scale sj ∈R and a 3-DoF localization volume Vj ∈
+RHm×Wm×K, which represents the probability distribution
+over the 2D position and K heading bins on the map tile.
+4.1. Model Design
+We leverage a frozen multi-view transformer [79] and intro-
+duce a trainable map branch. A small DINOv3 encoder [68]
+first tokenizes each map tile Mj into map tokens zm
+j . At
+selected decoder layers, the geometry tokens zg
+j and map
+3
+
+
+1
+4
+16
+96
+0.5
+1
+2
+(a) median error (m)
+front crop
+4 crops
+4 crops + 4 diag.
+east
+north
+Lat.
+Lon.
+0.5
+0
+0.5 (b) mean residual (m)
+GPS GT
+Pseudo GT (ours)
+Figure 3. Pseudo GT Evaluation. Left: On the survey-grade
+MPMP benchmark, (a) multi-frame fusion reduces median error to
+sub-meter level, and (b) mean residuals center around zero. Right:
+Raw GPS (red) suffers from severe multipath offsets, while our
+pseudo GT (green) cleanly aligns with the street map.
+tokens zm
+j interact via frame-wise cross-attention (CA):
+˜zm
+j = CA
+(︁
+zm
+j , zg
+j
+)︁
+,
+˜zg
+j = Lin0
+(︂
+CA
+(︁
+zg
+j, ˜zm
+j
+)︁)︂
++ zg
+j.
+(3)
+where Lin0 denotes a zero-initialized linear layer [92]. In
+this way, visual observations are written into map tokens to
+identify visual landmarks for localization, while map struc-
+tural priors are written back into the geometry decoder to
+improve its metric geometry estimation. After the geome-
+try decoder, we attach two lightweight MLP heads to predict
+the gravity direction gS
+j and log metric scale sj.
+For map localization, a map decoder with alternating at-
+tention [78] and a DPT head [59] decode the map tokens
+into a position logit aj(x) for every map pixel x and a head-
+ing logit bj(c, r) for every map patch c and yaw bin r, which
+form the 3-DoF posterior
+Vj(x, r) = 1
+Zj
+exp
+(︁
+aj(x) + bj(c(x), r)
+)︁
+,
+(4)
+where Zj is the normalization factor. While this decoder
+provides robust multi-frame map localization, we addition-
+ally train a lightweight neural map matching head [61, 71]
+to further sharpen the posterior for sub-meter precision in
+both single- and multi-frame localization (see Appendix).
+4.2. Pseudo Geo-Referenced Ground Truth
+Our model requires geo-referenced poses as the ground
+truth for supervision. While crowd-sourced platforms such
+as Mapillary [47] provide abundant real-world videos with
+SfM reconstructions at scale, their geo-registration relies
+on consumer-grade GPS tags that are severely corrupted by
+multipath errors and systematic offsets [71], which would
+inject offsets into the learned model.
+To overcome this, we design a pseudo ground-truth gen-
+eration pipeline that fuses map localization probability vol-
+umes of a state-of-the-art neural map matcher [71] with ac-
+curate SfM poses. Furthermore, many Mapillary sequences
+are captured by 360◦panoramic cameras that provide om-
+nidirectional visual context.
+We exploit this by extract-
+ing multiple directional perspective crops, which naturally
+come with known relative poses that help resolve visual
+ambiguities. We validate our pseudo ground truth on the
+survey-grade MPMP benchmark [47] with centimeter-level
+RTK ground truth. As shown in Fig. 3(a), fusing multiple
+frames rapidly reduces the median position error to sub-
+meter level, with multi-crop approaches converging sub-
+stantially faster than front-facing alone. Fig. 3(b) shows that
+the mean errors along both east and north directions center
+tightly around zero, indicating negligible systematic offset.
+This produces accurate supervision for training our model
+at scale.
+4.3. Training
+We supervise the reconstruction with the camera, depth, and
+point losses of VGGT-Ω[79], the localization volume with
+the region-mass loss of AutoCompass [71]. In addition, we
+supervise gravity with a chordal loss and log metric scale
+with an ℓ1 loss. We thus optimize:
+L = Lcam + Ldepth + Lpoint + Lgrav + Lscale + Lloc. (5)
+We train our model using a mixture of data from Mapil-
+lary [47] and our own simulation of CARLA [21], which
+consists of over 40k scenes and 700k frames after filtering.
+Map Tile Sampling. Our model takes as input map tiles
+centered on a noisy position prior. We find that using in-
+dependent uniform noise for each map tile, as in single-
+image localization [71], leaks the ground-truth position to
+a multi-view geometric foundation model. Thus, we pri-
+marily model the tile centers as a temporally correlated OU
+process [72] to mimic real-world GPS noise [51].
+5. Large-Scale Mapping on Maps
+To enable our feed-forward model to map video with any
+number of frames, we reconstruct overlapping submaps us-
+ing gθ and optimize their global placement in a pose graph.
+5.1. Local Submap Reconstruction
+Each submap contains N frames, with half of them overlap-
+ping with consecutive submaps. The map tile of each frame
+is centered on the position estimated from a constant veloc-
+ity assumption. After feed-forward reconstruction and map
+localization of the submap i, we level its camera poses TS
+j
+with the gravity gS
+j and project them onto the ground plane,
+4
+
+
+(a)
+(b)
+(c)
+(d)
+(e)
+(f)
+Figure 4. Ambiguity in Map Localization. Under degraded views or similar structures in 2D street maps, our model can output plausible
+but completely wrong predictions.
+which gives the planar pose τij ∈SE(2) of each frame j rel-
+ative to the first frame. We freeze this local reconstruction
+and optimize its Sim(2) pose in the world, ξi = (pi, ϕi, si),
+i.e., its world position, heading, and log metric scale.
+5.2. Global Submap Localization
+For each new submap, our system has two ways of local-
+izing it in the world frame: i) Local ego-motion estimation,
+which accurately estimates relative poses between submaps,
+but accumulates drift; ii) Map localization, which provides
+drift-free global references independent of ego-motion, but
+can fail in ambiguous cases.
+To bring the best of both
+worlds, we build a pose graph with max-mixture [52] over
+a sliding window of submaps and minimize:
+{ξ∗
+i } = arg min
+{ξi}
+Einit + Eego + Escale + Emap.
+(6)
+The initialization term Einit = ∥p0 −pinit∥2
+Σinit anchors
+the first submap position using pinit with prior covariance
+Σinit from either a noisy GPS measurement or a user click.
+When a new submap comes in, we can estimate the relative
+pose via overlapping frames and use it for localization:
+Eego =
+∑︂
+i⃦⃦
+ξi ⊖(ξi−1 ⊕∆ˆξi)⃦⃦
+2
+Σi
+,
+(7)
+where Σi is the covariance derived from overlap residuals.
+To ensure the localization via ego-motion estimation is in
+metric scale, we combine the metric scale factor prediction
+of each submap ˆsi with a scale bias sb:
+Escale =
+∑︂
+i⃦⃦
+si −ˆsi + sb⃦⃦
+2
+Σs
+.
+(8)
+To prevent scale drift on straight roads, we keep sb fixed
+during pose graph optimization and update it via a running
+average across optimized submaps.
+Map Localization with Max-Mixture. Map localization
+usually contains ambiguity due to symmetric roads, repet-
+itive layouts, or occlusions. Under degraded views (e.g.,
+looking at the ground), the model can output sharp but
+wrong peaks or uninformative predictions (Fig. 4). This can
+lead to irreversible tracking failure. To address this, we first
+fuse the N per-frame probability volumes into the submap
+reference frame using the predicted relative poses:
+¯Vi(p, ϕ) ∝
+N−1
+∏︂
+j=0
+Vj
+(︁˜ξi ⊕τij
+)︁1/N
+,
+(9)
+where ˜ξi = (p, ϕ, ˜si) is a candidate submap pose whose
+scale ˜si is predicted from the previous submap through vi-
+sual odometry. Instead of keeping only the highest peak, we
+extract the top-M peaks, each with a pose ˆξm
+i , covariance
+Σm
+i
+and probability mass πm
+i , and add a null hypothesis
+(m = 0) to form a max-mixture [52]:
+Emap =
+∑︂
+i
+min
+m≥0
+[︂
+ρ
+(︁
+∥ξi ⊖ˆξm
+i ∥2
+Σm
+i
+)︁
+−2 log πm
+i
+]︂
+,
+(10)
+where ρ is the Huber loss. The null hypothesis (m = 0)
+has no residual, and its weight π0
+i is the mass at the median
+probability of valid cells in ¯Vi. When all candidates have
+large residuals or the probability volume is uninformative,
+the optimizer can choose the null hypothesis to seamlessly
+discard map localization and rely on ego-motion estimation.
+5.3. Versatile Modalities
+Stereo Cameras. With a calibrated stereo rig, we input both
+images and fuse their probability volumes via extrinsic cal-
+ibration. To constrain the metric scale, we track sparse fea-
+ture points across frames [41, 93] and minimize reprojection
+errors of triangulated 3D points. To handle stereo yaw mis-
+alignments that bias scale estimation, we jointly calibrate a
+global disparity offset online within the pose graph.
+IMU. When an IMU is available, we fuse its gravity esti-
+mation with our predicted gravity to level the submap. This
+can effectively reduce the vertical drift of our system.
+GPS. With GPS, we model its position as a unary factor
+weighted by its reported accuracy. To prevent multipath er-
+rors from corrupting tracking, we formulate it as a max-
+mixture with a null hypothesis to reject outliers.
+5
+
+
+Table 1. Comparison of ATE [m]↓on KITTI. As KITTI does not release geo-referencing for seq-03, we supply our own ground truth by
+registering its LiDAR scans to public survey data. Loop closure (LC) is used to correct the vertical drift.
+Category Method
+Metric LC
+Avg.
+00
+01
+02
+03
+04
+05
+06
+07
+08
+09
+10
+4.5k/3.7km 1.1k/2.5km 4.7k/5.1km 0.8k/0.6km 0.3k/0.4km 2.8k/2.2km 1.1k/1.2km 1.1k/0.7km 4.1k/3.2km 1.6k/1.7km 1.2k/0.9km
+Offline
+Scal3R [87]
+✗
+✓
+14.55
+4.30
+45.29
+42.06
+3.36
+1.74
+3.30
+2.49
+2.03
+36.69
+12.32
+6.46
+Glob3R [19]
+✗
+✓
+13.21
+2.77
+53.12
+30.10
+1.53
+0.75
+2.80
+2.67
+1.77
+32.76
+5.51
+11.51
+DA3-Long [40]
+✗
+✓
+16.83
+5.13
+78.76
+35.64
+5.38
+3.18
+3.04
+2.83
+2.32
+26.55
+8.86
+13.42
+VidMap [57]
+✗
+✓
+31.22
+3.52
+257.59
+23.13
+2.72
+1.22
+3.51
+7.41
+0.76
+22.36
+17.50
+3.71
+Online
+(mono)
+LingBot-Map [16]
+✗
+✗
+28.63
+27.17
+70.94
+112.02
+2.02
+1.36
+26.14
+16.61
+10.48
+23.82
+17.84
+6.48
+LoGeR [91]
+✗
+✗
+18.65
+30.47
+47.91
+36.32
+5.38
+1.95
+26.34
+6.60
+5.55
+24.41
+10.12
+10.11
+AMB3R-SLAM [76]
+✗
+✓
+13.11
+3.67
+55.91
+31.55
+4.80
+2.04
+2.68
+3.33
+1.73
+23.56
+9.03
+5.96
+Ours
+✓
+✗
+4.32
+4.87
+16.68
+5.54
+1.52
+1.00
+3.38
+2.10
+1.20
+4.37
+5.02
+1.88
+↪→SE(3)
+8.61
+4.87
+63.32
+5.55
+1.64
+1.26
+3.38
+2.10
+1.31
+4.37
+5.04
+1.89
+Ours + LC
+✓
+✓
+3.32
+1.33
+16.68
+5.04
+1.52
+1.00
+0.83
+1.58
+0.85
+2.16
+3.69
+1.88
+↪→SE(3)
+7.62
+1.34
+63.32
+5.05
+1.64
+1.26
+0.83
+1.59
+0.99
+2.18
+3.71
+1.89
+Online
+(stereo)
+AMB3R-SLAM [76]
+✗
+✓
+12.15
+2.67
+56.04
+29.89
+2.29
+0.74
+1.71
+3.69
+1.46
+23.46
+5.63
+6.05
+Ours
+✓
+✗
+2.73
+4.71
+2.59
+5.05
+1.05
+0.29
+3.33
+1.75
+0.94
+4.19
+4.65
+1.41
+↪→SE(3)
+2.82
+4.71
+2.60
+5.07
+1.41
+0.79
+3.34
+1.78
+1.09
+4.20
+4.65
+1.41
+Ours + LC
+✓
+✓
+1.59
+0.92
+2.59
+4.55
+1.05
+0.29
+0.60
+0.58
+0.43
+1.80
+3.31
+1.41
+↪→SE(3)
+1.71
+0.93
+2.60
+4.57
+1.41
+0.79
+0.60
+0.65
+0.69
+1.82
+3.32
+1.41
+Table 2.
+Comparison on LaMAria.
+Window-AUC [%]↑of
+the translation error following VidMap [57], and mean ATE [m]↓
+(Sim(3)/SE(3)-aligned; each recording’s ATE capped at 200 m).
+Window-AUC [%]↑
+ATE [m]↓
+Method
+Metric 100 m 200 m 500 m 1 km Full Sim(3) SE(3)
+ORB-SLAM3 [14]
+✗
+38.2
+26.9
+14.9
+11.7 10.2 114.22
+-
+ORB-SLAM3 + IMU [14]
+✓
+53.3
+54.2
+48.3
+40.9 44.5
+85.97
+93.73
+VINS-Fusion + IMU [58]
+✓
+55.5
+55.4
+53.5
+49.5 48.2
+46.69
+107.17
+LingBot-Map [16]
+✗
+13.7
+15.2
+16.3
+19.3 21.9
+91.65
+-
+AMB3R-SLAM [76]
+✗
+77.7
+71.9
+60.2
+50.0 47.0
+42.73
+-
+VidMap [57]
+✗
+84.2
+78.1
+67.3
+58.8 54.2
+44.13
+-
+Ours
+✓
+88.1
+91.1
+94.8
+96.5 97.2
+2.07
+2.08
+Ours + IMU
+✓
+88.1
+91.2
+95.1
+97.0 97.7
+1.78
+1.79
+Ours + GPS
+✓
+89.4
+92.2
+95.5
+97.0 97.5
+1.85
+1.87
+Ours stereo
+✓
+90.5
+92.7
+95.4
+96.9 97.4
+1.85
+1.87
+Ours + GPS + IMU
+✓
+89.4
+92.3
+95.9
+97.5 97.9
+1.54
+1.56
+Ours stereo + GPS + IMU
+✓
+91.1
+93.4
+96.2
+97.6 98.1
+1.43
+1.44
+6. Experiments
+6.1. Setup
+Benchmarks. We evaluate our method on 3 benchmarks
+that offer geo-referenced poses: KITTI [26], LaMAria [35],
+and Oxford Day and Night [85]. Among those, KITTI and
+LaMAria provide survey-grade geo-referenced poses. For
+depth evaluation, we use LiDAR point clouds from KITTI.
+Baselines. For large-scale mapping, we compare primarily
+against online methods: LingBot-Map [16] and AMB3R-
+SLAM [76]. We also compare against VidMap [57], an
+SfM method with slow offline optimization. For metric-
+scale depth estimation, we compare against state-of-the-
+art feed-forward 3D reconstruction methods, including
+AMB3R [75], DepthAnything 3 [40], and WildMoGe [86].
+For map-based visual localization, we compare against Au-
+toCompass [71], a state-of-the-art neural map matcher.
+6.2. Evaluation
+Large-Scale Metric Mapping.
+We benchmark our sys-
+tem on KITTI (Tab. 1), LaMAria (Tab. 2), and Oxford Day
+Table 3. Comparison of ATE [m]↓on Oxford Day and Night.
+We report Sim(3)/SE(3)-aligned ATE.
+Method
+Bod
+HBA
+Keb
+Obs
+Avg.
+Day
+23/7.1km
+6/0.9km
+13/3.5km
+13/2.8km
+55/14.3km
+LingBot-Map [16]
+12.44/-
+2.19/-
+4.38/-
+4.20/-
+7.47/-
+AMB3R-SLAM [76]
+2.51/-
+1.82/-
+1.45/-
+1.31/-
+1.90/-
+VidMap [57]
+2.48/-
+0.59/-
+0.79/-
+0.64/-
+1.44/-
+Ours
+0.86/0.98 1.10/1.46
+1.12/1.21 0.60/0.75
+0.89/1.03
+Night
+21/5.5km
+4/0.7km
+11/3.3km
+12/3.0km
+48/12.6km
+LingBot-Map [16]
+14.05/-
+4.46/-
+16.93/-
+7.53/-
+12.28/-
+AMB3R-SLAM [76]
+2.68/-
+1.39/-
+3.40/-
+3.24/-
+2.88/-
+VidMap [57]
+3.34/-
+0.66/-
+6.73/-
+2.11/-
+3.59/-
+Ours
+1.12/1.44 1.04/1.48
+1.48/2.05 0.91/1.00
+1.14/1.47
+Table 4. Metric Depth Evaluation on KITTI [26].
+†: train a
+metric scale head for fair comparison.
+Point
+Depth
+Method
+Rel↓δ1.03 ↑δ1.10 ↑δ1.25 ↑AbsRel↓δ1.03 ↑δ1.10 ↑δ1.25 ↑
+DA3 [40]
+16.44
+2.1
+26.0
+78.2
+28.65
+0.5
+2.3
+19.9
+WildMoGe [86] 14.27
+4.0
+37.0
+83.4
+23.09
+1.7
+7.6
+41.2
+AMB3R [75]
+12.83
+8.3
+51.7
+90.5
+14.34
+13.8
+43.8
+85.5
+VGGT-Ω[79]†
+11.07
+11.1
+61.4
+91.2
+12.77
+16.1
+49.4
+87.3
+Ours (FF)
+7.97
+36.7
+80.5
+92.6
+10.84
+21.2
+59.9
+90.1
+Ours
+7.35
+45.1
+82.9
+92.8
+8.21
+36.6
+77.7
+92.3
+and Night (Tab. 3), with qualitative results in Fig. 5. On
+KITTI, we achieve state-of-the-art tracking results without
+loop closure, outperforming AMB3R-SLAM [76] by 70%
+with loop closure.
+On LaMAria, our method maintains
+robust mapping over long horizons while baselines drift
+over time. On Oxford Day & Night, our method maintains
+consistent accuracy across day and night, showing that 2D
+street maps provide a structural prior against visual degra-
+dation.
+Notably, unlike conventional visual SLAM, our
+pipeline tracks directly in absolute geographic coordinates.
+In Tab. 5, we evaluate the geo-referencing of our estimated
+trajectories: our mapping pipeline enables accurate global
+localization, with our unified model achieving superior per-
+formance over a modular baseline combining AutoCom-
+6
+
+
+Figure 5. Large-Scale Online Mapping on KITTI [26] (Top) and LaMAria [35] (Bottom). Top-down views of the dense reconstruction
+of our monocular system without loop closure or alignment to the ground-truth trajectory.
+Table 5. Evaluation of Geo-Referencing. We report 2D ATE [m],
+position [m], and yaw [◦] recall without alignment.
+ATE 2D [m]↓
+Position [m]
+Yaw [◦]
+Method
+(Unaligned)
+R@1/3/5↑
+R@1/3/5↑
+KITTI
+AC [71]+Ω† [79]
+184.80
+18.9 63.0 71.1 54.6 75.7 78.6
+Ours
+10.75
+33.4 84.8 92.2 83.6 98.3 98.5
+LaMAria AC [71]+Ω† [79]
+2.16
+59.5 93.3 96.3 23.3 57.4 75.9
+Ours
+1.63
+65.1 93.8 97.4 25.4 59.9 77.9
+pass [71] and VGGT-Ω[79], highlighting both the benefit
+of a unified architecture and the versatility of our mapping
+framework across diverse city-scale mapping.
+Versatile Modalities.
+As shown in Tabs. 1 and 2, our
+method can take additional sensors: stereo cameras prevent
+scale drift in ambiguous scenes (e.g., KITTI-01), IMU grav-
+ity mitigates vertical drift, and GPS enhances robustness.
+Metric Depth Estimation. In Tab. 4, we benchmark met-
+ric geometry estimation on KITTI against state-of-the-art
+3D reconstruction models. Our feed-forward model (Ours
+(FF)) consistently outperforms existing baselines, achiev-
+ing over 2× higher precision on the fine-grained threshold
+(δ1.03) compared to other methods. After pose graph opti-
+mization with map localization (Ours), the metric accuracy
+is further improved. This highlights that 2D road maps can
+serve as an effective metric prior for our mapping pipeline.
+Map Localization. In Fig. 6, we evaluate 3-DoF map lo-
+calization against the state-of-the-art neural map matcher
+AutoCompass [71] across three settings: i) per-frame prob-
+ability readout, ii) sequential fusion with predicted metric
+relative poses (the practical setting for our system), and iii)
+sequential fusion with ground-truth relative poses. Overall,
+our method achieves the best recall across all settings.
+In sequential fusion, the neural map matcher [71] local-
+izes each frame independently, thereby benefiting from the
+variance reduction of multi-frame fusion with independent
+relative pose estimation. In contrast, our multi-view model
+jointly attends to all frames for both pose estimation and
+map localization, its map localization errors are not only
+temporally correlated, but also coupled with its own relative
+pose predictions. Consequently, sequential fusion without
+a matching head yields limited gains in fine-grained accu-
+racy (Ours w/o matching head). Our matching head breaks
+this correlation on top of the multi-view model, bringing the
+best of both paradigms with negligible overhead.
+6.3. Analysis
+Runtime Analysis. On a single H100, our monocular sys-
+tem runs at 10–14 FPS with a peak GPU memory of 18 GB.
+Mapping without Horizontal Drift Accumulation.
+A
+fundamental limitation of visual SLAM is its reliance on
+loop closures to avoid drift. By grounding tracking onto 2D
+street maps, our system naturally eliminates horizontal drift
+without loop revisiting. In Fig. 7(a), KITTI tracking error
+decomposition shows that adding loop closures barely af-
+fects horizontal error, while vertical error is halved. More-
+over, while existing SLAM accumulates drift over time, our
+7
+
+
+5
+25
+50
+75
+100
+LaMAria
+Recall [%]
+R@1m
+R@5m
+Position
+R@1°
+R@5°
+Heading
+1
+3 5
+10 20
+25
+50
+75
+100
+KITTI
+Recall [%]
+R@1m
+R@5m
+1
+3 5
+10 20
+R@1°
+R@5°
+R@1m
+R@5m
+Position
+R@1°
+R@5°
+Heading
+1
+3 5
+10 20
+R@1m
+R@5m
+1
+3 5
+10 20
+R@1°
+R@5°
+R@1m
+R@5m
+Position
+R@1°
+R@5°
+Heading
+1
+3 5
+10 20
+R@1m
+R@5m
+1
+3 5
+10 20
+R@1°
+R@5°
+Per-frame
+Fusion w/ predicted rel. poses
+Fusion w/ GT rel. poses
+#frames
+AutoCompass
+Ours
+Ours (w/o matching head)
+GT gravity + intrinsics
+predicted gravity + intrinsics
+GPS
+Figure 6. Map Localization. We compare our map localization results against AutoCompass [71] on the LaMAria and KITTI datasets.
+0
+2
+4
+(a) Sim(3) ATE [m]
+Horiz.
+Vert.
+3D
+1.39
+1.36
+2.62
+1.26
+3.09
+1.99
+0
+1k
+2k
+3k
+4k
+(b) Number of frames
+0
+10
+20
+30
+40
+Mean 2D ATE [m]
+1.35
+1.44
+15.06
+37.17
+Sim(2)
+SE(2)
+Ours
+Ours + LC
+AMB3R-SLAM w/o LC
+AMB3R-SLAM
+Figure 7. Drift on KITTI [26]. (a) ATE decomposition. (b) ATE
+w.r.t. the frame number. KITTI01 (Highway) is excluded.
+Table 6. Ablation Study on Training. Map localization recall
+[%]↑on LaMAria with 10 frames.
+Per-frame
+Fusion w/
+pred. poses
+Fusion w/
+GT poses
+Training labels
+R@1m
+R@1◦
+R@1m
+R@1◦
+R@1m
+R@1◦
+Raw GT
+30.1
+37.0
+42.7
+44.5
+52.1
+48.2
+Ours
+38.4
+40.2
+52.7
+48.8
+65.0
+55.6
+2D error remains stable throughout the sequence (Fig. 7(b)).
+Ablation Studies on Training.
+In Tab. 6, we evaluate
+the impact of our pseudo ground-truth generation pipeline
+against training on raw GPS-registered SfM poses from
+Mapillary [47]. Because consumer-grade GPS suffers from
+severe multipath errors and systematic offsets in urban en-
+vironments, supervising the model on these raw labels in-
+jects these biases into our model, reducing single-frame
+R@1 m from 38.4% to 30.1%. Notably, this performance
+gap widens under multi-frame sequential fusion (+10.0%
+with predicted poses and +12.9% with ground-truth poses).
+This is because while multi-frame fusion averages out zero-
+mean noise, it cannot correct the systematic biases.
+Ablation Studies on Large-Scale Mapping. In Tab. 7, we
+ablate our mapping pipeline designs. Without map local-
+ization, our model suffers from accumulated drift. Without
+the metric-scale head, we need to rely on the peak of the
+Table 7. Ablation Study on Mapping. Window-AUC [%]↑and
+mean ATE [m]↓on LaMAria, as in Tab. 2.
+Window-AUC [%]↑
+ATE [m]↓
+Method
+100 m 200 m 500 m 1 km Full Sim(3) SE(3)
+Ours w/o Emap
+85.8
+83.8
+78.5
+73.2 70.1
+22.19
+37.57
+Ours w/o scale head
+47.5
+39.7
+38.3
+37.8 33.8
+80.04
+146.35
+Ours w/o null
+85.6
+88.0
+92.6
+95.3 96.5
+2.77
+2.81
+Ours w/o top-5
+87.7
+90.5
+94.8
+96.6 96.6
+2.53
+2.54
+Ours w/o max-mixture
+79.4
+77.9
+81.3
+83.8 83.6
+19.51
+20.48
+Ours
+88.1
+91.1
+94.8
+96.5 97.2
+2.07
+2.08
+map localization to obtain the metric-scale factor. Due to
+the ambiguity of the map localization, this results in scale
+drift and catastrophic tracking failure. Finally, removing
+max-mixture significantly degrades ATE. This shows that
+due to the ambiguity of the map localization, we need to
+keep multiple hypotheses for robust mapping.
+Limitations and Future Work. Our system may struggle
+on long stretches of featureless roads, where 2D maps pro-
+vide limited constraints. However, in such scenarios, GNSS
+signals are rarely corrupted by urban multipath errors and
+can be readily integrated. Furthermore, our system still ex-
+hibits vertical drift without loop closure. Future work can
+use digital elevation models to avoid vertical drift.
+7. Conclusion
+We have presented MoM, a framework that grounds monoc-
+ular visual odometry and dense 3D reconstruction onto 2D
+street maps.
+Our system consists of a multi-view trans-
+former that unifies map localization and 3D reconstruc-
+tion, a pseudo ground-truth generation pipeline to train our
+model at scale, and a pipeline that achieves kilometer-scale
+metric mapping. By leveraging 2D street maps as a struc-
+tural prior, MoM avoids horizontal drift and achieves large-
+scale, gravity-aligned, geo-referenced, metric-scale online
+localization and mapping with state-of-the-art quality.
+8
+
+
+MoM: Metric World Mapping on Maps
+Supplementary Material
+A. Additional Model Details
+A.1. Neural Map Matching Head
+Following OrienterNet [61] and AutoCompass [71], our
+neural map matching head performs independent per-frame
+matching against 2D map tiles to achieve sub-meter preci-
+sion. Specifically, we extract features from our frozen ge-
+ometry encoder and upsample them with a DPT head. We
+leverage predicted gravity and intrinsics to rectify the up-
+sampled feature map and project it onto the BEV grid using
+depth bin probabilities predicted by an MLP head on top
+of depth DPT features. A lightweight map encoder extracts
+features from the map tile Mj, and the BEV features are ex-
+haustively correlated against neural map features across 2D
+translations and rotations, yielding the fine-grained local-
+ization volume Vh
+j (x, r). At inference, we fuse the multi-
+view volume Vj with the matching head volume Vh
+j to ob-
+tain the sharpened posterior V′
+j, which inherits the robust-
+ness of the multi-view model and the fine-grained precision
+from the matching head. This also alleviates the temporal
+bias in the multi-view model, improving localization per-
+formance under multi-frame sequential fusion.
+A.2. Metric-scale Head
+The metric-scale head predicts the log metric scale sj to
+convert scale-invariant geometry into metric scale. It takes
+multi-scale features from the geometry decoder and com-
+bines them with the predicted focal length (with gradi-
+ents detached). At inference, the scale measurement ˆsi of
+submap i in Eq. (8) is obtained by averaging sj across its
+submap frames.
+A.3. Gravity Head
+The gravity head predicts the unit gravity vector ˆgCj
+j in each
+camera frame, similarly taking the multi-scale geometric
+features conditioned on the predicted focal length as input.
+We map the per-frame gravity estimates to the sequence co-
+ordinate frame S and average them to form the sequence
+gravity ¯gS, which levels each submap at inference.
+B. Additional Training Details
+B.1. Training Losses
+Camera Loss. Following VGGT-Ω[79], we optimize the
+camera parameters consisting of the translation tj, rotation
+Rj, and field of view ϕj of each frame:
+Lcam = λcam
+[︂1
+N
+∑︂
+j
+(︂
+∥ˆtj −tj∥1 + ∠
+(︁ˆR⊤
+j Rj
+)︁
++ λfov ∥ˆϕj −ϕj∥1
+)︂
++ Lpair
+]︂
+,
+(11)
+where λcam = 5 and λfov = 0.5. Lpair is a pairwise pose
+loss over all frame pairs P, with relative poses (Rjk, tjk):
+Lpair =
+1
+|P|
+∑︂
+j,k∈P
+(︂
+1
+√
+2∥ˆRjk −Rjk∥F + ∥ˆtjk −tjk∥1
++ 2 log
+(︁
+1 + ∥ˆajk∥2∥ajk∥2 −ˆa⊤
+jkajk
+)︁)︂
+,
+(12)
+where ajk = (t⊤
+jk, 1)⊤is homogeneous relative translation.
+Scale Alignment.
+Before the camera, depth and point
+losses, we solve for the scale α that aligns the predicted
+depths of a sample with the ground truth, using the robust
+weighted-ℓ1 solver of MoGe [81], and multiply the pre-
+dicted depths and camera translations by α.
+Depth Loss. We use the confidence-aware depth loss of
+VGGT-Ω[79] without its gradient term:
+Ldepth = 1
+|Ω|
+∑︂
+j,i
+(︂
+cji wji| ˆdji−dji|−λconf log cji
+)︂
+, (13)
+where cji is the depth confidence, λconf = 0.2, and Ωde-
+notes the set of valid pixels. wji inversely reweights pixels
+by depth to prioritize near-range geometry. Top 2% residu-
+als are discarded to improve the robustness of the training.
+Point Loss. As in VGGT-Ω, we unproject the predicted
+depth with the predicted camera and the ground-truth depth
+with the ground-truth camera, both with the ground-truth
+intrinsics, into points ˆPji and Pji in S and optimize:
+Lpoint = 1
+|Ω|
+∑︂
+j,i
+wji ∥ˆPji −Pji∥1.
+(14)
+Gravity Loss. The gravity head predicts the unit gravity
+vector ˆgCj
+j
+for each frame in its local camera frame Cj,
+which is mapped to the sequence coordinate frame S as
+ˆgS
+j via the predicted camera rotation ˆRj.
+We supervise
+local gravity using the chordal distance ∥ˆgCj
+j
+−gCj
+j ∥2 =
+2 sin(θj/2) for an angular error θj:
+Lgrav = 1
+N
+∑︂
+j
+(︂
+∥ˆgCj
+j −gCj
+j ∥2+λcons ∥ˆgS
+j −¯gS∥2
+)︂
+, (15)
+where we set λcons = 0.1. Unlike the cosine distance, the
+chordal distance avoids vanishing gradients as angular er-
+rors approach zero.
+9
+
+
+Metric Scale Loss. We supervise the predicted log metric
+scale sj via an ℓ1 loss against the ground-truth log scale s∗:
+Lscale = 1
+N
+∑︂
+j⃓⃓
+sj −s∗⃓⃓,
+(16)
+Map Localization Loss. Following the region-mass formu-
+lation of AutoCompass [71], Lloc minimizes the negative
+log posterior probability mass of Eq. (4) within a 3×3-pixel
+spatial window Wj, with a Gaussian-smoothed heading tar-
+get kj(r), to account for noise in our pseudo ground truth:
+Lloc = −1
+N
+∑︂
+j
+log
+∑︂
+x∈Wj
+exp
+(︂∑︂
+r
+kj(r) log Vj(x, r)
+)︂
+.
+(17)
+Neural Map Matching Head. We train the matching head
+in a second stage with gθ frozen, using Lloc on its own vol-
+ume as the only loss.
+B.2. Map Tile Sampling
+As shown in the toy example in Fig. 8, sampling inde-
+pendent tile offsets across frames leaks ground-truth infor-
+mation: with accurate relative poses across frames, inde-
+pendent tile offsets allow the model to trivially derive the
+ground-truth location directly from the perturbed map tile,
+bypassing the need to learn map localization from visual ob-
+servations. Thus, we use tile sampling with temporally cor-
+related noise. Specifically, each 128 × 128 m map tile (at 2
+pixels/m) is shifted from the ground truth by a uniform base
+offset shared across all frames plus an Ornstein–Uhlenbeck
+walk:
+wj = ρ wj−1 + σ
+√︁
+1 −ρ2 ϵj,
+ρ = e−∆t/τ,
+(18)
+where ϵj ∼N(0, I), w0 ∼N(0, σ2I), ∆t is the frame
+time step, τ is the temporal correlation constant, and σ con-
+trols the noise scale.
+B.3. Training Data
+Data Simulation. We use six towns in CARLA 0.9.15 [21]
+(Town01–05 and Town10HD) to render synthetic sequences
+that consist of 3,000 scenes and 150k frames. The dataset
+models both vehicle and pedestrian trajectories under di-
+verse weather conditions, dynamic traffic, and varying cam-
+era setups. Ground-truth 2D map rasters are procedurally
+synthesized from CARLA’s OpenDRIVE road graphs and
+semantic labels of the 3D assets. In this way, we can ob-
+tain synthetic data with perfect geo-referencing and dense
+metric depth ground truth for training our model.
+Data Filtering. We train our model on a mixture of crowd-
+sourced Mapillary sequences (MPSD [2], MGL [61]),
+survey-grade Mapillary Metropolis [47], and our CARLA
+simulation [21]. For MPSD and MGL, we create pseudo
+ground-truth via AutoCompass [71] and filter candidate
+Frame 1
+Frame 2
+Frame 3
+T12
+T23
+(a)
+(b)
+(c)
+Figure 8. Leakage of independent tile offsets. (a) The map tiles
+of three frames, centred on the ground truth (red). (b) With the
+known relative poses, all nine placements of the trajectory (one
+colour each) fit all three tiles. (c) Each frame’s tile is shifted by its
+own offset, leaving only the ground truth in this example.
+scenes across three criteria: (i) geo-referencing validity, dis-
+carding scenes where the median SfM-to-GPS distance ex-
+ceeds 5 m; (ii) depth completeness, requiring at least 5%
+and 20% valid depth coverage for MPSD and MGL re-
+spectively, and (iii) pose–depth consistency, filtering out
+the scenes with poor multi-view covisibility with baselines
+≥1 m. Furthermore, to ensure reliable map supervision,
+we reject scenes where pseudo-ground-truth optimization
+diverges by more than 15 m or 20◦from the SfM trajectory.
+In total, 42,013 scenes pass this filtering, yielding over 700k
+frames for training.
+Data Coverage. MGL [61] contains 11 cities (Avignon,
+Berlin, Helsinki, Le Mans, Milan, Montrouge, Nantes,
+Paris, San Francisco, Toulouse, and Vilnius), Mapillary
+Metropolis [47] is in Detroit, and MPSD [2] has global cov-
+erage. Our training data does not overlap with any evalua-
+tion benchmark: the closest training frame lies 0.7 km from
+KITTI, 2.6 km from LaMAria, and 54.5 km from Oxford.
+C. Additional Evaluation Details
+C.1. KITTI 03 Ground Truth
+As KITTI did not release raw GPS data for sequence 03, we
+supply our own geo-referenced ground truth using a coarse-
+to-fine registration pipeline. We first align the trajectory
+with 2D OSM road centerlines for initialization, and then
+perform fine registration by aligning LiDAR point clouds
+to public geographic survey data, including a digital terrain
+model and LoD2 building models, via ICP. We validate this
+10
+
+
+pipeline on three neighboring drives recorded on the same
+day with OXTS GPS/INS ground truth (drives 0061, 0064,
+and 0070). Our registration pipeline achieves an average 2D
+position error of 0.28 m and a heading error of 0.07◦. This
+confirms that our registered trajectory is accurate enough to
+serve as the ground truth for geo-referencing.
+C.2. Evaluation Metrics
+Camera Tracking.
+We evaluate our trajectory accuracy
+via the root-mean-square Absolute Trajectory Error (ATE)
+of 3D camera positions. To evaluate metric-scale camera
+tracking, we use two different alignment protocols:
+• Sim(3)-aligned ATE estimates a 7-DoF similarity trans-
+formation (rotation, translation, and a scale factor) to
+ground truth. While commonly used to evaluate monocu-
+lar SLAM, it cannot measure metric-scale estimation.
+• SE(3)-aligned ATE estimates only a 6-DoF rigid transfor-
+mation (scale fixed to 1), directly measuring metric-scale
+trajectory accuracy. Notably, our method achieves nearly
+identical Sim(3) and SE(3) ATE across the majority of
+test scenes, demonstrating accurate metric-scale tracking.
+On LaMAria (Tab. 2),
+following VidMap [57],
+we
+additionally report Window-AUC over path lengths of
+{100 m, 200 m, 500 m, 1 km} and the full trajectory, mea-
+suring the area under the cumulative translation-error curve
+up to 5% of the window length after Sim(3) alignment.
+Map Localization. To evaluate geo-referenced localization
+(Tab. 5 and Fig. 6), we report unaligned 2D ATE and posi-
+tion/heading recall (R@1/3/5 m and R@1/3/5◦) directly in
+world coordinates without any trajectory alignment.
+Metric Geometry Estimation. For metric reconstruction
+on KITTI (Tab. 4), we evaluate both unprojected point
+clouds and depth maps against LiDAR ground truth without
+scale alignment. We report relative error (Rel) and thresh-
+old accuracy δτ (τ ∈{1.03, 1.10, 1.25}), where the δ1.03
+threshold highlights our metric-scale precision.
+D. Additional Mapping Pipeline Details
+Submap-based Pose Graph Optimization.
+Our map-
+ping pipeline divides the video into overlapping submaps
+of N = 16 frames with 50% overlap. Each submap state
+ξi = (pi, ϕi, si) is parameterized by its 2D planar posi-
+tion pi ∈R2, heading ϕi ∈[−π, π), and log metric scale
+si ∈R. We solve Eq. (6) over a sliding window of 30
+submaps using Levenberg–Marquardt optimization with an-
+alytic Jacobians. Since the max-mixture formulation con-
+tains several discrete mode selections, we solve it via al-
+ternating between updating discrete mode selection and re-
+solving the pose graph optimization until convergence.
+Ego-motion Term. We estimate the Sim(2) transformation
+∆ˆξi between consecutive submaps from their overlapping
+frames after gravity leveling. The relative rotation is com-
+puted as the circular median of the per-frame relative ro-
+Table 8. Starting from device GPS on LaMAria. Window-AUC
+[%]↑and mean ATE [m]↓as in Tab. 2. Both start with the first
+frame with a GPS reading of reported accuracy within 32 m.
+Window-AUC [%]↑
+ATE [m]↓
+Start
+100 m 200 m 500 m 1 km Full Sim(3) SE(3)
+Ground truth
+87.7
+90.8
+94.6
+96.5 97.1
+1.97
+1.99
+Device GPS
+87.6
+90.8
+94.6
+96.5 97.1
+1.99
+2.00
+Table 9. Geo-referencing with a device GPS start on LaMAria.
+2D ATE [m], position [m], and yaw [◦] recall without alignment.
+ATE 2D [m]↓
+Position [m]
+Yaw [◦]
+Start
+(Unaligned)
+R@1/3/5↑
+R@1/3/5↑
+Ground truth
+1.63
+64.2 93.7 97.4 25.4 60.1 78.1
+Device GPS
+1.65
+64.3 93.6 97.4 25.3 60.0 78.1
+tations, and the relative translation and log scale are then
+solved via linear least squares over the camera centers. The
+diagonal standard deviations of Σi = diag(σ2
+p, σ2
+p, σ2
+ϕ, σ2
+s)
+are estimated from the alignment residuals for position,
+heading, and log scale, respectively.
+Map Term. We extract the top M = 5 modes from ¯Vi
+via non-maximum suppression and compute each compo-
+nent’s mean, covariance Σm
+i , and probability mass πm
+i
+as
+the moments within a ±3 m × ±15◦neighborhood around
+its peak (with the null weight π0
+i set to the mass of the same
+neighborhood at the median volume probability).
+Initialization. We initialize the trajectory using the 2D po-
+sition of the first frame as pinit with a 2 m isotropic prior
+(Σinit = 4I), or a noisy GPS fix with its reported uncer-
+tainty. The initial heading is resolved directly from the map
+localization peaks of the first submap.
+Metric Scale Bias. The metric-scale prediction ˆsi may ex-
+hibit a systematic bias sb across different scenes. To ad-
+dress this, after each pose graph optimization, we remove
+the scale-head term in Eq. (8) and solve for a reference scale
+sref
+i
+with its variance Σref
+i . Given the residual ri = ˆsi −sref
+i
+and weight wi = (Σs+Σref
+i )−1, we update the metric-scale
+bias over the set of frozen submaps F:
+sb =
+∑︁
+i∈F wiri
+Σ−1
+b
++ ∑︁
+i∈F wi
+,
+(19)
+where Σs = Σb = 0.12 are the prior variances of the scale
+measurement and sb, respectively. In this way, we can adap-
+tively estimate the metric-scale bias from visual odometry
+and map localization.
+Heights. As our pose graph is planar, we recover heights
+by placing the leveled submaps at their optimized scale and
+chaining them over the shared frames. Since small grav-
+ity errors cause height drift, we smooth the gravity of the
+submaps over the window before computing heights.
+11
+
+
+Table 10. Per-sequence ATE [m] ( Sim(3)/SE(3)) on LaMAria (Tab. 2).
+Method
+Metric
+R-11
+R-12
+R-13
+1-19
+1-20
+2-11
+2-12
+3-17
+3-18
+4-10
+4-11
+Avg.
+2.4k/0.5km
+5.1k/1.0km
+7.0k/1.2km
+4.6k/1.0km
+5.1k/1.1km
+5.9k/1.3km
+8.4k/2.1km
+8.9k/2.0km
+8.5k/1.7km
+7.1k/1.4km
+5.6k/1.1km
+ORB-SLAM3 [14]
+✗
+82.95/-
+140.61/-
+73.74/-
+78.97/-
+56.43/-
+83.11/-
+>200/-
+114.65/-
+180.76/-
+109.57/-
+135.62/-
+114.22/-
+ORB-SLAM3 + IMU [14]
+✓
+1.35/2.13 131.37/>200 104.10/104.10
+1.65/6.41
+1.93/5.05
+116.84/116.84
+5.07/10.64
+8.83/11.31
+>200/>200 197.79/197.79 176.77/176.77
+85.97/93.73
+VINS-Fusion + IMU [58]
+✓
+1.77/4.70
+69.96/>200
+8.26/8.82
+49.37/>200 75.86/>200
+14.43/14.48
+45.65/55.88
+82.07/>200
+42.19/58.32
+87.97/>200
+36.08/36.61
+46.69/107.17
+LingBot-Map [16]
+✗
+22.10/-
+108.52/-
+47.59/-
+105.71/-
+63.21/-
+88.27/-
+100.06/-
+98.69/-
+50.13/-
+183.40/-
+140.50/-
+91.65/-
+AMB3R-SLAM [76]
+✗
+4.45/-
+32.23/-
+38.09/-
+21.06/-
+36.69/-
+39.32/-
+50.13/-
+76.88/-
+57.64/-
+88.72/-
+24.79/-
+42.73/-
+VidMap [57]
+✗
+1.56/-
+5.74/-
+51.30/-
+14.87/-
+25.87/-
+43.87/-
+19.33/-
+69.61/-
+48.39/-
+187.03/-
+17.84/-
+44.13/-
+Ours
+✓
+0.95/0.96
+1.14/1.15
+2.55/2.55
+1.11/1.14
+2.31/2.41
+1.23/1.23
+2.29/2.30
+2.55/2.55
+3.46/3.47
+2.36/2.36
+2.80/2.80
+2.07/2.08
+Ours + IMU
+✓
+0.91/0.91
+1.00/1.01
+2.23/2.23
+1.08/1.11
+2.30/2.41
+1.48/1.48
+2.18/2.18
+2.41/2.41
+1.86/1.87
+2.20/2.20
+1.91/1.91
+1.78/1.79
+Ours + GPS
+✓
+1.17/1.21
+1.16/1.18
+1.64/1.64
+1.11/1.14
+2.31/2.41
+1.26/1.26
+2.24/2.25
+1.98/1.98
+3.42/3.43
+1.53/1.53
+2.55/2.56
+1.85/1.87
+Ours stereo
+✓
+0.90/0.91
+1.21/1.21
+2.10/2.11
+1.06/1.07
+2.47/2.57
+1.08/1.08
+1.87/1.87
+1.53/1.56
+3.53/3.54
+2.05/2.05
+2.56/2.57
+1.85/1.87
+Ours + GPS + IMU
+✓
+1.14/1.18
+1.02/1.04
+1.41/1.42
+1.08/1.11
+2.30/2.40
+1.52/1.52
+2.14/2.14
+1.79/1.79
+1.76/1.76
+1.27/1.27
+1.52/1.54
+1.54/1.56
+Ours stereo + GPS + IMU
+✓
+1.00/1.00
+0.99/1.01
+1.32/1.33
+1.01/1.01
+2.47/2.58
+1.43/1.43
+1.79/1.79
+1.33/1.35
+1.74/1.74
+1.10/1.10
+1.50/1.53
+1.43/1.44
+Figure 9. Visually Degraded Scenes. Boreas [42] night drive with ice on the lens (5.4 km), and two Oxford Night [85] scenes.
+Loop Closure. We use MegaLoc [4] and 2D distance to
+retrieve loop candidates for each submap.
+For each re-
+trieved candidate, we jointly process the first 8 frames of
+both submaps in a single forward pass and align each half
+to its submap via Sim(3) to obtain a 3D relative position
+constraint to optimize the trajectory.
+E. Additional Results
+Sensitivity to Initialization Noise.
+To evaluate robust-
+ness to noisy initial positions, we initialize our system on
+LaMAria using raw device GPS rather than the ground-truth
+starting position. To account for the GPS cold start, we use
+the first GPS fix with a reported accuracy within 32 m as
+pinit, setting its reported uncertainty as the standard de-
+viation of Σinit. As shown in Tabs. 8 and 9, initializing
+from noisy device GPS achieves nearly identical tracking
+and geo-referencing accuracy to ground-truth initialization,
+confirming our system’s robustness to initialization noise.
+Map Tile Centers. To evaluate whether the map tile centers
+affect the metric-scale estimation, we share a single map tile
+centered on the first frame’s position prior across all frames
+of a submap. As in Tab. 11, the feed-forward metric depth
+performance on KITTI remains almost identical.
+Table 11. Feed-forward metric depth on KITTI [26] with a
+shared map tile. Metrics as in Tab. 4. First-frame tile: all frames
+of a submap share the same map tile.
+Method
+AbsRel↓
+δ1.03 ↑
+δ1.10 ↑
+δ1.25 ↑
+Ours (FF)
+10.84
+21.2
+59.9
+90.1
+Ours (FF), first-frame tile
+10.83
+21.3
+60.0
+90.1
+LaMAria Per-Scene Decomposition. Tab. 10 shows per-
+scene ATE on the LaMAria dataset. Our method achieves
+the best robustness and tracking accuracy across all scenes.
+Per-Sequence Geo-Referencing. Tab. 12 decomposes the
+geo-referencing results of Tab. 5 per sequence. Under the
+same large-scale mapping pipeline, our unified model is
+much more robust than the combination of VGGT-Ωand
+AutoCompass [71].
+Visually Degraded Scenes. Fig. 9 shows our system on
+three severely degraded sequences: a nighttime Boreas [42]
+drive where ice partially occludes the lens and scatters head-
+lights into severe glare, and two Oxford Night [85] traverses
+in near darkness. Despite these adverse conditions, our sys-
+tem maintains stable tracking across kilometer-scale trajec-
+tories, highlighting the effectiveness of 2D maps as a struc-
+tural prior when visual observations degrade.
+12
+
+
+Table 12. Per-sequence geo-referencing on KITTI (left) and LaMAria (right), decomposing Tab. 5: AC [71]+Ω† [79] vs. ours, 2D ATE
+[m] and position [m] / yaw [◦] recall [%] without alignment.
+KITTI
+LaMAria
+ATE 2D [m]↓
+Position [m]
+Yaw [◦]
+ATE 2D [m]↓
+Position [m]
+Yaw [◦]
+Method
+Seq.
+(Unaligned)
+R@1/3/5↑
+R@1/3/5↑
+Seq.
+(Unaligned)
+R@1/3/5↑
+R@1/3/5↑
+AC+Ω†
+00
+1.63
+39.7
+96.1
+100.0
+73.2
+96.8
+99.7
+R-11
+1.11
+51.6
+100.0
+100.0
+20.6
+53.5
+72.6
+Ours
+1.29
+60.5
+95.9
+100.0
+84.9
+99.5
+99.6
+0.86
+74.5
+100.0
+100.0
+25.2
+59.3
+76.9
+AC+Ω†
+01
+282.51
+7.0
+19.6
+21.4
+28.1
+48.2
+68.1
+R-12
+0.94
+64.4
+100.0
+100.0
+21.6
+56.7
+77.0
+Ours
+100.78
+0.7
+18.9
+23.9
+50.8
+83.2
+83.5
+0.94
+79.5
+99.2
+100.0
+23.5
+56.5
+76.2
+AC+Ω†
+02
+1423.43
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+R-13
+1.80
+54.0
+93.2
+95.5
+22.1
+54.9
+74.2
+Ours
+2.07
+33.8
+85.0
+98.1
+76.8
+99.6
+100.0
+2.15
+62.1
+89.1
+95.4
+23.0
+56.2
+76.8
+AC+Ω†
+03
+3.43
+21.6
+64.4
+76.0
+62.6
+100.0
+100.0
+1-19
+1.18
+80.2
+95.3
+99.8
+23.8
+57.5
+76.7
+Ours
+2.32
+31.5
+80.8
+94.1
+94.9
+100.0
+100.0
+0.96
+74.0
+99.7
+100.0
+26.2
+59.9
+78.4
+AC+Ω†
+04
+2.96
+16.3
+65.5
+90.5
+100.0
+100.0
+100.0
+1-20
+2.40
+62.1
+91.1
+93.0
+23.7
+57.1
+74.2
+Ours
+2.68
+0.0
+73.9
+98.1
+100.0
+100.0
+100.0
+2.45
+59.6
+86.4
+91.5
+23.1
+55.8
+75.0
+AC+Ω†
+05
+309.01
+0.0
+0.2
+0.4
+0.0
+0.0
+0.0
+2-11
+1.08
+67.1
+99.7
+100.0
+27.9
+66.4
+83.9
+Ours
+0.93
+69.8
+100.0
+100.0
+93.3
+100.0
+100.0
+1.12
+60.4
+99.4
+99.8
+26.2
+66.1
+83.1
+AC+Ω†
+06
+1.76
+24.7
+96.2
+100.0
+87.1
+99.7
+100.0
+2-12
+4.86
+61.4
+88.5
+93.2
+30.8
+65.9
+81.1
+Ours
+1.62
+34.6
+100.0
+100.0
+91.9
+99.0
+100.0
+1.94
+68.6
+93.1
+95.9
+29.6
+66.1
+82.5
+AC+Ω†
+07
+1.29
+41.5 100.0 100.0
+72.9
+99.1
+100.0
+3-17
+3.13
+58.1
+83.6
+92.2
+24.2
+57.5
+74.9
+Ours
+1.22
+42.7
+100.0
+100.0
+83.8
+100.0
+100.0
+2.28
+59.9
+87.7
+95.8
+24.8
+58.3
+75.3
+AC+Ω†
+08
+2.25
+21.9
+85.5
+98.1
+69.8
+99.6
+100.0
+3-18
+1.05
+67.7
+99.2
+100.0
+25.9
+63.7
+81.2
+Ours
+1.84
+37.7
+90.7
+100.0
+82.6
+100.0
+100.0
+1.31
+73.1
+93.4
+100.0
+29.5
+65.3
+82.0
+AC+Ω†
+09
+2.45
+15.2
+82.3
+96.0
+45.8
+89.6
+97.2
+4-10
+4.43
+50.4
+85.4
+86.5
+17.1
+47.7
+67.1
+Ours
+1.93
+17.9
+91.0
+100.0
+69.6
+100.0
+100.0
+2.14
+68.9
+92.9
+93.5
+27.2
+63.4
+79.8
+AC+Ω†
+10
+2.12
+20.3
+83.3
+100.0
+61.3
+100.0
+100.0
+4-11
+1.83
+37.2
+90.0
+99.6
+18.5
+51.0
+71.7
+Ours
+1.55
+37.8
+97.1
+100.0
+90.9
+99.5
+100.0
+1.76
+35.7
+91.4
+100.0
+20.8
+52.4
+71.0
+AC+Ω†
+Avg.
+184.80
+18.9
+63.0
+71.1
+54.6
+75.7
+78.6
+Avg.
+2.16
+59.5
+93.3
+96.3
+23.3
+57.4
+75.9
+Ours
+10.75
+33.4
+84.8
+92.2
+83.6
+98.3
+98.5
+1.63
+65.1
+93.8
+97.4
+25.4
+59.9
+77.9
+13
+
+
+References
+[1] Ignacio Alzugaray, Marwan Taher, and Andrew J Davison.
+ACE-SLAM: Scene coordinate regression for neural implicit
+real-time SLAM. arXiv preprint arXiv:2512.14032, 2025. 3
+[2] Manuel L´opez Antequera, Pau Gargallo, Markus Hofinger,
+Samuel Rota Bulo, Yubin Kuang, and Peter Kontschieder.
+Mapillary planet-scale depth dataset. In Proceedings of the
+European Conference on Computer Vision (ECCV), pages
+589–604. Springer, 2020. 10
+[3] Axel
+Barroso-Laguna,
+Tommaso
+Cavallari,
+Victor
+Prisacariu, and Eric Brachmann.
+A scene is worth a
+thousand features: Feed-forward camera localization from
+a collection of image features. In Proceedings of the Inter-
+national Conference on Learning Representations (ICLR),
+2026. 2
+[4] Gabriele Berton and Carlo Masone. Megaloc: One retrieval
+to place them all. In 2025 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition Workshops (CVPRW),
+pages 2852–2858. IEEE, 2025. 12
+[5] Eric Brachmann and Carsten Rother. Learning less is more
+– 6D camera localization via 3D surface regression. In Pro-
+ceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), 2018. 2
+[6] Eric Brachmann and Carsten Rother.
+Visual camera re-
+localization from RGB and RGB-D images using DSAC.
+IEEE Transactions on Pattern Analysis and Machine Intel-
+ligence (PAMI), 44(9), 2022.
+[7] Eric Brachmann, Alexander Krull, Sebastian Nowozin,
+Jamie Shotton, Frank Michel, Stefan Gumhold, and Carsten
+Rother. DSAC – differentiable RANSAC for camera local-
+ization. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), 2017.
+[8] Eric Brachmann, Tommaso Cavallari, and Victor Adrian
+Prisacariu.
+Accelerated coordinate encoding: Learning to
+relocalize in minutes using RGB and poses.
+In Proceed-
+ings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), 2023.
+[9] Eric Brachmann, Jamie Wynn, Shuai Chen, Tommaso Cav-
+allari, ´Aron Monszpart, Daniyar Turmukhambetov, and Vic-
+tor Adrian Prisacariu. Scene coordinate reconstruction: Pos-
+ing of image collections via incremental learning of a relo-
+calizer. In Proceedings of the European Conference on Com-
+puter Vision (ECCV), 2024. 2
+[10] Marcus A Brubaker, Andreas Geiger, and Raquel Urtasun.
+Lost!
+Leveraging the crowd for probabilistic visual self-
+localization.
+In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), 2013. 3
+[11] Leonard Bruns, Axel Barroso-Laguna, Tommaso Caval-
+lari, ´Aron Monszpart, Sowmya Munukutla, Victor Adrian
+Prisacariu, and Eric Brachmann. ACE-G: Improving gener-
+alization of scene coordinate regression through query pre-
+training. In Proceedings of the International Conference on
+Computer Vision (ICCV), 2025. 2
+[12] Alessandro Burzio, Tobias Fischer, Sven Elflein, Qunjie
+Zhou, Riccardo de Lutio, Jiawei Ren, Jiahui Huang, Shengyu
+Huang, Marc Pollefeys, Laura Leal-Taix´e, Zan Gojcic, and
+Haithem Turki. D´ej`a View: Looping transformers for multi-
+view 3D reconstruction. In Advances in Neural Information
+Processing Systems (NeurIPS), 2026. 2
+[13] Yohann Cabon, Lucas Stoffl, Leonid Antsfeld, Gabriela
+Csurka, Boris Chidlovskii, Jerome Revaud, and Vincent
+Leroy. MUSt3R: Multi-view network for stereo 3D recon-
+struction. In Proceedings of the IEEE Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2025. 2, 3
+[14] Carlos Campos, Richard Elvira, Juan J. G´omez Rodr´ıguez,
+Jos´e M. M. Montiel, and Juan D. Tard´os. ORB-SLAM3: An
+accurate open-source library for visual, visual–inertial, and
+multimap SLAM. IEEE Transactions on Robotics (T-RO),
+37(6), 2021. 6, 12
+[15] Federico Camposeco, Andrea Cohen, Marc Pollefeys, and
+Torsten Sattler. Hybrid scene compression for visual local-
+ization. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), 2019. 2
+[16] Lin-Zhuo Chen, Jian Gao, Shangzhan Zhang, Yihang Chen,
+Ka Leong Cheng, Yipengjing Sun, Liangxiao Hu, Nan Xue,
+Xing Zhu, Yujun Shen, Yao Yao, and Yinghao Xu. LingBot-
+Map: Geometric context transformer for streaming 3D re-
+construction. arXiv preprint arXiv:2604.14141, 2026. 2, 3,
+6, 12
+[17] Shuai Chen, Tommaso Cavallari, Victor Adrian Prisacariu,
+and Eric Brachmann. Map-relative pose regression for visual
+re-localization. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), 2024. 2
+[18] Andrew J Davison, Ian D Reid, Nicholas D Molton, and
+Olivier Stasse.
+MonoSLAM: Real-time single camera
+SLAM. IEEE Transactions on Pattern Analysis and Machine
+Intelligence (PAMI), 29(6), 2007. 3
+[19] Junyuan Deng, Heng Li, Kejie Qiu, Lingteng Qiu, Rui Peng,
+Weichao Shen, Weihao Yuan, Siyu Zhu, Zilong Dong, and
+Ping Tan. Glob3R: Global structure-from-motion with 3D
+foundation models. In Advances in Neural Information Pro-
+cessing Systems (NeurIPS), 2026. 6
+[20] Siyan Dong, Shuzhe Wang, Shaohui Liu, Lulu Cai, Qingnan
+Fan, Juho Kannala, and Yanchao Yang. Reloc3r: Large-scale
+training of relative camera pose regression for generalizable,
+fast, and accurate visual localization. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2025. 2
+[21] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. CARLA: An open urban driving
+simulator. In Conference on Robot Learning (CoRL), 2017.
+4, 10
+[22] Jakob Engel, Thomas Sch¨ops, and Daniel Cremers. LSD-
+SLAM: Large-scale direct monocular SLAM.
+In Pro-
+ceedings of the European Conference on Computer Vision
+(ECCV), 2014. 3
+[23] Georgios Floros, Benito van der Zander, and Bastian Leibe.
+OpenStreetSLAM: Global vehicle localization using Open-
+StreetMaps. In Proceedings of the IEEE International Con-
+ference on Robotics and Automation (ICRA), 2013. 3
+[24] Christian Forster, Matia Pizzoli, and Davide Scaramuzza.
+SVO: Fast semi-direct monocular visual odometry. In Pro-
+ceedings of the IEEE International Conference on Robotics
+and Automation (ICRA), 2014. 3
+14
+
+
+[25] Jingnan Gao, Zhe Wang, Xianze Fang, Xingyu Ren, Zhuo
+Chen, Shengqi Liu, Yuhao Cheng, Jiangjing Lyu, Xiaokang
+Yang, and Yichao Yan. MoRE: 3D visual geometry recon-
+struction meets mixture-of-experts.
+In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2026. 2
+[26] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we
+ready for autonomous driving? The KITTI vision benchmark
+suite. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), 2012. 6, 7, 8, 12
+[27] Jiarong Han, Jincheng Xiong, Yuzhou Liu, Linzhe Shi,
+Changjie Wu, Ning Guo, Mu Xu, Hang Zhang, and Ming
+Qian. Revisiting local context for long-horizon streaming
+3D reconstruction. arXiv preprint arXiv:2608.27529, 2026.
+2
+[28] Sixing Hu, Mengdan Feng, Rang MH Nguyen, and Gim Hee
+Lee. CVM-Net: Cross-view matching network for image-
+based ground-to-aerial geo-localization.
+In Proceedings
+of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), 2018. 2
+[29] Wonbong Jang, Philippe Weinzaepfel, Vincent Leroy, Lour-
+des Agapito, and Jerome Revaud. Pow3R: Empowering un-
+constrained 3D reconstruction with camera and scene priors.
+In Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), 2025. 2
+[30] Tinghao Jiang, Sheng Tang, Shengzhe Wei, Juntong Fang,
+Weiqi Zhang, Junsheng Zhou, and Zesong Li. GeoWeaver:
+Accurate long-sequence 3D reconstruction via hierarchi-
+cal geometric assembly. arXiv preprint arXiv:2608.17389,
+2026. 2
+[31] Zeren Jiang, Chuanxia Zheng, Iro Laina, Diane Larlus, and
+Andrea Vedaldi. Geo4D: Leveraging video generators for
+geometric 4D scene reconstruction. In Proceedings of the
+International Conference on Computer Vision (ICCV), 2025.
+2
+[32] Linyi Jin, Richard Tucker, Zhengqi Li, David Fouhey, Noah
+Snavely, and Aleksander Holynski. Stereo4D: Learning how
+things move in 3D from internet stereo videos. In Proceed-
+ings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), 2025. 2
+[33] Ben Kaye, Tomas Jakab, Shangzhe Wu, Christian Rupprecht,
+and Andrea Vedaldi. DualPM: Dual posed-canonical point
+maps for 3D shape and pose reconstruction.
+In Proceed-
+ings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), 2025. 2
+[34] Nikhil Keetha, Norman M¨uller, Johannes Sch¨onberger,
+Lorenzo Porzi,
+Yuchen Zhang,
+Tobias Fischer,
+Arno
+Knapitsch, Duncan Zauss, Ethan Weber, Nelson Antunes,
+et al. MapAnything: Universal feed-forward metric 3D re-
+construction. In Proceedings of the International Conference
+on 3D Vision (3DV), 2026. 2
+[35] Anusha Krishnan, Shaohui Liu, Paul-Edouard Sarlin, Os-
+car Gentilhomme, David Caruso, Maurizio Monge, Richard
+Newcombe, Jakob Engel, and Marc Pollefeys. Benchmark-
+ing egocentric visual-inertial SLAM at city scale. In Pro-
+ceedings of the International Conference on Computer Vi-
+sion (ICCV), 2025. 6, 7
+[36] Jeong-gi Kwak, Andrea Tagliasacchi, Sho Kagami, Yuki
+Ono, and Kwang Moo Yi. Solv3R: 3D looped transformer as
+a multi-view solver. arXiv preprint arXiv:2611.02857, 2026.
+2
+[37] Vincent Leroy, Yohann Cabon, and J´erˆome Revaud. Ground-
+ing image matching in 3D with MASt3R. In Proceedings
+of the European Conference on Computer Vision (ECCV),
+2024. 2
+[38] Youqi Liao, Xieyuanli Chen, Shuhao Kang, Jianping Li,
+Zhen Dong, Hongchao Fan, and Bisheng Yang. OSMLoc:
+Single image-based visual localization in OpenStreetMap
+with fused geometric and semantic guidance. Information
+Fusion, 136, 2026. 2
+[39] Chin-Yang Lin, Yang-Che Sun, Cheng Sun, Fu-En Yang,
+Min-Hung Chen, Yen-Yu Lin, Wei-Chen Chiu, and Yu-Lun
+Liu. Scal3R: Learning efficient multi-relative pose query for
+scalable online 3D reconstruction. In Proceedings of the Eu-
+ropean Conference on Computer Vision (ECCV), 2026. 2
+[40] Haotong Lin, Sili Chen, Jun Hao Liew, Donny Y. Chen,
+Zhenyu Li, Yang Zhao, Sida Peng, Hengkai Guo, Xiaowei
+Zhou, Guang Shi, Jiashi Feng, and Bingyi Kang.
+Depth
+Anything 3: Recovering the visual space from any views.
+In Proceedings of the International Conference on Learning
+Representations (ICLR), 2026. 2, 6
+[41] Philipp Lindenberger, Paul-Edouard Sarlin, and Marc Polle-
+feys. LightGlue: Local feature matching at light speed. In
+Proceedings of the International Conference on Computer
+Vision (ICCV), 2023. 5
+[42] Daniil Lisus, Katya M Papais, Cedric Le Gentil, El-
+liot Preston-Krebs, Andrew Lambert, Keith YK Leung,
+and Timothy D Barfoot.
+Boreas road trip:
+A multi-
+sensor autonomous driving dataset on challenging roads.
+The International Journal of Robotics Research, page
+02783649261479362, 2026. 12
+[43] Pierre Lothe, Steve Bourgeois, Fabien Dekeyser, Eric Royer,
+and Michel Dhome. Towards geographical referencing of
+monocular SLAM reconstruction using 3D city models: Ap-
+plication to real-time accurate vision-based localization. In
+Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), 2009. 3
+[44] Pierre Lothe, Steve Bourgeois, Eric Royer, Michel Dhome,
+and Sylvie Naudet-Collette.
+Real-time vehicle global lo-
+calisation with a single camera in dense urban areas: Ex-
+ploitation of coarse 3D city models. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2010. 3
+[45] Ernesto Lozano, Alberto Jaenal, and Javier Civera.
+VI3:
+Grounding pretrained 3D foundation models with inertial
+cues. arXiv preprint arXiv:2609.03824, 2026. 2
+[46] Dominic Maggio, Hyungtae Lim, and Luca Carlone. VGGT-
+SLAM: Dense RGB SLAM optimized on the SL(4) mani-
+fold. In Advances in Neural Information Processing Systems
+(NeurIPS), 2025. 3
+[47] Mapillary. Mapillary. https://www.mapillary.com,
+2026. Accessed: 2026-10-27. 2, 4, 8, 10
+[48] Hidenobu Matsuki, Riku Murai, Paul HJ Kelly, and Andrew J
+Davison. Gaussian splatting SLAM. In Proceedings of the
+15
+
+
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2024. 3
+[49] Ra´ul Mur-Artal, Jos´e Mar´ıa Mart´ınez Montiel, and Juan D
+Tard´os. ORB-SLAM: A versatile and accurate monocular
+SLAM system. IEEE Transactions on Robotics (T-RO), 31
+(5), 2015. 3
+[50] Riku Murai, Eric Dexheimer, and Andrew J Davison.
+MASt3R-SLAM: Real-time dense SLAM with 3D recon-
+struction priors. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), 2025. 3
+[51] Xiaoji Niu, Qijin Chen, Quan Zhang, Hongping Zhang,
+Jieming Niu, Kejie Chen, Chuang Shi, and Jingnan Liu.
+Using Allan variance to analyze the error characteristics of
+GNSS positioning. GPS Solutions, 18(2), 2014. 4
+[52] Edwin Olson and Pratik Agarwal. Inference on networks of
+mixtures for robust robot mapping. International Journal of
+Robotics Research (IJRR), 32(7), 2013. 2, 5
+[53] Linfei Pan, D´aniel Bar´ath, Marc Pollefeys, and Johannes L
+Sch¨onberger.
+Global structure-from-motion revisited.
+In
+Proceedings of the European Conference on Computer Vi-
+sion (ECCV), 2024. 2
+[54] Vojtech Panek, Zuzana Kukelova, and Torsten Sattler.
+MeshLoc: Mesh-based visual localization. In Proceedings
+of the European Conference on Computer Vision (ECCV),
+2022. 2
+[55] Vojtech Panek, Zuzana Kukelova, and Torsten Sattler. Vi-
+sual localization using imperfect 3D models from the inter-
+net. In Proceedings of the IEEE Conference on Computer
+Vision and Pattern Recognition (CVPR), 2023. 2
+[56] Vojtech
+Panek,
+Qunjie
+Zhou,
+Yaqing
+Ding,
+S´ergio
+Agostinho, Zuzana Kukelova, Torsten Sattler, and Laura
+Leal-Taix´e.
+A guide to structureless visual localization.
+International Journal of Computer Vision (IJCV), 134(6),
+2026. 2
+[57] Zador Pataki, Paul-Edouard Sarlin, and Marc Pollefeys.
+VidMap:
+Exploiting temporal structure for video-based
+structure-from-motion. In Proceedings of the European Con-
+ference on Computer Vision (ECCV), 2026. 6, 11, 12
+[58] Tong Qin, Jie Pan, Shaozu Cao, and Shaojie Shen. A general
+optimization-based framework for local odometry estima-
+tion with multiple sensors. arXiv preprint arXiv:1901.03638,
+2019. 6, 12
+[59] Ren´e Ranftl, Alexey Bochkovskiy, and Vladlen Koltun. Vi-
+sion transformers for dense prediction. In Proceedings of the
+International Conference on Computer Vision (ICCV), 2021.
+4
+[60] Paul-Edouard Sarlin, Cesar Cadena, Roland Siegwart, and
+Marcin Dymczyk. From coarse to fine: Robust hierarchi-
+cal localization at large scale. In Proceedings of the IEEE
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2019. 2
+[61] Paul-Edouard Sarlin, Daniel DeTone, Tsun-Yi Yang, Armen
+Avetisyan, Julian Straub, Tomasz Malisiewicz, Samuel Rota
+Bul`o, Richard Newcombe, Peter Kontschieder, and Vasileios
+Balntas. OrienterNet: Visual localization in 2D public maps
+with neural matching. In Proceedings of the IEEE Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2023. 2, 3, 4, 9, 10
+[62] Paul-Edouard Sarlin, Eduard Trulls, Marc Pollefeys, Jan
+Hosang, and Simon Lynen.
+SNAP: Self-supervised neu-
+ral maps for visual positioning and semantic understand-
+ing. In Advances in Neural Information Processing Systems
+(NeurIPS), 2023. 2
+[63] Torsten Sattler and Zuzana Kukelova. Simple but effective
+triplet-based compression strategies for compact visual lo-
+calization. In Proceedings of the IEEE Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2026. 2
+[64] Johannes L Sch¨onberger and Jan-Michael Frahm. Structure-
+from-motion revisited. In Proceedings of the IEEE Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2016. 2
+[65] Yujiao Shi, Liu Liu, Xin Yu, and Hongdong Li.
+Spatial-
+aware feature aggregation for image based cross-view geo-
+localization. In Advances in Neural Information Processing
+Systems (NeurIPS), 2019. 2
+[66] Yujiao Shi, Xin Yu, Dylan Campbell, and Hongdong Li.
+Where am I looking at? Joint location and orientation es-
+timation by cross-view matching.
+In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recog-
+nition (CVPR), 2020. 2
+[67] Jamie Shotton, Ben Glocker, Christopher Zach, Shahram
+Izadi, Antonio Criminisi, and Andrew Fitzgibbon. Scene co-
+ordinate regression forests for camera relocalization in RGB-
+D images. In Proceedings of the IEEE Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2013. 2
+[68] Oriane Sim´eoni, Huy V Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+et al. DINOv3. Transactions on Machine Learning Research
+(TMLR), 2026. 3
+[69] Edgar Sucar, Shikun Liu, Joseph Ortiz, and Andrew J Davi-
+son. iMAP: Implicit mapping and positioning in real-time.
+In Proceedings of the International Conference on Computer
+Vision (ICCV), 2021. 3
+[70] Zachary Teed and Jia Deng. DROID-SLAM: Deep visual
+SLAM for monocular, stereo, and RGB-D cameras. In Ad-
+vances in Neural Information Processing Systems (NeurIPS),
+2021. 3
+[71] Javier Tirado-Gar´ın, Alan Savio Paul, Shuai Chen, Axel
+Barroso-Laguna, Tommaso Cavallari, Daniyar Turmukham-
+betov, Victor Adrian Prisacariu, and Eric Brachmann. Au-
+toCompass: Accurate visual localization on public maps by
+learning from weak labels. In Proceedings of the European
+Conference on Computer Vision (ECCV), 2026. 2, 3, 4, 6, 7,
+8, 9, 10, 12, 13
+[72] George E Uhlenbeck and Leonard S Ornstein. On the theory
+of the Brownian motion. Physical Review, 36(5), 1930. 4
+[73] Fangjinhua
+Wang,
+Xudong
+Jiang,
+Silvano
+Galliani,
+Christoph Vogel, and Marc Pollefeys. GLACE: Global local
+accelerated coordinate encoding. In Proceedings of the IEEE
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2024. 2
+[74] Hengyi Wang and Lourdes Agapito. 3D reconstruction with
+spatial memory. In Proceedings of the International Confer-
+ence on 3D Vision (3DV), 2025. 2, 3
+16
+
+
+[75] Hengyi Wang and Lourdes Agapito.
+AMB3R: Accurate
+feed-forward metric-scale 3D reconstruction with backend.
+In Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), 2026. 2, 3, 6
+[76] Hengyi Wang and Lourdes Agapito.
+AMB3R-SLAM:
+Kilometer-scale SLAM with hierarchical backend.
+arXiv
+preprint arXiv:2609.19518, 2026. 3, 6, 12
+[77] Hengyi Wang, Jingwen Wang, and Lourdes Agapito. Co-
+SLAM: Joint coordinate and sparse parametric encodings for
+neural real-time SLAM. In Proceedings of the IEEE Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2023. 3
+[78] Jianyuan Wang, Minghao Chen, Nikita Karaev, Andrea
+Vedaldi, Christian Rupprecht, and David Novotny. VGGT:
+Visual geometry grounded transformer. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2025. 2, 4
+[79] Jianyuan Wang, Minghao Chen, Shangzhan Zhang, Nikita
+Karaev, Johannes Sch¨onberger, Patrick Labatut, Piotr Bo-
+janowski, David Novotny, Andrea Vedaldi, and Christian
+Rupprecht. VGGT-Ω. In Proceedings of the IEEE Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+2026. 2, 3, 4, 6, 7, 9, 13
+[80] Qianqian
+Wang,
+Yifei
+Zhang,
+Aleksander
+Holynski,
+Alexei A Efros, and Angjoo Kanazawa. Continuous 3D per-
+ception model with persistent state. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2025. 2
+[81] Ruicheng Wang, Sicheng Xu, Cassie Dai, Jianfeng Xiang,
+Yu Deng, Xin Tong, and Jiaolong Yang. MoGe: Unlocking
+accurate monocular geometry estimation for open-domain
+images with optimal training supervision. In Proceedings
+of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), 2025. 2, 9
+[82] Ruicheng Wang, Sicheng Xu, Yue Dong, Yu Deng, Jianfeng
+Xiang, Zelong Lv, Guangzhong Sun, Xin Tong, and Jiaolong
+Yang. MoGe-2: Accurate monocular geometry with metric
+scale and sharp details. In Advances in Neural Information
+Processing Systems (NeurIPS), 2025. 2
+[83] Shuzhe Wang,
+Vincent Leroy,
+Yohann Cabon,
+Boris
+Chidlovskii, and Jerome Revaud. DUSt3R: Geometric 3D
+vision made easy. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR), 2024.
+2
+[84] Yifan Wang, Jianjun Zhou, Haoyi Zhu, Wenzheng Chang,
+Yang Zhou, Zizun Li, Junyi Chen, Jiangmiao Pang, Chun-
+hua Shen, and Tong He. π3: Permutation-equivariant visual
+geometry learning. In Proceedings of the International Con-
+ference on Learning Representations (ICLR), 2026. 2
+[85] Zirui Wang, Wenjing Bian, Xinghui Li, Yifu Tao, Jianeng
+Wang, Maurice Fallon, and Victor Prisacariu. Seeing in the
+dark: Benchmarking egocentric 3D vision with the Oxford
+Day-and-Night dataset. In Advances in Neural Information
+Processing Systems (NeurIPS), 2025. 6, 12
+[86] Yuanbo Xiangli, Hanyu Chen, Xueqing Tsang, and Noah
+Snavely. Honey, I shrunk the Arc de Triomphe!
+In Pro-
+ceedings of the European Conference on Computer Vision
+(ECCV), 2026. 2, 6
+[87] Tao Xie, Peishan Yang, Yudong Jin, Yingfeng Cai, Wei Yin,
+Weiqiang Ren, Qian Zhang, Wei Hua, Sida Peng, Xiaoyang
+Guo, and Xiaowei Zhou. Scal3R: Scalable test-time train-
+ing for large-scale 3D reconstruction. In Proceedings of the
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), 2026. 6
+[88] Jianing Yang, Alexander Sax, Kevin J Liang, Mikael Henaff,
+Hao Tang, Ang Cao, Joyce Chai, Franziska Meier, and Matt
+Feiszli. Fast3R: Towards 3D reconstruction of 1000+ images
+in one forward pass. In Proceedings of the IEEE Conference
+on Computer Vision and Pattern Recognition (CVPR), 2025.
+2
+[89] Zhu Yu, Jingnan Gao, Runmin Zhang, Lingteng Qiu,
+Zhengyi Zhao, Rui Peng, Yichao Yan, Kejie Qiu, Siyu
+Zhu, Zilong Dong, Si-Yuan Cao, and Hui-Liang Shen. To-
+wards consistent video geometry estimation. arXiv preprint
+arXiv:2605.30060, 2026. 2
+[90] Vladimir Yugay, Yue Li, Theo Gevers, and Martin R Os-
+wald. Gaussian-SLAM: Photo-realistic dense SLAM with
+Gaussian splatting. arXiv preprint arXiv:2312.10070, 2023.
+3
+[91] Junyi Zhang, Charles Herrmann, Junhwa Hur, Chen Sun,
+Ming-Hsuan Yang, Forrester Cole, Trevor Darrell, and De-
+qing Sun. LoGeR: Long-context geometric reconstruction
+with hybrid memory.
+arXiv preprint arXiv:2603.03269,
+2026. 6
+[92] Lvmin Zhang, Anyi Rao, and Maneesh Agrawala. Adding
+conditional control to text-to-image diffusion models.
+In
+Proceedings of the International Conference on Computer
+Vision (ICCV), 2023. 4
+[93] Xiaoming Zhao, Xingming Wu, Weihai Chen, Peter CY
+Chen, Qingsong Xu, and Zhengguo Li. ALIKED: A lighter
+keypoint and descriptor extraction network via deformable
+transformation. IEEE Transactions on Instrumentation and
+Measurement, 72, 2023. 5
+[94] Qunjie Zhou, Torsten Sattler, Marc Pollefeys, and Laura
+Leal-Taix´e. To learn or not to learn: Visual localization from
+essential matrices. In Proceedings of the IEEE International
+Conference on Robotics and Automation (ICRA), 2020. 2
+[95] Qunjie Zhou, S´ergio Agostinho, Aljoˇsa Oˇsep, and Laura
+Leal-Taix´e. Is geometry enough for matching in visual lo-
+calization? In Proceedings of the European Conference on
+Computer Vision (ECCV), 2022. 2
+[96] Sijie Zhu, Taojiannan Yang, and Chen Chen. VIGOR: Cross-
+view image geo-localization beyond one-to-one retrieval. In
+Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), 2021. 2
+[97] Zihan Zhu, Songyou Peng, Viktor Larsson, Weiwei Xu, Hu-
+jun Bao, Zhaopeng Cui, Martin R Oswald, and Marc Polle-
+feys. NICE-SLAM: Neural implicit scalable encoding for
+SLAM. In Proceedings of the IEEE Conference on Com-
+puter Vision and Pattern Recognition (CVPR), 2022. 3
+17
