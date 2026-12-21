@@ -1,0 +1,287 @@
+Title: TTRG-Planner: A Robust Multi-Story Global Path Planner
+
+URL Source: https://arxiv.org/pdf/2612.22667v1
+
+Published Time: Wed, 16 Dec 2026 18:28:12 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+## This paper has been accepted for publication in IEEE Robotics and Automation Letters (RA-L). 
+
+© 2026 IEEE. Personal use of this material is permitted. Permission from IEEE must be obtained for all other uses, in any current or future media, including reprinting/republishing this material for advertising or promotional purposes, creating new collective works, for resale or redistribution to servers or lists, or reuse of any copyrighted component of this work in other works. 
+
+# TTRG-Planner: A Robust Multi-Story Global Path Planner 
+
+Liam Boyle*, Davide Plozza*, Luca Tognoni, Maurice Brunner, Tommaso Polonelli, Michele Magno 
+
+Abstract — Effective global planning using only onboard sen-sors is essential for autonomous robots operating in large-scale, multi-story environments, particularly in areas too hazardous for humans. However, existing multi-story planners remain lim-ited in their ability to operate directly on raw onboard Simulta-neous Localization and Mapping (SLAM) point clouds without manual cleanup, a requirement for autonomous operation in these settings. To address this, we propose the Tomographic Traversal-Risk Graph (TTRG)-planner, which combines point cloud tomography with a robust sampling-based framework. By automatically slicing point clouds into elevation layers and connecting them via a traversal risk graph, our approach en-ables direct global planning across multiple floors. We validate the TTRG-planner against SotA baselines in simulation in both rough terrain and multi-level environments. In noise-free settings, the proposed method is able to match the best baseline at success rates ≥ 97% , and critically, TTRG maintains success rates of > 70% in noisy point clouds where existing methods fail completely. Finally, real-world evaluations demonstrate multi-floor planning and execution on point clouds built by an onboard SLAM system, using exclusively onboard sensing, such as LiDARs, depth cameras, and IMUs. Project website: 
+
+https://eth-pbl.github.io/TTRG-Planner/ .
+
+I. I NTRODUCTION 
+
+Recent advances in quadruped locomotion have begun to extend the operational envelope of legged robots be-yond planar surfaces, enabling deployment across complex three-dimensional terrains [1]–[3]. As a result, quadrupeds are increasingly being considered for applications such as industrial inspection and monitoring [4] and search and rescue missions [5]. These application domains require ro-bust global navigation systems capable of planning feasible, long-horizon paths in complex, multi-story structures while respecting the robot’s physical constraints and locomotion capabilities. A fundamental requirement in these hazardous or unex-plored environments, where human entry is restricted, is the ability to navigate solely using data collected from onboard sensors (e.g., IMUs, cameras, LiDARs), ensuring reliable operation without external infrastructure [6]. Onboard 3D SLAM systems reconstruct point clouds from these measure-ments. Autonomous operation requires multi-story planning directly from these maps, without manual cleanup to address noise and sensing artifacts [7]. While 2.5D elevation maps [8] are well suited for traversability estimation in legged robots, they cannot represent multi-story structures or overhangs. In contrast, voxel-based representations can represent full 
+
+> Liam Boyle, Davide Plozza, Luca Tognoni, Maurice Brunner, Tommaso Polonelli, Michele Magno are associated with the Center for Project-Based Learning, D-ITET, ETH Zurich. This work was supported by the European Union’s Horizon Europe research and innovation programme under Grant Agreement No. 101235536 (RADIANCE).
+> * Contributed equally to this work. (Corresponding author: Liam Boyle.)
+
+Fig. 1: Graphical overview of the proposed TTRG-planner. A multi-level elevation map is constructed by slicing the point cloud into multiple layers. A sampling-based graph is built on top of these layers, enabling path planning across multiple levels of the environment. The left side of the figure displays the point cloud map representation used as input to the planner. In the middle, the planning Graph is shown, where nodes (green dots) are connected by edges with varying traversal cost (white to red). On the right, the robot is depicted executing the path (green line). 
+
+3D environments [9], [10], but do not directly provide traversable support surfaces for ground-robot planning [10], [11]. Recently, point cloud tomograms have been proposed to bridge this gap by combining the traversability-aware structure of 2.5D maps with multi-level connectivity [12]. Reliable global planning in harsh environments also re-quires traversability estimation that remains effective on noisy maps. Although learning-based approaches [13] are promising, they typically require platform-specific training data and may need retraining when the robot geometry or locomotion policy changes. Lee et al. [14] addressed this with a purely geometric graph-sampling strategy, but its reliance on 2.5D elevation maps limits its use in multi-story environments. To overcome these limitations, we introduce the Tomo-graphic Traversal-Risk Graph (TTRG) planner, a purely ge-ometric, sampling-based framework for global path planning in complex multi-level environments. By integrating point cloud tomography [12] with traversal risk graphs [14], our approach achieves multi-level navigability on noisy point clouds collected using Light Detection and Ranging (Li-DAR), depth camera, and Inertial Measurement Unit (IMU) sensors onboard the robot. In simulation, it achieves success rates of > 97% on noise-free maps, comparable to State of the Art (SotA) methods, and maintains > 70% success rate when planning on noisy point clouds where baselines fail completely. Furthermore, it is the only evaluated method that successfully planned on real multi-story point clouds reconstructed by an onboard SLAM system. The key contributions of this work are as follows: arXiv:2612.22667v1 [cs.RO] 14 Dec 2026 (i) We introduce the TTRG planner, a global planner that uses tomograms to represent fully 3D environments and constructs traversal-risk graphs on top of them for noise-robust path planning in multi-level environments. 
+
+(ii) We propose a histogram-binning ground-height estima-tor that makes tomogram construction robust to outliers, and extend the TRG edge model with a maximum-slope constraint and an obstacle clearance cost that yield safer paths. 
+
+(iii) Validation against three SotA planners shows TTRG matches the best baseline in noise-free settings ( ≥ 97% )and retains > 70% on perturbed multi-story point clouds where Point Cloud Tomography (PCT) drops to 0% . We further demonstrate viability on a real quadruped in two buildings, where PCT cannot plan at all. II. R ELATED WORK 
+
+Robot navigation is commonly divided into global plan-ning, which computes a long-horizon path on a static map, and local planning, which performs short-horizon refine-ments and obstacle avoidance using real-time sensor data [15]. While recent advances in learning-based local planning have substantially improved reactive navigation [16]–[19], this work focuses on the global planning component. For ground robots in complex terrain, global planning depends on the environment representation, traversability model, and path planning algorithm. 
+
+A. Environment Representation & Traversability Estimation 
+
+The output of most 3D SLAM systems is a point cloud [20]. Although geometrically rich, point clouds are unstruc-tured and therefore difficult to use directly for planning [21]. A more structured alternative is to reconstruct a triangular mesh [22] GaitMesh [23] builds controller-aware navigation meshes for fast long-range planning and gait selection in multi-story environments, but depends on a sufficiently clean reconstructed surface. Its authors report that sensor noise can narrow passages, requiring an under-approximated robot radius or prior point-cloud cleaning; robust reconstruction from noisy onboard data remains challenging [24]. For ground robots, the most common terrain representation is the 2.5D elevation map, which stores a single height value for each grid cell [8]. It is well-suited to traversability-aware planning, since traversability can be estimated from geometric terrain features such as slope and roughness [14], [25] or learned motion-cost models [13], [26]. However, this single-height representation cannot capture multi-level structures such as overhangs or separate floors. Exosense [27] constructs a reusable multi-story terrain representation by attaching elevation submaps to a semantic pose graph and fusing them by room. However, the graph encodes odometry and loop closures rather than traversable transitions, and no global planner is defined over the representation. In contrast, voxel-based representations can represent full 3D environments [9], [10]. However, for ground robots that navigate on support surfaces, planning on such represen-tations typically requires first extracting traversable ground [11] or traversable planes [10]. A promising hybrid approach was proposed by Yang et al. [12], who slice a point cloud into a stack of elevation maps, referred to as a tomogram. This preserves the traversability-aware structure of 2.5D maps while enabling planning in multi-level environments. However, because it uses localized minimum and maximum points to define layer boundaries, single noise outliers can artificially shrink clearances and ex-aggerate gradients, leading to overly conservative traversabil-ity estimates. 
+
+B. Global Path Planning Algorithms 
+
+Sampling-based planners, such as Probabilistic Roadmap (PRM) [28] and Rapidly exploring Random Tree (RRT) [29] and their optimal variants [30], are widely used because they can efficiently explore large and complex search spaces without exhaustive search over the full map. For unstruc-tured terrain, Lee et al. [14] proposed Traversal-Risk Graph (TRG)-Planner, which constructs a Traversal Risk Graph on a 2.5D elevation map for safe and efficient planning. The proposed TTRG-Planner instead builds its tomogram and graph directly from a SLAM point cloud, without mesh reconstruction or plane segmentation. Sampling across adja-cent layers overcomes TRG’s restriction to a single elevation surface and provides multi-story connectivity. Compared with PCT, histogram-based layer boundaries replace outlier-sensitive extrema, while continuous terrain and clearance costs and an explicit slope constraint reduce sensitivity to local map artifacts. 
+
+> Fig. 2: Flowchart of the TTRG planning pipeline.
+
+III. M ETHODS 
+
+The proposed TTRG-planner consists of three modules (fig. 2): tomogram generation from a raw point cloud, graph construction, and path planning. Crucially, the tomogram and graph are persistent; after the initial run, subsequent replanning reuses these pre-computed structures to generate paths to new goals with minimal computational latency. A. Environment Representation 
+
+We build upon the PCT-planner approach [12], which slices a point cloud horizontally to create a stack of elevation maps representing multiple height layers of the environment, i.e. a tomogram. We refer the reader to [12] for a detailed explanation of how the tomogram is created. In the original PCT method, the distance to the ground of each cell in the slice is selected as the topmost point in the point cloud when projecting downward from the slicing plane in each cell. While this is a sensible choice for point clouds with very little noise, it is highly susceptible to outliers, as a single noisy point can raise the estimated ground height and make an entire region untraversable. Plane 1      
+
+> Plane 2
+> Plane 1
+> Plane 2
+> Fig. 3: Outlier filtering via histogram binning. Points are aggregated into vertical bins (blue); The floor elevation is determined by the top point (red circles) of the highest bin satisfying the density threshold
+> ni≥λ·nmax (red bins). Our method selects a robust elevation (red circle), whereas the original method [12] is susceptible to noisy outliers (red diamond).
+
+We propose a simple but robust alternative based on histogram binning, which is visualized in fig. 3. For each cell (i, j ) at slice k, we collect the subset of points below the slicing plane: 
+
+Pk,i,j ={︄ p ∈ P ⃓⃓⃓⃓⃓ x(p) ∈ cell (i, j ),z(p) ∈ [zk − ds, z k]}︄ , (1) where zk is the height of the slicing plane Sk, z(p) denotes the height of point p, and ds is the vertical distance between slicing planes. These points are binned into a vertical his-togram H = {h0, h 1, . . . , h M } with a bin size equal to the resolution of the elevation map grid ∆h = r. Let ni denote the number of points in bin hi, and define nmax = max i(ni).We consider all bins satisfying ni ≥ λ · nmax as valid floor candidates. As a rule of thumb, higher λ rejects outliers more strictly and can be used when point density is consistent across surfaces, while lower values avoid discarding valid points in sparsely sampled regions. The final elevation value for this grid cell is set as the maximum height among the points in the highest valid bin. In cases where no points are present ( Pk,i,j = ∅), the cell inherits the elevation value calculated for the corresponding cell in the slice below ( k−1). This inheritance mechanism en-sures vertical continuity and creates the overlapping regions between slices necessary for their subsequent connection. As shown in section V-C, this approach significantly reduces the influence of outliers and noisy points while maintaining compatibility with efficient, GPU-based computation. 
+
+B. Graph Construction 
+
+As shown in section V-B, the per-cell traversability estima-tion on a dense tomogram of PCT is very susceptible to noise in the underlying point cloud. This motivates us to construct a traversal risk graph on top of the tomogram representation for more robust traversability estimation, allowing us to connect traversal graphs across fully 3D environments. While the general principles of graph construction and edge cost assign-ment follow the original TRG [14] formulation, adaptations are required to account for the multi-layer nature of the environment. In addition, we introduce several extensions to the graph structure, including an explicit maximum-slope constraint and a new cost term that promotes safer and more natural paths. In the following, we describe the modifications and exten-sions that enable graph construction across multiple levels of a tomogram. The resulting TTRG is defined as G = ( V, E),where V is the set of nodes and E is the set of edges. Each node vi = ( pi, L i, E i) ∈ V represents a potential stance location for the robot, where:  
+
+> •
+
+pi ∈ R3 is the 3D position of the node,  
+
+> •
+
+Li ∈ { 0, . . . , N − 1} is the tomogram layer index, and  
+
+> •
+
+Ei ⊆ E is the set of edges connected to vi.
+
+a) Graph Initialization: The graph is initialized at the robot’s current position. Let pref ∈ R3 denote the robot’s position, and let (i, j ) be the corresponding grid cell in the tomogram. The reference layer Lref is selected as the closest tomogram slice to the robot’s vertical position: The initial node Vref is placed at the position of eLref ,i,j and added to the graph as the starting point. 
+
+b) Nodes Sampling: To ensure vertical connectivity, the sample set for a reference node Vref at grid position (i, j )
+
+is extended to include valid elevation points from the same coordinates in adjacent layers Lref ±1. This bridges tomogram slices by connecting nodes representing the same terrain feature across multiple layers. 
+
+c) Node Validity: Because there is a potential for ob-stacles that may not be visible in the current layer but are present in the one above, we extend the local neighborhood of points used to verify geometric stability to also include points from the layer above: 
+
+Elocal =
+
+⎧⎨⎩
+
+ek,i,j | ∥ pxy  
+
+> sample
+
+− exy k,i,j ∥ ≤ rrobot s.t k = Lref , or 
+
+k = Lref + 1 ∧ | ezk,i,j − pz
+
+> sample
+
+| ≤ ds
+
+⎫⎬⎭
+
+(2) In eq. (2), ek,i,j ∈ R3 is the elevation point in grid cell 
+
+(i, j ) at layer k, and (·)xy denotes its horizontal projection. The neighborhood includes points in Lref within rrobot of the sample psample , as well as points in Lref + 1 that satisfy the vertical constraint |ezk,i,j − pz
+
+> sample
+
+| ≤ ds. Using Elocal ,we evaluate geometric stability by first calculating the local terrain instability ϕ:
+
+ϕ = 1
+
+|E local |∑︂ e∈E local 
+
+I {| ez − hmed | > h max } , (3) where hmed is the median height, hmax is the robot’s maximum traversable step height, and I{·} is the indicator function. Finally, the geometric validity G(Elocal ) is deter-mined by thresholding ϕ with θh:
+
+G(Elocal ) = I {ϕ < θ h} . (4) A sample is considered stable if G(Elocal ) = 1 , indicating that the terrain instability remains within the permissible threshold θh.
+
+d) Wiring Edges: Similar to the validation of nodes, we must first evaluate the validity of an edge before connecting two nodes. The original TRG method assesses the local terrain along a potential edge by evaluating eq. (4) at discrete intervals spaced by rrobot . This check verifies both collision-free traversal and the absence of steps larger than hmax .However, this formulation of edge validity has no explicit notion of admissible slopes that a robot can traverse. For this reason, we propose the addition of a slope constraint :
+
+tan −1(︃ |pi(z) − pj (z)|∥pi(x, y ) − pj (x, y )∥)︃ ≤ smax . (5) where we compute the slope between the two nodes and ensure it does not exceed the robot’s maximum allowable slope smax .
+
+e) Risk Estimation: The total edge risk combines ter-rain traversability and obstacle clearance. We adopt the traversal cost ct from the original TRG [14], which evaluates terrain steepness using the gradients of a Principal Compo-nent Analysis (PCA)-fitted plane along the edge. While the node- and edge-validity checking together with the traversal risk ensure the robot can safely and efficiently traverse the environment, this approach produces paths that hug walls or pass uncomfortably close to obstacles. To prevent this behaviour, we introduce a novel clearance cost 
+
+cf evaluated at the edge center pcenter . This cost ensures nat-ural, centered navigation and comprises two subcomponents: geometric clearance and map sparsity. Geometric Clearance ( cf, 1): We evaluate geometric stabil-ity (eq. (4)) for expanding radii. Based on the maximum radius for which the region is still valid, we define the geometric clearance cost cf, 1 as: 
+
+cf, 1 =
+
+⎧⎪⎨⎪⎩
+
+0, if valid for 3rrobot 
+
+0.5, if valid for 2rrobot 
+
+1, if only valid for rrobot 
+
+(6) 
+
+Tomogram Sparsity ( cf, 2): To estimate local map sparsity, we count the number of elevation points in the relevant layer of the tomogram Nobs within a radius rexp around the edge center pcenter . If an edge connects two layers of the tomogram, we calculate Nobs for both layers and take the larger value. The sparsity cost cf, 2 is then computed as 
+
+Nmax = π · r2
+
+> exp
+
+r2 , cf, 2 = 1 − Nobs 
+
+Nmax 
+
+.
+
+Here, Nmax approximates the maximum number of elevation points that could be present within rexp in a fully dense tomogram layer. The total clearance cost then becomes 
+
+cf = cf, 1 + cf, 2.
+
+Total edge cost: The total risk associated with edge eij is the average of the traversal risk ct and the free space cost 
+
+cf :
+
+wij = ct + cf
+
+2 . (7) 
+
+C. Path Planning 
+
+After constructing the graph, we use A* search [31] to find a path from the robot’s current position to the goal. The cost function incorporates both traversal risk and geometric distance, and is defined as follows: 
+
+g (vi+1 ) = g (vi) + di+1 ,i · (γw i+1 ,i + 1) ,f (vi+1 ) = g (vi+1 ) + ∥pi+1 − pgoal ∥ . (8) Here, g(vi+1 ) represents the cost accumulated from the start node to the current node vi+1 , factoring in both the Euclidean edge distance di+1 ,i and the traversal risk wi+1 ,i .The safety factor γ allows tuning the importance of safety over path length. The total estimated cost f (vi+1 ) includes a 3D Euclidean heuristic from the current node to the goal, ensuring efficient and directed search. IV. E XPERIMENTAL SETUP 
+
+To evaluate the global planning performance of the pro-posed TTRG-planner, we conduct experiments in two sim-ulated environments and on real point clouds collected on-board the robot in two multi-story buildings. All experiments use a Unitree Go1 quadruped robot with a proprioceptive locomotion controller trained with an asymmetric actor-critic scheme [32]. To ensure a fair comparison during path execution, the same pure-pursuit controller [33] is used to track the planned path across all evaluated planners. The simulation setup is described below; the real-world mapping procedure is described in section V-C. The two simulated environments are chosen such that each isolates one of the two capabilities TTRG is designed to provide:  
+
+> •
+
+Rough Terrain : A large-scale (50x50m), unstructured environment composed of terrain patches with varying roughness and scattered obstacles (see fig. 4). This map evaluates scalability, roughness estimation, and general obstacle avoidance.  
+
+> •
+
+Multi-Story : A three-story environment connected by two stairwells, each consisting of one ramp and one staircase (see fig. 5). This map evaluates planning in fully 3D environments, where valid paths may overlap in the horizontal plane but are separated vertically. One ramp exceeds the robot’s maximum walkable slope and must be rejected. The TTRG-planner is evaluated against three baseline methods—PCT-planner [12], TRG-planner [14], and the planner of Wellhausen and Hutter [34], which we will refer to as ART*—across both simulation maps. Each planner was run 100 times per map and condition. ART* and TRG receive as input a 2.5D elevation map covering the entire area, while PCT and TTRG are given a point cloud also covering the whole map. The specific configuration parameters for the proposed TTRG-planner are detailed in table I. For all other methods, we used the parameters specified in their respective publications, except for the TRG-planner, for which we used the same graph-specific parameters as used to evaluate the TTRG-planner. 
+
+TABLE I: TTRG-planner parameters used for the experiments in this work                
+
+> Items Notations Values Tomogram [ds, r, λ ][0 .5,0.1,0.2]
+> Graph [nsample , γ, r exp , θ h][7 ,5.0,0.6.0.1]
+> Robot [rrobot , h robot , h max , s max ][0 .3,0.4,0.2,15]
+
+V. R ESULTS 
+
+To comprehensively evaluate the proposed TTRG-planner, we structure our experiments into three phases. First, we benchmark its performance against three SotA algorithms across two different simulated environments, testing planning in both rough terrain as well as fully 3D scenes. Second, we assess its robustness to sensor noise relative to the PCT-planner [12]—the only of the three baselines capable of multi-story navigation. Finally, we validate the practical via-bility of our method by successfully planning and executing paths on in-situ point clouds using a Unitree Go1 quadruped. 
+
+A. Planning Performance on Noise-Free Maps 
+
+In the following, we present a detailed breakdown of the performance of the different planners on the simulation benchmark. The metrics for these experiments are shown in table II. For brevity, we refer to the PCT-, TRG-, ART*-, and TTRG-planners as PCT, TRG, ART*, and TTRG, respectively throughout the following sections. 
+
+1) Rough Terrain : Both ART* and PCT achieve a 97% 
+
+success rate, but while ART* plans long and meandering paths that avoid the hard-to-traverse terrain in the middle of the map, PCT finds a safe path through the rough section, resulting in the shortest path of all planners. Because TRG derives traversal cost from a PCA-fitted local plane, obstacles smaller than the fitting neighborhood can be averaged out. This leads TRG to plan paths through hazardous areas in the middle of the map, resulting in the worst performance of all tested planners at 63%. By contrast, the additional obstacle clearance cost ( cf ) of TTRG causes it to mostly plan around the obstacles in the center of the map, thus incuring slightly longer path lengths than PCT but achieving a success 
+
+TABLE II: Comparison of different path planners on a single level rough terrain and a multi-story map. Success rate is indicated as 
+
+SR , planning time as PT , and path length as PL . The best value per metric in each environment is shown in bold , the second best is underlined; superscripts give the standard deviation. Results are means over 100 runs. Entries marked n/a are not applicable, as 2.5D elevation maps cannot represent multi-story structures.                                                             
+
+> Rough Terrain Multi-story Method SR
+> [%]
+> PT
+> [s]
+> PL
+> [m]
+> SR
+> [%]
+> PT
+> [s]
+> PL
+> [m]
+> ART* 97 191.4 ±49 .287.7 ±17 .2n/a n/a n/a TRG 63 65.8 ±1.648.4 ±0.4n/a n/a n/a PCT 97 0.2 ±0.148.4 ±0.0100 0.1 ±0.130.0 ±0.0
+> TTRG w/o cf66 29.6 ±0.548.3 ±0.358 8.4 ±1.537.9 ±2.2
+> TTRG w/o smax 99 29.7 ±1.955.6 ±0.531 8.4 ±1.334.1 ±1.3
+> TTRG 99 28.5 ±0.555.7 ±0.597 3.6 ±0.634.1 ±1.1
+
+Fig. 4: Comparison of ART*, TRG, PCT, and TTRG planners on the rough terrain map. For improved legibility, only 25% of paths are drawn per planner. The box on the left shows the failure cases of TTRG without cf , which occur in the center of the map, similar to TRG. 
+
+Fig. 5: Comparison of PCT and TTRG on the multi-story map. For improved legibility, only 25% of paths are drawn per planner. The box on the left shows the failure cases of TTRG without cf and the box on the right shows the failure cases of TTRG without smax .
+
+rate of 99% . Without cf TTRG achieves a success rates of 
+
+66% , similar to TRG, highlighting the importance of this cost term. Thanks to operating on a lower resolution tomogram, compared to an elevation map, TTRG also achieves a signif-icantly shorter planning time than TRG. A visual overview of these results can be seen in fig. 4. 
+
+2) Multi-Story : The multi-story map, shown in fig. 5, tests the ability of planners to construct paths across multiple stories of a building. The reliance on 2.5D elevation maps prevents ART* and TRG from planning in such environments entirely, hence we only compare PCT and TTRG on this map. PCT achieves a success rate of 100% while the paths produced by TTRG can be succesfully traversed 97% of the time. The ablation of TTRG without the clearance cost 
+
+cf and the explicit slope constraint smax shows that both components are essential to the success of TTRG. Without cf
+
+TTRG produces paths which are too close to the edge or cut corners causing the robot to get stuck or fall, resulting in the success rate droping to 58% . Without smax TTRG frequently plans paths up the steep ramp on the right stairwell, which the robot cannot traverse, leading to a success rate of only 
+
+31% .
+
+B. Impact of Point Cloud Quality on Planning 
+
+Real point clouds, especially those collected onboard a robot, can be very noisy due to shaky robot motion and sensor measurement inaccuracies. To highlight the superior robustness of the proposed TTRG-planner to sensor noise compared to PCT [12], the SotA multi-story planner, we repeat the experiments from section V-A under artificial noise perturbation. More specifically, we add point-wise zero-mean Gaussian noise (with σ = 0 .03 m) as well as random outliers (with outlier probability ρ = 1% ) to the point clouds. Furthermore, we conduct a zero-mean Gaussian noise sweep on the multi-story level with three noise levels ( σ = 0 .01 m,
+
+σ = 0 .03 m, and σ = 0 .05 m). All experiments are repeated 100 times with different random seeds. The results in section V-A show that PCT performs well on noise-free data, but its search-based traversability assessment is sensitive to imperfect point clouds. As shown in table III, on rough terrain its success rate drops to 47% under outliers and to 85% under Gaussian noise with σ = 0 .03 m. The com-bined perturbation yields a slightly higher rate ( 56% ) than outliers alone; we attribute this to Gaussian noise raising the traversal cost uniformly, which makes the hazardous center of the map expensive enough that PCT plans around it. The degradation is more severe on the multi-story map, where PCT reaches 0% under outliers and 34% under Gaussian noise. While it tolerates such noise on open, flat ground, narrow regions such as staircases become untraversable even 
+
+TABLE III: Success rate (%) under sensor noise, mean over 100 seeds per condition. ρ = fraction of spurious points drawn uniformly over the sensing volume; σ = zero-mean Gaussian noise N (0 , σ 2)
+
+applied per point.                      
+
+> Rough terrain Multi-story Method ρ
+> 1%
+> σ
+> 3 cm
+> ρ+σ
+> 1% & 3 cm
+> ρ
+> 1%
+> σ
+> 3 cm
+> ρ+σ
+> 1% & 3 cm
+> PCT 47 85 56 034 0TTRG w/o hb 99 98 96 18 84 1TTRG 98 99 100 93 83 83
+
+Fig. 6: Example of a tomogram produced by PCT (left) on a simulated point cloud with zero-mean Gaussian noise with σ =0.03 . Noisy points can create islands of untraversable terrain, and on narrower areas like the stairs, this can cause the navigable areas of the tomogram to become disjoint. Meanwhile, the robust graph construction allows TTRG (right) to find a safe path (green line) on the same noisy point cloud. 
+
+for small perturbations, disconnecting the navigable areas of the tomogram (fig. 6). TTRG is largely unaffected on rough terrain, retaining ≥
+
+98% success across all noise conditions. Only on the multi-story map is a measurable effect observed: perturbed stair-well geometry occasionally leads to paths that cut corners too tightly, lowering the success rate to 83% in the worst case. Removing the histogram binning (hb) leaves performance under Gaussian noise virtually unchanged, as expected, but reduces it to 18% under outliers and to 1% when both perturbations are applied. Without hb, outliers corrupt the elevation estimate along the ramp of the right stairwell such that it is no longer reconstructed as a continuous incline, and the slope constraint therefore fails to reject it. As the ramp forms the shortest connection between floors, the planner routes over it and the robot is unable to complete the ascent. Figure 7 reports a sweep of increasing Gaussian noise on the multi-story map. PCT degrades to 0% at the highest noise level, whereas TTRG maintains a success rate above 70% .
+
+TABLE IV: Metrics from executing six TTRG-planner paths on the real system, across two buildings.                    
+
+> Building 1 Building 2 Metric Path 1 Path 2 Path 3 Path 4 Path 5 Path 6 Path Length (m) 23.89 40.38 29.13 29.32 31.95 31.95 Travel Time (s) 60.36 106.54 85.68 60.79 59.5 53.78
+
+Fig. 7: Effect of increasing levels of zero-mean Gaussian noise on the success rates of the PCT- and TTRG-planner. All experiments are conducted on the multi-story map seen in fig. 5. Fig. 8: Visualization of the four tested paths in building 1. Path 1 descends the large staircase. Path 2 goes down and Path 3 goes up the narrower stairs on the right, and finally Path 4 goes up the larger stairs. 
+
+C. Real-World Evaluation 
+
+For the real-world experiments, we construct offline point-cloud maps of the test environments prior to planning. To explicitly demonstrate the TTRG-planner’s robustness to realistic sensor noise, we generate robot-sourced maps by teleoperating the quadruped through two different buildings (see fig. 8, and fig. 10), relying solely on an onboard LiDAR (Livox Mid-360) as well as the Go1’s IMU and processing the data via Cartographer [35], an off-the-shelf SLAM system capable of multi-story mapping. This ap-proach effectively simulates deployments in hazardous or human-restricted environments, such as disaster response in collapsed structures, where relying on human-gathered survey data is infeasible and the system must depend entirely on the robot’s own perception. Figure 8 shows the Livox-Mid360 point cloud which was collected in building 1, covering two floors connected by a staircase on either end. Four paths were successfully planned and executed in this building, one path going up and one going down each staircase. In fig. 9 we show a closer view of the staircase on the left in building 1 to compare the tomograms generated by PCT and TTRG as well as the traversability graph which TTRG builds ontop of the tomogram. As this figure shows, the tomogram generated by PCT is marked entirely as untraversable (purple), rendering PCT unusable for this real-world experiment. Furthermore, it can also be seen that while the tomogram generated by TTRG is much cleaner thanks to the histogram binning there are still many regions which are marked untraversable, especially on the stairs, highlighting the need for building a traversability graph ontop of the tomogram (as shown on the right) to plan paths. A further real-world test is conducted in a second building shown in fig. 10. In this experiment a path is planned across three floors.The robot successfully traverses this path going up and down. Additional metrics for each path traversal are shown in table IV. VI. C ONCLUSION 
+
+We introduced the TTRG-planner, a sampling-based global planner that enables multi-story robot navigation directly 
+
+> Fig. 9: Visualization of the tomograms generated by PCT (left) and TTRG (middle), as well as the traversal graph built ontop of the tomogram by TTRG (right) from a point cloud obtained using onboard SLAM in real-world experiments. This example highlights the need for building a traverasbility graph ontop of the tomogram as the treversability estimation on the raw tomogram is too susceptible to noise.
+> Fig. 10: Illustration of the tomogram as well as the traversability graph produced by TTRG in a real stairwell across 3 floors. The robot is shown ascending (Path 5) and descending (Path 6) the planned trajectory (green).
+
+from 3D point clouds. By integrating traversal risk graphs into a point cloud tomography framework, TTRG can plan in multi-story 3D environments using noisy point clouds from onboard SLAM systems. Extensive validation shows that TTRG matches SotA performance in noise-free envi-ronments, achieving success rates of ≥ 97% , and crucially, is able to maintain high success rates when applied to artificially noisy, as well as real-world, SLAM-generated maps where the baseline method achieves 0% success rate. Currently, TTRG operates on static point clouds generated before planning. In future work, we plan to extend this approach to interface with online SLAM systems, enabling dynamic replanning based on local map updates. REFERENCES [1] S. Ha, J. Lee, M. van de Panne, Z. Xie, W. Yu, and M. Khadiv, “Learning-based legged locomotion: State of the art and future perspectives,” The International Journal of Robotics Research , p. 02783649241312698, 2024. [2] D. Hoeller, N. Rudin, D. Sako, and M. Hutter, “Anymal parkour: Learning agile navigation for quadrupedal robots,” Science Robotics ,vol. 9, no. 88, p. eadi7566, 2024. [3] D. Plozza, P. Apostol, P. Joseph, S. Schl¨ apfer, and M. Magno, “Robust reinforcement learning-based locomotion for resource-constrained quadrupeds with exteroceptive sensing,” arXiv preprint arXiv:2505.12537 , 2025. [4] C. Gehring, P. Fankhauser, L. Isler, R. Diethelm, S. Bachmann, M. Potz, L. Gerstenberg, and M. Hutter, “Anymal in the field: Solving industrial inspection of an offshore hvdc platform with a quadrupedal robot,” in Field and service robotics: results of the 12th international conference . Springer, 2021, pp. 247–260. [5] S. Solmaz, P. Innerwinkler, M. W´ ojcik, K. Tong, E. Politi, G. Dimi-trakopoulos, P. Purucker, A. H¨ oß, B. W. Schuller, and R. John, “Robust robotic search and rescue in harsh environments: An example and open challenges,” in 2024 IEEE International Symposium on Robotic and Sensors Environments (ROSE) . IEEE, 2024, pp. 1–8. [6] M. Tranzatto, F. Mascarich, L. Bernreiter, C. Godinho, M. Camurri, S. Khattak, T. Dang, V. Reijgwart, J. Loeje, D. Wisth et al. , “Cerberus: Autonomous legged and aerial robotic exploration in the tunnel and urban circuits of the darpa subterranean challenge,” arXiv preprint arXiv:2201.07067 , vol. 3, 2022. [7] D. Tiozzo Fasiolo, L. Scalera, and E. Maset, “Comparing lidar and imu-based slam approaches for 3d robotic mapping,” Robotica , vol. 41, no. 9, p. 2588–2604, 2023. [8] T. Miki, L. Wellhausen, R. Grandia, F. Jenelten, T. Homberger, and M. Hutter, “Elevation mapping for locomotion and navigation using gpu,” in 2022 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2022, pp. 2273–2280. [9] T. Dang, M. Tranzatto, S. Khattak, F. Mascarich, K. Alexis, and M. Hutter, “Graph-based subterranean exploration path planning using aerial and legged robots,” Journal of Field Robotics , vol. 37, no. 8, pp. 1363–1388, 2020. [10] M. Zhang, Z. Tian, Y. Xia, C. Xu, F. Gao, and Y. Cao, “Efficient trajectory generation based on traversable planes in 3d complex architectural spaces,” arXiv preprint arXiv:2503.08076 , 2025. [11] M. Oh, E. Jung, H. Lim, W. Song, S. Hu, E. M. Lee, J. Park, J. Kim, J. Lee, and H. Myung, “Travel: Traversable ground and above-ground object segmentation using graph representation of 3d lidar scans,” 
+
+IEEE Robotics and Automation Letters , vol. 7, no. 3, pp. 7255–7262, 2022. [12] B. Yang, J. Cheng, B. Xue, J. Jiao, and M. Liu, “Efficient global navigational planning in 3-d structures based on point cloud tomogra-phy,” IEEE/ASME Transactions on Mechatronics , vol. 30, no. 1, pp. 321–332, 2024. [13] L. Wellhausen and M. Hutter, “Artplanner: Robust legged robot navigation in the field,” Field Robotics , vol. 3, pp. 413–434, 2023. [14] D. Lee, I. M. A. Nahrendra, M. Oh, B. Yu, and H. Myung, “Trg-planner: Traversal risk graph-based path planning in unstructured environments for safe and efficient navigation,” IEEE Robotics and Automation Letters , 2025. [15] K. Cai, C. Wang, J. Cheng, C. W. De Silva, and M. Q.-H. Meng, “Mobile robot path planning in dynamic environments: A survey,” 
+
+arXiv preprint arXiv:2006.14195 , 2020. [16] N. Rudin, D. Hoeller, M. Bjelonic, and M. Hutter, “Advanced skills by learning locomotion and local navigation end-to-end,” in 2022 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2022, pp. 2497–2503. [17] J. Lee, M. Bjelonic, A. Reske, L. Wellhausen, T. Miki, and M. Hutter, “Learning robust autonomous navigation and locomotion for wheeled-legged robots,” Science Robotics , vol. 9, no. 89, p. eadi9641, 2024. [18] C. Zhang, J. Jin, J. Frey, N. Rudin, M. Mattamala, C. Cadena, and M. Hutter, “Resilient legged local navigation: Learning to traverse with compromised perception end-to-end,” in 2024 IEEE International Conference on Robotics and Automation (ICRA) . IEEE, 2024, pp. 34–41. [19] M. Stamatopoulou, J. Liu, and D. Kanoulas, “Dippest: Diffusion-based path planner for synthesizing trajectories applied on quadruped robots,” in 2024 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2024, pp. 7787–7793. [20] J. Ruan, B. Li, Y. Wang, and Y. Sun, “Slamesh: Real-time lidar simultaneous localization and meshing,” in 2023 IEEE International Conference on Robotics and Automation (ICRA) , 2023, pp. 3546– 3552. [21] M. Liu, “Robotic online path planning on point cloud,” IEEE trans-actions on cybernetics , vol. 46, no. 5, pp. 1217–1228, 2015. [22] S. P¨ utz, T. Wiemann, M. K. Piening, and J. Hertzberg, “Continuous shortest path vector field navigation on 3d triangular meshes for mobile robots,” in 2021 IEEE International Conference on Robotics and Automation (ICRA) . IEEE, 2021, pp. 2256–2263. [23] M. Brandao, O. B. Aladag, and I. Havoutis, “Gaitmesh: Controller-aware navigation meshes for long-range legged locomotion planning in multi-layered environments,” IEEE Robotics and Automation Letters ,vol. 5, no. 2, pp. 3596–3603, 2020. [24] Y. Zhu, X. Zheng, and J. Zhu, “Mesh-loam: Real-time mesh-based lidar odometry and mapping,” IEEE Transactions on Intelligent Vehi-cles , 2024. [25] M. Wermelinger, P. Fankhauser, R. Diethelm, P. Kr¨ usi, R. Siegwart, and M. Hutter, “Navigation planning for legged robots in challenging terrain,” in 2016 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2016, pp. 1184–1189. [26] B. Yang, L. Wellhausen, T. Miki, M. Liu, and M. Hutter, “Real-time optimal navigation planning using learned motion costs,” in 2021 IEEE International Conference on Robotics and Automation (ICRA) . IEEE, 2021, pp. 9283–9289. [27] J. Wang, M. Mattamala, C. Kassab, G. Burger, F. Elnecave, L. Zhang, M. Petriaux, and M. Fallon, “Exosense: A vision-based scene un-derstanding system for exoskeletons,” IEEE Robotics and Automation Letters , vol. 10, no. 4, pp. 3510–3517, 2025. [28] L. E. Kavraki, P. Svestka, J.-C. Latombe, and M. H. Overmars, “Prob-abilistic roadmaps for path planning in high-dimensional configuration spaces,” IEEE transactions on Robotics and Automation , vol. 12, no. 4, pp. 566–580, 2002. [29] S. M. LaValle and J. J. Kuffner Jr, “Randomized kinodynamic plan-ning,” The international journal of robotics research , vol. 20, no. 5, pp. 378–400, 2001. [30] S. Karaman and E. Frazzoli, “Sampling-based algorithms for optimal motion planning,” The international journal of robotics research ,vol. 30, no. 7, pp. 846–894, 2011. [31] P. E. Hart, N. J. Nilsson, and B. Raphael, “A formal basis for the heuristic determination of minimum cost paths,” IEEE transactions on Systems Science and Cybernetics , vol. 4, no. 2, pp. 100–107, 1968. [32] I. M. Aswin Nahrendra, B. Yu, and H. Myung, “Dreamwaq: Learning robust quadrupedal locomotion with implicit terrain imagination via deep reinforcement learning,” in 2023 IEEE International Conference on Robotics and Automation (ICRA) , 2023, pp. 5078–5084. [33] C. Coulter, “Implementation of the pure pursuit path tracking algorithm,” 1992. [Online]. Available: https://api.semanticscholar.org/ CorpusID:62550799 [34] L. Wellhausen and M. Hutter, “Rough terrain navigation for legged robots using reachability planning and template learning,” in 2021 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS) . IEEE, 2021, pp. 6914–6921. [35] W. Hess, D. Kohler, H. Rapp, and D. Andor, “Real-time loop closure in 2d lidar slam,” in 2016 IEEE international conference on robotics and automation (ICRA) . IEEE, 2016, pp. 1271–1278.

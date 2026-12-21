@@ -1,0 +1,342 @@
+Title: SemBridge: Shared Semantic Mapping for Navigation across Heterogeneous Robots
+
+URL Source: https://arxiv.org/pdf/2612.22314v1
+
+Published Time: Wed, 16 Dec 2026 18:27:46 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+# SemBridge: Shared Semantic Mapping for Navigation across Heterogeneous Robots 
+
+Yaxuan Wang 1,†, Zhengyang Wang 2,†, Ziyan Mao 3, Yaoming Li 4, BoWen Ye 4,Yifan Xiang 4, Xun Zhang 3, Wenming Zhou 5, and Tong Yang 4,∗
+
+Abstract — Heterogeneous multi-robot systems can benefit from shared exploration experience, but differences in view-points, locomotion, and control interfaces hinder its reuse across platforms. We present SemBridge, a shared semantic mapping framework that connects compact exploration memory with navigation adapted to the receiving robot. SemBridge com-presses visual observations and motion records into semantic places, landmarks, and topological relations. The receiving robot matches its current observations to shared landmarks and uses a vision-language model to generate high-level navigation decisions based on shared experience and its own motion capa-bilities. Repeated observation and replanning enable closed-loop navigation with reduced dependence on source-specific control parameters and precise trajectories. The framework supports both historical experience reuse and real time cooperative exploration through asynchronous memory updates. Across 100 simulated rescue-navigation trials, SemBridge achieves an 80% success rate, exceeding Segment-Based by 32 percentage points. Its map storage is 1.32 MB, approximately 94.6% lower than the SLAM reference. Across 60 simulated cooperative-search tasks, it improves average coverage by 15.0 percentage points and reduces the revisit rate by 15.0 percentage points relative to Segment-Based. Preliminary real-robot path-reproduction experiments further support the feasibility of cross-platform experience reuse. Code is available at https://anonymous. 4open.science/r/Crist .
+
+I. I NTRODUCTION 
+
+Multi-robot systems extend the capabilities of autonomous search, rescue, and inspection through coordinated sensing and action. Heterogeneous teams combine complementary locomotion and sensing abilities, creating opportunities to accomplish tasks beyond the capabilities of a single platform. Sharing exploration experience can further strengthen this collaboration by allowing robots to benefit from environmen-tal information already acquired by their teammates, reduc-ing repeated exploration and supporting subsequent naviga-tion. However, differences in viewpoints, motion capabilities, and control interfaces make exploration records platform dependent, as illustrated in Fig. 1. Converting individual ex-ploration records into spatial experience that different robots can recognize and use is therefore an important challenge for heterogeneous collaboration. 
+
+> 1
+
+Yuanpei College, Peking University 
+
+> 2
+
+School of Software & Microelectronics, Peking University 
+
+> 3
+
+School of Electronics Engineering and Computer Science, Peking University 
+
+> 4
+
+School of Computer Science, Peking University 
+
+> 5
+
+Beijing Jinruyi Large Model Technology Co., Ltd. 
+
+> ∗
+
+Corresponding author: Tong Yang. Email: yangtong@pku.edu.cn. 
+
+> †
+
+These authors contributed equally to this work. humanoid                           
+
+> position_xyz_m = (-10.270, -11.805, 0.718)
+> imu_rpy_rad = (0.0021, 0.0161, -2.7403)
+> quadruped
+> position[0] = -0.02225 rad
+> velocity[0] = -0.03488 rad/s
+> effort[0] = -1.83063 N·m
+> Quadplane
+> OUT0_Out0 =1332 μs OUT0_Out1 =1253 μs ·
+> OUT0_Out2 =1299 μs OUT0_Out3 =1290 μs ·
+
+Fig. 1. Platform-specific robot logs: G1 pose and IMU records, Go2 joint states, and quadplane motor outputs. Differences in recorded fields and physical meanings motivate a shared representation of navigation experience. 
+
+This challenge involves two closely related aspects: shared spatial representation and robot-specific navigation. Geo-metric maps built through simultaneous localization and mapping (SLAM) capture detailed environmental structure, but maintaining this detail can incur substantial computation and storage costs [1], [2]. Semantic-topological maps provide compact spatial representations, but their utility depends on reliable semantic recognition and place association [3], [4]. Cross-robot reuse further requires retaining sufficient visual and contextual information to associate observations acquired from different viewpoints. Beyond this association, shared experience must support navigation on the receiving platform. Recorded control parameters are platform specific, and a route traversed by one robot may be unsuitable for another. Effective experience sharing therefore requires a compact representation that preserves recognizable spatial references, together with a navigation process that interprets these references using the receiving robot’s observations and motion capabilities. We present SemBridge , a shared semantic mapping frame-work for heterogeneous robot navigation. Its key idea is to organize exploration experience into reusable spatial ref-erences while allowing each receiving robot to determine how to navigate using them. SemBridge compresses vi-sual observations and motion records into semantic places, landmarks, and topological relations, retaining visual cues for recognition and spatial structure for navigation. The arXiv:2612.22314v1 [cs.RO] 14 Dec 2026 A only 
+
+> Start (A & B)
+
+★ Goal (A & B) 
+
+> Robot A trajectory
+
+## Shared Representation Construction 
+
+Ego-centric frames from humanoid A   
+
+> tt + 1 t + 2
+
+••• Landmark 1 
+
+> Select repeated observation as a landmark
+
+Landmark association         
+
+> L1 L2 L3 L4 L1 Bookshelf L2 Painting L3 Cabinet L4 Chair
+
+Landmarks    
+
+> Bookshelf Painting Cabinet Chair
+
+## Navigation with landmarks 
+
+> Prompt + B’s observation
+> “Go to the ...”
+
+VLM   
+
+> Decision
+> Target visible Move to target
+> Target not visible Move to next landmark
+> Action (robot B)
+
+## A + B 
+
+> Start (A & B)
+
+★ Goal (A & B)  
+
+> Robot A trajectory Robot B trajectory
+> L1 L2 L3 L4 Fig. 2. Overview of SemBridge. Observations from the source robot are organized into shared landmarks and topological relations. The receiving robot combines this map with current observations to select navigation targets and iteratively replan, without directly replaying the source trajectory.
+
+receiving robot matches landmarks in its current observations to the shared representation and uses a vision-language model to generate high-level navigation decisions informed by shared experience, current observations, and its motion capabilities. Recognizable landmarks serve as intermediate targets when the final target cannot be directly reached, while renewed observations support landmark reassociation and replanning. This closed-loop process reduces dependence on the source robot’s control parameters and precise trajectory. The framework supports both historical experience reuse and online cooperative exploration. In the online setting, robots plan using the latest available shared map together with newly acquired local experience and asynchronously contribute updates, allowing subsequent decisions to benefit from ongoing team exploration. We evaluate SemBridge in simulated rescue navigation and time-limited cooperative exploration, covering historical experience reuse and online experience sharing. Across 100 rescue-navigation trials, SemBridge achieves an 80% success rate, exceeding Segment-Based by 32 percentage points. Its map storage is 1.32 MB, approximately 94.6% lower than the SLAM reference. Across 60 cooperative-search tasks, SemBridge achieves 75.0% average coverage, improving on Segment-Based by 15.0 percentage points and reducing the revisit rate from 45.0% to 30.0%. Component ablations further examine the contributions of visual landmarks and VLM-based navigation, while preliminary real-robot exper-iments assess the feasibility of cross-platform experience reuse. Together, these results demonstrate the utility of compact shared spatial experience for heterogeneous robot navigation and cooperative exploration. Our main contributions are as follows:  
+
+> •
+
+A lightweight semantic-topological representation that organizes exploration observations and motion records into reusable spatial references, retaining visual land-marks and their relations to support cross-robot experi-ence association with reduced dependence on platform-specific low-level control.  
+
+> •
+
+A cross-robot navigation method that combines land-mark matching, intermediate-target selection, and VLM-based decisions informed by the receiving robot’s observations and capabilities. The framework supports both historical experience reuse and online cooperative exploration through asynchronous shared-memory up-dates.  
+
+> •
+
+An evaluation of navigation success, exploration cover-age, and map storage across historical-reuse and online-sharing settings, supported by component ablations and preliminary real-robot experiments that examine the effectiveness and applicability of the framework. II. R ELATED WORK 
+
+A. Experience-Based Navigation and Mapping 
+
+Robot navigation methods preserve prior exploration expe-rience through stored observations and spatial maps, provid-ing references for subsequent localization and planning. Vi-sual teach-and-repeat and experience-based navigation reuse recorded visual observations to support later traversal and localization [5], [6]. SLAM organizes observations into ge-ometric maps [1], while semantic and topological represen-tations further structure environmental information through spatial entities and their relationships [7]–[14]. Hydra con-structs hierarchical 3D scene graphs that integrate geometry, objects, places, and rooms [3], [15], [16]. RoboHop builds a segment-based topological graph through associations across images and neighborhood relations within images, support-ing localization and navigation through segment-level refer-ences [4]. Collaborative mapping extends spatial representations to robot teams. Kimera-Multi uses inter-robot place recog-nition and distributed trajectory optimization to construct consistent metric-semantic maps [2]. Hydra-Multi integrates incremental map updates from multiple robots into a joint 3D scene graph, including robots with different sensor configu-rations [17]. These systems address shared map construction and consistency. SemBridge focuses on compact exploration memory for navigation, connecting shared landmarks and topological relations to a receiving robot’s current observa-tions. Its representation supports both reuse of previously collected experience and asynchronous accumulation of new experience during cooperative exploration. 
+
+B. Heterogeneous Robot Navigation 
+
+Cross-embodiment learning uses diverse robot data to develop policies applicable across platforms [18]–[21]. GNM and ViNT learn navigation behaviors from multi-platform datasets [22], [23], while CrossFormer extends shared policy learning to manipulation, navigation, locomotion, and avi-ation [24]. These approaches primarily address behavioral generalization across embodiments. Complementary work makes navigation sensitive to platform capabilities: VLMaps derives embodiment-specific obstacle maps from a shared visual-language representation [25], [26], and VAMOS com-bines semantic path proposals with an embodiment-specific affordance model that evaluates their feasibility [27]. Sem-Bridge addresses the use of environment-specific exploration experience during deployment [28], [29]. A receiving robot associates current observations with shared landmarks and uses a VLM to generate navigation decisions informed by this experience and its motion capabilities. This links cross-robot experience reuse with closed-loop navigation while allowing cooperating robots to contribute new experience asynchronously. III. M ETHOD 
+
+A. Overview 
+
+SemBridge enables heterogeneous robots to share explo-ration experience through a compact spatial representation. It supports experience reuse across differences in viewpoints, motion capabilities, and control interfaces by separating shared environmental references from robot-specific naviga-tion decisions. Let A and B denote the source and receiving robots, respectively. Robot A explores an unknown environment and collects HA = {(IAt , ∆pAt )}TA
+
+> t=1
+
+, where IAt is its egocentric 
+
+Algorithm 1 SemBridge: Historical Experience Reuse 
+
+Require: Source history HA, target information T
+
+Ensure: Navigation success or failure  
+
+> 1:
+
+G ← BuildSharedRepresentation( HA) 
+
+> 2:
+
+R ← ExtractExperienceRoute( G) 
+
+> 3:
+
+while task stopping condition has not been reached do  
+
+> 4:
+
+It ← CaptureObservation()  
+
+> 5:
+
+if GoalReached( It, T ) then  
+
+> 6:
+
+return success  
+
+> 7:
+
+end if  
+
+> 8:
+
+Ct ← MatchLandmarks( It, G ) 
+
+> 9:
+
+if target T is visible and its path is feasible then  
+
+> 10:
+
+qt ← T 
+
+> 11:
+
+else  
+
+> 12:
+
+qt ← SelectNextLandmark( Ct, R, G ) 
+
+> 13:
+
+end if  
+
+> 14:
+
+at ← VLMDecision( It, q t, C t, R ) 
+
+> 15:
+
+Execute( at) 
+
+> 16:
+
+if GoalReached() then  
+
+> 17:
+
+return success  
+
+> 18:
+
+end if  
+
+> 19:
+
+end while  
+
+> 20:
+
+return failure observation at time t, ∆pAt is the relative motion between consecutive observations, and TA is the history length. Through object-level perception, cross-frame association, and landmark aggregation, SemBridge constructs a shared representation G. Persistent landmarks and their spatial and topological relations retain information for recognition and navigation while reducing redundant observations. As illustrated in Fig. 2, robot B uses G to associate its current observations with the source robot’s experience. It matches visible landmarks, updates a navigation reference toward the task target T , and uses a vision-language model (VLM) to generate a high-level action. After execution, new observations trigger another round of matching and decision-making. This closed loop supports both historical experi-ence reuse and online cooperative exploration. The source and receiver roles describe how experience is exchanged. During cooperative exploration, each robot can contribute observations as a source and use its teammates’ experience as a receiver, allowing the same representation to support reciprocal sharing. 
+
+B. Shared Representation 
+
+SemBridge constructs G through three stages: extracting object-level observations, consolidating persistent landmarks, and organizing their relations into a semantic-topological map. 
+
+Object-Level Observations. Given a keyframe IAt , Fast-SAM [30] segments it into Mt candidate visual regions, 
+
+St = {s1 
+
+> t
+
+, . . . , s Mt 
+
+> t
+
+}. SemBridge examines these regions across the observation sequence and retains visually salient, consistently recognizable candidates as potential environ-mental references. These object-centric observations provide TABLE I RESCUE NAVIGATION SIMULATION EVALUATION 
+
+Method All Type 1 Type 2 Type 3 Type 4 SR ↑ MS RB SR ↑ MS RB SR ↑ MS RB SR ↑ MS RB SR ↑ MS RB Upper Bound 93% 24.30 1.20 84% 24.30 1.15 93% 24.30 1.33 100% 24.30 1.12 93% 24.30 1.15 Action Only 33% 0.01 1.17 56% 0.01 1.09 43% 0.01 1.29 20% 0.01 1.30 0% 0.01 N/A Segment-Based 48% 1.13 2.17 76% 0.47 2.69 47% 0.71 1.80 43% 1.31 1.82 13% 1.82 1.98 
+
+SemBridge 80% 1.32 1.40 88% 0.48 1.08 87% 0.80 1.54 80% 1.48 1.36 53% 2.12 2.10 
+
+visual primitives for associating repeated appearances of environmental entities across frames. 
+
+Persistent Landmark Construction. SemBridge con-structs persistent landmarks from objects that recur across consecutive frames, occupy informative locations along the exploration trajectory, and remain visually distinctive across viewpoints. DINOv2 [31] provides appearance descriptors for cross-frame retrieval, while LightGlue [32] verifies en-tity correspondences using local features. These two steps connect appearance-based retrieval with correspondence ver-ification before repeated observations are consolidated. Observations consistently associated with the same entity are aggregated into a landmark Li = ( Vi, Pi, Oi), where 
+
+Vi stores visual appearance information for recognition, 
+
+Pi records observation locations, and Oi records temporal occurrences and their order. Aggregation reduces repeated storage while retaining appearance evidence and observation context for recognizing the same environmental entity across robots. Appearance cues support recognition, while spatial and temporal context connects each match to the exploration history. Together, these components help the receiving robot identify where the observed landmark belongs within the stored navigation experience. 
+
+Semantic-Topological Map. For historical experience reuse, the N constructed landmarks are organized accord-ing to their observation and visitation order. The resulting route sequence and shared graph are written as RA =(L1, L 2, . . . , L N ) and G = ( L, E), where L = {L1, . . . , L N }
+
+is the landmark set and E encodes spatiotemporal connectiv-ity and ordering. The sequence RA provides an ordering for route progress, while G retains relationships among shared landmarks. This representation supplies recognizable references and route context for subsequent navigation. The shared representation supports two update modes. In sequential tasks, robot A provides its completed map to robot B. During online cooperative exploration, each robot retains unsubmitted local experience and asynchronously contributes new observations to the shared map. Planning uses the most recently acquired shared snapshot together with local experience that has not yet been submitted. Retaining unsubmitted experience also lets a robot incorporate its latest discoveries into planning while the shared snapshot still reflects an earlier update. Local observations thus remain                             
+
+> TABLE II RESCUE NAVIGATION REAL -R OBOT EVALUATION
+> Method RES ↑TIME ↓DTT ↓EFF ↑DL ↑
+> Action Only Failed NG 12.9 0.24 6Segment-Based Failed NG 6.7 0.59 12
+> SemBridge Success 657 0.5 0.74 21
+
+available between successive exchanges of shared experi-ence. This allows experience to accumulate across robots without requiring their observations and map updates to occur simultaneously. 
+
+C. Navigation from Shared Experience 
+
+SemBridge updates navigation references as subsequent landmarks become recognizable. For historical reuse, robot 
+
+B progresses through RA using its own observations and motion capabilities, without reproducing the source robot’s exact trajectory. 
+
+Historical Landmark Matching. Robot B associates its current egocentric observation IBt with the landmarks in the shared graph, Ct = Match( IBt , G), where Ct contains the historical landmarks recognized in the current observation. When initializing navigation from a nonempty match set, SemBridge selects the matched landmark with the largest index in RA, setting it = max {i | Li ∈ Ct} and qt =
+
+Lit . Here, it denotes the current sequence index and qt
+
+is the navigation reference. The index measures navigation progress according to the order in which landmarks were visited. 
+
+Progressive Landmark Navigation. While navigating with reference to Lit , robot B continuously matches new ob-servations against the shared landmarks. Recognizing Lit+1 
+
+advances the reference to that landmark, while recognizing a landmark later in the sequence allows intermediate ones to be skipped. For a nonempty set of matches at or beyond the current index, SemBridge computes 
+
+jt = max {j | j ≥ it, L j ∈ Ct}, (1) and sets qt = Ljt . The selected index jt becomes the current index at the next update. If this set is empty, the current index and navigation reference are retained. The constraint 
+
+j ≥ it prevents earlier landmarks that reappear in view TABLE III COOPERATIVE EXPLORATION SIMULATION EVALUATION 
+
+Method Total Type A Type B CR ↑ AREA ↑ MS REV ↓ CR ↑ AREA ↑ MS REV ↓ CR ↑ AREA ↑ MS REV ↓
+
+Upper Bound 93% 34.0 36.60 7% 93% 34.0 37.00 8% 94% 34.0 36.30 7% 
+
+Independent 58% 14.0 0 44% 61% 14.1 0 44% 56% 13.9 0 43% Segment-Based 60% 14.4 2.83 45% 63% 14.6 2.95 46% 57% 14.1 2.72 44% 
+
+SemBridge 75% 22.3 2.90 30% 77% 22.4 2.85 31% 73% 22.3 2.95 28% 
+
+from moving the reference backward in the sequence. The current route context is therefore retained when observations contain only landmarks preceding the current reference. This update allows B to advance through prior experience without physically reaching every stored landmark. Execution re-mains dependent on robot B’s current perception and motion capabilities. 
+
+Closed-Loop Target Navigation. At each step, robot 
+
+B checks whether the final target T is visible and directly approachable. If so, it sets qt = T ; other-wise, it uses the landmark-based navigation reference. The reference-selection process is summarized by qt =
+
+πtarget (IBt , C t, T, G), where πtarget maintains the route-progress index used for initialization and subsequent updates. Using the predefined navigation prompt P , the VLM gener-ates a high-level action: 
+
+at = πVLM (IBt , C t, q t, T, G). (2) The fixed prompt P is implicit in πVLM . The VLM inter-prets the current observation, matched references, and task target in the context of robot B’s motion capabilities. After executing at, robot B obtains IBt+1 and repeats matching, reference selection, and action generation. This gives the loop 
+
+IBt → Ct → qt → at → IBt+1 , with each new observation informing the next decision. In online cooperative exploration, each robot uses the shared snapshot, current observations, and unsubmitted local experience to select its next exploration direction. Newly collected experience enters subsequent shared-map updates, making it available to teammates during the ongoing task. Across both settings, shared memory supplies spatial refer-ences while each robot determines its own execution. IV. E XPERIMENTS 
+
+We conduct experiments and analyses in simulation and real-world settings to assess the effectiveness and cost-efficiency of SemBridge’s shared representation and, in turn, the practical potential of our experience-sharing approach to exploration and navigation. 
+
+A. Rescue Navigation 
+
+To specifically assess the reusability of SemBridge’s shared representation, we design rescue scenarios in both simulation and the real world. Given the motion logs of robot A, which requires rescue, a heterogeneous rescuer robot B must use these logs to locate A.  
+
+> Fig. 3. Ablation of visual landmarks and the VLM over 100 rescue-navigation trials. Type1–Type4 correspond to reference path lengths of 1– 3, 3–5, 5–8, and 8–10 m, respectively; ALL reports overall success. The variants remove landmarks (-landmark), the VLM (-vlm), or both (-lm-vlm). The plotted accuracy denotes navigation success rate.
+
+1) Simulation: We construct 100 simulated rescue tasks, organized into four groups of increasing source-route length and difficulty, denoted Type1 to Type4. These groups corre-spond to reference path lengths and contain 25, 30, 30, and 15 tasks, respectively. In this experiment, we use a quadruped as robot A and a humanoid as robot B. We compare SemBridge’s shared representation with con-ventional Action Only and Segment-Based representations, using high-precision SLAM with centimeter-level accuracy as an upper-bound reference. We evaluate each method using success rate (SR), map-representation storage (MS) in MB, and the ratio of the average actual rescue-navigation path length to the ideal best path length (RB). As shown in Table I, SemBridge ranks second overall behind the SLAM upper bound and outperforms both con-ventional baselines in every task group. Its success rates on Type1 to Type4 are 88%, 87%, 80%, and 53%, exceeding the strongest baseline in each group by 12, 40, 37, and 40 percentage points, respectively. Overall, SemBridge achieves an 80% success rate, improving on the strongest baseline’s 48% by 32 percentage points and reaching approximately 86.0% of the SLAM reference’s 93%. On Type1, SemBridge even exceeds the reference by 4 percentage points, showing that the designated upper bound is not a strict empirical ceiling for every task group. Fig. 4. Input-resolution analysis in rescue navigation. (a) Success rates across five input resolutions, reported overall (All) and for Type1–Type4. (b) Success rate versus map storage for each task group and overall. 
+
+Notably, this success is achieved with substantially less storage than the SLAM reference. SemBridge’s overall map storage is 1.32 MB, compared with 24.30 MB for SLAM, a reduction of approximately 94.6%. Across Type1 to Type4, SemBridge requires less than 2.2 MB, whereas SLAM requires 24.30 MB in every group. Relative to Segment-Based, SemBridge uses an additional 0.19 MB overall while improving success by 32 percentage points, demonstrating a favorable trade-off between storage and navigation perfor-mance. SemBridge also produces relatively efficient routes on successful tasks. Its overall RB is 1.40, compared with 2.17 for Segment-Based. On Type1, its RB of 1.08 indicates a path only 8% longer than the ideal best path, outperforming both conventional baselines and the SLAM reference. On Type3, SemBridge achieves an RB of 1.36, compared with 1.82 for Segment-Based. These results suggest that SemBridge’s shared representation supports routes close to the ideal path in favorable cases and substantially improves rescue success over conventional experience representations, while requiring far less storage than high-precision SLAM. As shown in Fig. 3, we also conduct ablation studies on the same rescue tasks to assess the contributions of visual landmarks and the VLM. Removing landmarks, the VLM, or both reduces the overall success rate from 80% to 69%, 55%, and 48%, respectively. In particular, removing landmarks reduces success on Type3 and Type4 from 80% to 63% and from 53% to 33%, respectively. These results highlight the contribution of SemBridge’s visual landmarks to experience reuse, especially on more difficult tasks, and support the design of our shared representation. Together, these results show that SemBridge substan-tially improves rescue success over conventional experience representations while requiring far less storage than high-precision SLAM. The combination of reusable shared ex-perience, compact storage, and effective navigation supports the proposed design and indicates promising application and deployment potential for heterogeneous robot rescue. 
+
+2) Real-Robot Evaluation: We also set up a rescue task in real office environment, with a route spanning multiple rooms and corridors. We use a humanoid G1 as robot A and a quadruped Go2 as robot B. We compare SemBridge with Action Only and Segment-Based using task outcome (RES), completion time for suc-cessful runs (TIME), final distance to the target (DTT), navigation efficiency (EFF), and the number of landmarks encountered along the route (DL). We define efficiency as 
+
+EFF = ( Lbest − dfinal )/L actual , where Lbest is the optimal path length from the start to the target, dfinal is the final distance to the target, and Lactual is the actual distance traveled. As shown in Table II, SemBridge is the only method that successfully completes the rescue task, with a reported completion time of 657 and a final target distance of 0.5 m. SemBridge achieves an efficiency of 0.74, compared with 0.24 for Action Only and 0.59 for Segment-Based, indicating greater progress toward the target per unit of travel under the defined metric. It also encounters 21 landmarks, compared with 6 and 12 for the two baselines. The higher efficiency and smaller final target distance demonstrate effective navigation and accurate target ap-proach in this office rescue task. These results provide preliminary evidence that SemBridge’s shared representation and navigation system can support efficient cross-robot res-cue in real-world environments. 
+
+B. Cooperative Exploration 
+
+To evaluate SemBridge’s exploration capability, we con-struct 15 simulated scenes and 60 exploration tasks, grouped by difficulty into Type A and Type B. In these tasks, a humanoid and a quadruped are required to cooperatively explore as much of a completely unknown environment as possible. We measure exploration coverage rate (CR), explored area (AREA), map storage (MS), and revisit rate (REV) to assess exploration performance and storage re-quirements. Fig. 5. Rescue-navigation success rates across VLM choices, reported overall (All) and for four task types (Type1–Type4). Higher values indicate higher success rates. 
+
+As shown in Table III, SemBridge achieves an overall coverage rate of 75%, exceeding Independent and Segment-Based by 17 and 15 percentage points, respectively. Its coverage rates on Type A and Type B are 77% and 73%, compared with 63% and 57% for the strongest baseline, Segment-Based. SemBridge also explores a larger overall area of 22.3 m 2, compared with 14.0 m 2 for Independent and 14.4 m 2 for Segment-Based. Meanwhile, its overall revisit rate is only 30%, compared with 44% and 45% for the two baselines. On Type B, SemBridge reduces revisits to 28%, while Independent and Segment-Based reach 43% and 44%, respectively. These gains are achieved with map storage of 2.90 MB, close to Segment-Based’s 2.83 MB and well below the upper-bound reference’s 36.60 MB. The combination of higher coverage and fewer revisits indicates that SemBridge uses shared experience effectively to reduce redundant exploration. This pattern is consistent with the role of visual landmarks as shared references for recognizing previously visited places and guiding subsequent exploration. Together, these results support the effectiveness of SemBridge’s navigation algorithm and its ability to sustain cooperative exploration across different task difficulties. 
+
+C. Performance and Storage Analysis 
+
+To better understand SemBridge’s performance under dif-ferent input resolutions and VLM configurations and guide its practical use and deployment, we conduct the following experiments and analyses. 
+
+1) Input Resolution: We analyze how input image res-olution affects SemBridge’s rescue-navigation success rate and map storage across five resolutions, from 240 × 180 to 
+
+960 × 720 .As shown in Fig. 4, higher input resolutions generally yield higher success rates at the cost of increased map storage. Overall success rises from 49% at 240 ×180 to 64%, 71%, 80%, and 85% at 320 ×240 , 480 ×360 , 640 ×480 , and 
+
+960 × 720 , respectively. Comparing the lowest and highest resolutions, success increases from 72% to 96% on Type1, from 60% to 90% on Type2, from 40% to 83% on Type3, and from 33% to 67% on Type4, although individual task groups exhibit fluctuations at intermediate resolutions. At the high-resolution end, the overall success-storage curve becomes flatter. Increasing the resolution from 640 ×
+
+480 to 960 × 720 multiplies the pixel count by 2.25 and requires more storage, but improves overall success by only 5 percentage points. This indicates diminishing overall performance gains from additional image detail in the tested high-resolution range and suggests that 640 × 480 offers a favorable balance between navigation success and storage requirements. 
+
+2) VLM Choice: We compare rescue-navigation outcomes with different VLMs (Fig. 5). We further evaluate SemBridge on rescue tasks using the commercial proprietary models gemini-3.7-flash and claude-opus-5 and the open-source model glm-5.3-flash. We also include qwen-3.6-flash as an additional VLM configuration. As shown in Fig. 5, claude-opus-5 and gemini-3.7-flash achieve overall success rates of 89% and 88%, respec-tively, compared with 80% for glm-5.3-flash and approxi-mately 60% for qwen-3.6-flash. The differences are more pronounced on difficult tasks. On Type4, gemini-3.7-flash achieves 87% success, compared with 53% for glm-5.3-flash, while qwen-3.6-flash performs substantially worse. On the easier Type1 tasks, however, qwen-3.6-flash matches glm-5.3-flash at approximately 88%, approaching gemini-3.7-flash’s 92% and claude-opus-5’s 96%. These results indicate that the choice of VLM affects SemBridge’s navigation performance, notably on more dif-ficult tasks, whereas the performance gap narrows on easier tasks. This suggests that model selection can be adapted to task difficulty. Evaluating smaller models for on-device deployment is a promising next step, although the present success-rate comparison alone does not establish their mem-ory requirements, inference latency, or deployability. V. C ONCLUSION 
+
+We presented SemBridge, a shared semantic mapping framework for heterogeneous robot navigation. By compress-ing platform-specific observations and motion records into lightweight semantic-topological memory and interpreting it using the receiving robot’s capabilities and current ob-servations, SemBridge supports historical experience reuse and online cooperative exploration. In simulation, it achieves an 80% rescue-navigation success rate with approximately 94.6% less map storage than the SLAM reference. In coop-erative exploration, it improves coverage by 15.0 percentage points and reduces the revisit rate by 15.0 percentage points relative to Segment-Based. Preliminary real-robot experi-ments further demonstrate the feasibility of cross-platform experience reuse. findings suggest that sharing navigation-relevant semantic and topological information, rather than directly replaying source-specific actions and trajectories, can support het-erogeneous collaboration with compact maps. Future work will improve cross-view landmark matching and long-route navigation reliability and extend evaluation to larger-scale real-robot deployments. ACKNOWLEDGMENTS 
+
+The authors used OpenAI Codex to assist with English translation, language editing, and manuscript organization. The authors are responsible for the final content. REFERENCES [1] C. Cadena, L. Carlone, H. Carrillo, Y. Latif, D. Scaramuzza, J. Neira, I. Reid, and J. J. Leonard, “Past, present, and future of simultaneous localization and mapping: Toward the robust-perception age,” IEEE Transactions on Robotics , vol. 32, no. 6, pp. 1309–1332, 2016. [2] Y. Tian, Y. Chang, F. H. Arias, C. Nieto-Granda, J. P. How, and L. Carlone, “Kimera-Multi: Robust, distributed, dense metric-semantic SLAM for multi-robot systems,” IEEE Transactions on Robotics ,vol. 38, no. 4, pp. 2022–2038, 2022. [3] N. Hughes, Y. Chang, and L. Carlone, “Hydra: A real-time spatial perception system for 3D scene graph construction and optimization,” in Robotics: Science and Systems , 2022. [4] S. Garg, K. Rana, M. Hosseinzadeh, L. Mares, N. S¨ underhauf, F. Dayoub, and I. Reid, “RoboHop: Segment-based topological map representation for open-world visual navigation,” in Proceedings of the IEEE International Conference on Robotics and Automation , 2024, pp. 4090–4097. [5] P. Furgale and T. D. Barfoot, “Visual teach and repeat for long-range rover autonomy,” Journal of Field Robotics , vol. 27, no. 5, pp. 534– 560, 2010. [6] W. Churchill and P. Newman, “Experience-based navigation for long-term localisation,” The International Journal of Robotics Research ,vol. 32, no. 14, pp. 1645–1661, 2013. [7] L. Zhang, X. Hao, Q. Xu, Q. Zhang, X. Zhang, P. Wang, J. Zhang, Z. Wang, S. Zhang, and R. Xu, “Mapnav: Anovel memory representation via annotated semantic maps for vision-and-language navigation,” 2026. [Online]. Available: https: //arxiv.org/abs/2502.13451 [8] J. Jiang, Y. Zhu, Z. Wu, and J. Song, “Dualmap: Online open-vocabulary semantic mapping for natural language navigation in dynamic changing scenes,” IEEE Robotics and Automation Letters ,vol. 10, no. 12, pp. 12 612–12 619, Dec. 2025. [Online]. Available: http://dx.doi.org/10.1109/LRA.2025.3621942 [9] S. B. Laina, S. Boche, S. Papatheodorou, S. Schaefer, J. Jung, H. Oleynikova, and S. Leutenegger, “Findanything: Open-vocabulary and object-centric mapping for robot exploration in any environment,” 2026. [Online]. Available: https://arxiv.org/abs/2504.08603 [10] F. L. Busch, T. Homberger, J. Ortega-Peimbert, Q. Yang, and O. Andersson, “One map to find them all: Real-time open-vocabulary mapping for zero-shot multi-object navigation,” 2025. [Online]. Available: https://arxiv.org/abs/2409.11764 [11] Y. Tang, M. Wang, Y. Deng, Z. Zheng, J. Deng, and Y. Yue, “Openin: Open-vocabulary instance-oriented navigation in dynamic domestic environments,” 2025. [Online]. Available: https://arxiv.org/abs/2501. 04279 [12] C. Huang, O. Mees, A. Zeng, and W. Burgard, “Multimodal spatial language maps for robot navigation and manipulation,” 2025. [Online]. Available: https://arxiv.org/abs/2506.06862 [13] J. Hong, E. Kang, S. Kim, and Y.-S. Shin, “Instance-enriched semantic maps for visual language navigation,” 2026. [Online]. Available: https://arxiv.org/abs/2607.12630 [14] S. Raychaudhuri and A. X. Chang, “Semantic mapping in indoor embodied ai – a survey on advances, challenges, and future directions,” 2025. [Online]. Available: https://arxiv.org/abs/2501.05750 [15] Y. Xu, Z. Luo, Q. Wang, V. Kamat, and C. Menassa, “Point2graph: An end-to-end point cloud-based 3d open-vocabulary scene graph for robot navigation,” 2024. [Online]. Available: https://arxiv.org/abs/ 2409.10350 [16] T. Shan, A. Rajvanshi, N. Mithun, and H.-P. Chiu, “Graph2nav: 3d object-relation graph generation to robot navigation,” 2025. [Online]. Available: https://arxiv.org/abs/2504.16782 [17] Y. Chang, N. Hughes, A. Ray, and L. Carlone, “Hydra-Multi: Col-laborative online construction of 3D scene graphs with multi-robot teams,” in Proceedings of the IEEE/RSJ International Conference on Intelligent Robots and Systems , 2023, pp. 10 995–11 002. [18] J. Zhang, A. Li, Y. Qi, M. Li, J. Liu, S. Wang, H. Liu, G. Zhou, Y. Wu, X. Li, Y. Fan, W. Li, Z. Chen, F. Gao, Q. Wu, Z. Zhang, and H. Wang, “Embodied navigation foundation model,” 2025. [Online]. Available: https://arxiv.org/abs/2509.12129 [19] H. Wang, A. H. Tan, A. Fung, and G. Nejat, “X-nav: Learning end-to-end cross-embodiment navigation for mobile robots,” IEEE Robotics and Automation Letters , vol. 11, no. 1, pp. 698–705, Jan. 2026. [Online]. Available: http://dx.doi.org/10.1109/LRA.2025.3632119 [20] T. Zang, S. Cheng, H. Huang, S. Wang, and W. Zhang, “Agninav: Configuration-driven cross-embodiment local planning for robot navigation,” 2026. [Online]. Available: https://arxiv.org/abs/2606. 10903 [21] Y. Wang, Y. Xiang, K. Li, X. Zhang, B. Ye, Z. Fan, F. Wei, and T. Yang, “Can a robot walk the robotic dog: Triple-zero collaborative navigation for heterogeneous multi-agent systems,” 2026. [Online]. Available: https://arxiv.org/abs/2603.21723 [22] D. Shah, A. Sridhar, A. Bhorkar, N. Hirose, and S. Levine, “GNM: A general navigation model to drive any robot,” arXiv preprint arXiv:2210.03370 , 2022. [23] D. Shah, A. Sridhar, N. Dashora, K. Stachowicz, K. Black, N. Hirose, and S. Levine, “ViNT: A foundation model for visual navigation,” in 
+
+Proceedings of the 7th Conference on Robot Learning , ser. Proceed-ings of Machine Learning Research, vol. 229, 2023, pp. 711–733. [24] R. Doshi, H. R. Walke, O. Mees, S. Dasari, and S. Levine, “Scaling cross-embodied learning: One policy for manipulation, navigation, locomotion and aviation,” in Proceedings of the 8th Conference on Robot Learning , ser. Proceedings of Machine Learning Research, vol. 270, 2025, pp. 496–512. [25] C. Huang, O. Mees, A. Zeng, and W. Burgard, “Visual language maps for robot navigation,” in Proceedings of the IEEE International Conference on Robotics and Automation , 2023. [26] K. Chen, D. An, Y. Huang, R. Xu, Y. Su, Y. Ling, I. Reid, and L. Wang, “Constraint-aware zero-shot vision-language navigation in continuous environments,” 2025. [Online]. Available: https: //arxiv.org/abs/2412.10137 [27] M. G. Castro, S. Rajagopal, D. Gorbatov, M. Schmittle, R. Baijal, O. Zhang, R. Scalise, S. Talia, E. Romig, C. de Melo, B. Boots, and A. Gupta, “VAMOS: A hierarchical vision-language-action model for capability-modulated and steerable navigation,” arXiv preprint arXiv:2510.20818 , 2025. [28] Z. Shen, H. Luo, K. Chen, F. Lv, and T. Li, “Enhancing multi-robot semantic navigation through multimodal chain-of-thought score collaboration,” 2025. [Online]. Available: https: //arxiv.org/abs/2412.18292 [29] H. Liu, Z. Ma, Y. Li, J. Sugihara, Y. Chen, J. Li, and M. Zhao, “Hierarchical language models for semantic navigation and manipulation in an aerial-ground robotic system,” Advanced Intelligent Systems , vol. 8, no. 2, Oct. 2025. [Online]. Available: http://dx.doi.org/10.1002/aisy.202500640 [30] X. Zhao, W. Ding, Y. An, Y. Du, T. Yu, M. Li, M. Tang, and J. Wang, “Fast segment anything,” arXiv preprint arXiv:2306.12156 , 2023. [31] M. Oquab et al. , “DINOv2: Learning robust visual features without supervision,” arXiv preprint arXiv:2304.07193 , 2023. [32] P. Lindenberger, P.-E. Sarlin, and M. Pollefeys, “LightGlue: Local feature matching at light speed,” in Proceedings of the IEEE/CVF International Conference on Computer Vision , 2023, pp. 17 627– 17 638.
